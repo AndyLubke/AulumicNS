@@ -3,10 +3,9 @@ unit ALAudioEngine;
 {$mode ObjFPC}{$H+}
 
 { ==============================================================================
-  Project:      Aulumic
-  Unit Name:    ALAudioEngine
-  Author:       Andy
-  Date Created: 2025
+  AulumicNS - ALAudioEngine
+  Copyright (C) 2026 Andy
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   The core audio engine. Is programmed in FPC natively.
   Plays wav, flac and dsf files.

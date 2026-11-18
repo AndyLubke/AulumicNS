@@ -3,9 +3,9 @@ unit uAppStrings;
 {$mode ObjFPC}{$H+}
 
 // =============================================================================
-// Project:      Aulumic
-// Unit Name:    uAppStrings
-// Author:       Andy
+// AulumicNS - uAppStrings
+// Copyright (C) 2026 Andy
+// Licensed under the GNU General Public License, version 3 (see LICENSE).
 //
 // The central repository for all static user-facing application strings.
 // =============================================================================

@@ -3,10 +3,9 @@ unit uMetaUtils;
 {$mode ObjFPC}{$H+}
 
 { ==============================================================================
-  Project:   Aulumic
-  Unit Name: uMetaUtils
-  Author:    Andy
-  Created:   2026
+  AulumicNS - uMetaUtils
+  Copyright (C) 2026 Andy
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   Helper utils for handling metadata
   =============================================================================}

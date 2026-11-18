@@ -3,10 +3,9 @@ unit ALOutputWasapi;
 {$mode ObjFPC}{$H+}
 
 { ==============================================================================
-  Project:      Aulumic
-  Unit Name:    ALOutputWasapi
-  Author:       Andy
-  Date Created: 2026 (output split, step 2a)
+  AulumicNS - ALOutputWasapi
+  Copyright (C) 2026 Andy
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   TWasapiOutput: the TAudioOutput (ALAudioOutput) of a WASAPI exclusive-mode
   stream in event-driven mode.

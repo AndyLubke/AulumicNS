@@ -3,10 +3,9 @@ unit uPlaybackIOWorker;
 {$mode ObjFPC}{$H+}
 
 { ==============================================================================
-  Project:   Aulumic
-  Unit Name: uPlaybackIOWorker
-  Author:    Andy
-  Created:   2026
+  AulumicNS - uPlaybackIOWorker
+  Copyright (C) 2026 Andy
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   Background disk access for TPlaybackManager, so a sleeping USB / network
   drive never freezes the user interface:
