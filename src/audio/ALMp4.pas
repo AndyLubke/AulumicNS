@@ -56,6 +56,8 @@ type
     FPacketOffset: array of Int64;
     FPacketSize: array of Cardinal;
     FTotalFrames: Int64;
+    FEditStart: Int64;
+    FEditFrames: Int64;
     FTags: TMp4Tags;
     FTagBoxes: array of TBytes;
     FTagBoxNames: array of string;
@@ -79,7 +81,8 @@ type
     function PacketSize(AIndex: Integer): Cardinal;
     // What the sound track is coded in: 'alac', 'mp4a' (AAC) ... ('' = no sound track)
     property Codec: string read FCodec;
-    // The decoder's settings as the file stores them (for ALAC: 24 bytes)
+    // The decoder's settings as the file stores them (for ALAC: 24 bytes; for
+    // 'mp4a' the descriptors of its 'esds' box)
     property Cookie: TBytes read FCookie;
     property Channels: Integer read FChannels;
     property SampleSize: Integer read FSampleSize;
@@ -87,6 +90,12 @@ type
     property PacketCount: Integer read GetPacketCount;
     // The frames of the whole track, from its table of durations
     property TotalFrames: Int64 read FTotalFrames;
+    // The part of the track that is played, from its edit list, in the units
+    // of the track's time scale: where it begins (-1 = the file has no such
+    // list) and how long it is (0 = not said)
+    property EditStart: Int64 read FEditStart;
+    property EditFrames: Int64 read FEditFrames;
+    property TimeScale: Cardinal read FTimeScale;
     property Tags: TMp4Tags read FTags;
     // The entries of the tag list as they stand in the file, each with its
     // box header, in their order (read with ATags and APictures); and the
@@ -285,8 +294,9 @@ end;
 
 procedure TMp4File.ReadTrack(ABody, AEnd: Int64; var ADone: Boolean);
 var
-  MdiaB, MdiaE, B, E, MinfB, MinfE, StblB, StblE: Int64;
+  MdiaB, MdiaE, B, E, MinfB, MinfE, StblB, StblE, EdB, EdE, MvB, MvE, P, Seg, Media: Int64;
   Handler: string;
+  MovieScale, Count, I: Cardinal;
 begin
   if not FindBox(ABody, AEnd, 'mdia', MdiaB, MdiaE) then
     Exit;
@@ -319,6 +329,54 @@ begin
     ReadSampleTable(StblB, StblE);
     ADone := FCodec <> '';
   end;
+
+  // The edit list of the track: its first entry that names a place in the
+  // track says where the sound begins and how long it is (the length in the
+  // time scale of the whole file)
+  FEditStart  := -1;
+  FEditFrames := 0;
+  if ADone and FindBox(ABody, AEnd, 'edts', EdB, EdE) and FindBox(EdB, EdE, 'elst', B, E) and (E - B >= 8) then
+  begin
+    MovieScale := 0;
+    if FindBox(0, Length(FMoov), 'mvhd', MvB, MvE) and (MvE - MvB >= 20) then
+    begin
+      if FMoov[MvB] = 1 then
+      begin
+        if MvE - MvB >= 32 then
+          MovieScale := BE32(MvB + 20);
+      end
+      else
+        MovieScale := BE32(MvB + 12);
+    end;
+    Count := BE32(B + 4);
+    P := B + 8;
+    I := 0;
+    while I < Count do
+    begin
+      if FMoov[B] = 1 then
+      begin
+        if P + 20 > E then Break;
+        Seg   := BE64(P);
+        Media := BE64(P + 8);
+        Inc(P, 20);
+      end
+      else
+      begin
+        if P + 12 > E then Break;
+        Seg   := BE32(P);
+        Media := Integer(BE32(P + 4));
+        Inc(P, 12);
+      end;
+      if Media >= 0 then
+      begin
+        FEditStart := Media;
+        if (MovieScale > 0) and (Seg > 0) and (FTimeScale > 0) then
+          FEditFrames := (Seg * FTimeScale + MovieScale div 2) div MovieScale;
+        Break;
+      end;
+      Inc(I);
+    end;
+  end;
 end;
 
 // The entry of 'stsd': what the sound is coded in and the decoder's settings
@@ -350,7 +408,7 @@ begin
   P := Child;
   while BoxAt(P, ChildEnd, T, CB, CE) do
   begin
-    if (T = FCodec) and (CE - CB > 4) then
+    if ((T = FCodec) or ((FCodec = 'mp4a') and (T = 'esds'))) and (CE - CB > 4) then
     begin
       SetLength(FCookie, CE - CB - 4);          // behind version and flags
       Move(FMoov[CB + 4], FCookie[0], Length(FCookie));

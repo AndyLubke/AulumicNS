@@ -37,6 +37,7 @@ type
     procedure TypingInAListGoesToTheRow;
     procedure TypingWorksInAListThatDrawsItsOwnRows;
     procedure EnterInThePageListOfPreferencesKeepsItOpen;
+    procedure ADraggedColumnEdgeFollowsThePointer;
   end;
 
 implementation
@@ -199,6 +200,49 @@ begin
   TComboKeys(C).KeyDown(Key, []);
   AssertEquals('no such entry: it stays', 4, C.ItemIndex);
   AssertEquals('and the key goes on', Ord('X'), Key);
+end;
+
+{ a list that always fills its width, its elastic column first: the edge
+  that is dragged moves with the pointer - the column left of it grows, the
+  one right of it shrinks, the elastic column and the other edges stay }
+procedure TTestKeyboardLinks.ADraggedColumnEdgeFollowsThePointer;
+var
+  L: TAuListView;
+  Edge, W0, W1, W2, Left1: Integer;
+begin
+  L := TAuListView.Create(FForm);
+  L.Parent := FForm;
+  L.TabStop := False;
+  L.AddColumn('Album', 300, 0, True);
+  L.AddColumn('Gain', 100, 2);
+  L.AddColumn('Peak', 100, 2);
+  L.AddColumn('Status', 150);
+  L.AutoFit := True;
+  L.SetBounds(0, 0, 800, 300);
+  L.FitColumns;
+  W0 := L.Column(0).Width;
+  W1 := L.Column(1).Width;
+  W2 := L.Column(2).Width;
+  Left1 := L.ColumnLeft(1);
+  Edge := L.ColumnLeft(2);            // between Gain and Peak
+  TListKeys(L).MouseDown(mbLeft, [ssLeft], Edge, 5);
+  TListKeys(L).MouseMove([ssLeft], Edge + 30, 5);
+  TListKeys(L).MouseUp(mbLeft, [], Edge + 30, 5);
+  AssertEquals('the column left of the edge grows', W1 + 30, L.Column(1).Width);
+  AssertEquals('the one right of it shrinks', W2 - 30, L.Column(2).Width);
+  AssertEquals('the elastic column is left alone', W0, L.Column(0).Width);
+  AssertEquals('its left edge has not moved', Left1, L.ColumnLeft(1));
+  AssertEquals('the edge is where the pointer is', Edge + 30, L.ColumnLeft(2));
+  { the edge of the elastic column itself: its neighbour gives the room }
+  Edge := L.ColumnLeft(1);
+  W0 := L.Column(0).Width;
+  W1 := L.Column(1).Width;
+  TListKeys(L).MouseDown(mbLeft, [ssLeft], Edge, 5);
+  TListKeys(L).MouseMove([ssLeft], Edge + 20, 5);
+  TListKeys(L).MouseUp(mbLeft, [], Edge + 20, 5);
+  AssertEquals('the neighbour is narrower', W1 - 20, L.Column(1).Width);
+  AssertEquals('the elastic column took it', W0 + 20, L.Column(0).Width);
+  AssertEquals('the edge followed', Edge + 20, L.ColumnLeft(1));
 end;
 
 procedure TTestKeyboardLinks.TypingInAListGoesToTheRow;

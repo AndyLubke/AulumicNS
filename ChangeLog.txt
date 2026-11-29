@@ -6,6 +6,51 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.22 (29 November 2026)
+-------------------------------------------------------------------------------
+
+File formats
+  - MP3 files are played, with a decoder built into the program: mono and
+    stereo, every sample rate and bit rate, constant and variable. An album
+    plays without gaps between its tracks when the files say how much
+    silence their encoder added (files made with LAME do). They appear in
+    the library with their tags and covers, which Properties can edit, and
+    the ReplayGain scanner measures them. The Signal Path names an MP3
+    file as a lossy source.
+  - AAC files are played, with a decoder built into the program: plain AAC
+    (AAC-LC), mono and stereo, in M4A files and in raw .aac files. An M4A
+    file plays without gaps when it says how much silence its encoder
+    added, and its tags can be edited as those of an Apple Lossless file.
+    HE-AAC files are not played and say so in a message.
+  - A file with a sample rate below 44.1 kHz (some MP3 and AAC files have
+    one) that the DAC does not take is played resampled to 44.1 or 48 kHz,
+    without a question and without changing the resampler setting. The
+    Signal Path shows it.
+
+Playlist
+  - The artist that the playlist shows behind a track's title, on albums
+    whose tracks have different artists, is left out when most tracks name
+    the album artist with further names behind it (the album's line-up). A
+    guest on a single track and a track by another artist are still named.
+    It is also left out whenever the track format has more fields than the
+    title: a format with fields of its own shows exactly those.
+
+ReplayGain
+  - In the list of results, a column edge that is dragged now follows the
+    pointer; before, the edge stayed and the column's other side moved the
+    opposite way.
+
+General
+  - The Log window is calmer. A box above the list chooses how much is
+    shown: All (detailed), Normal, Warnings and errors, or Errors only.
+    Measurements (how well the buffer kept up for every stream, pauses, the
+    times of the start and of saving the library) are only shown with All
+    (detailed). A saved log always holds every line. The lines of a
+    ReplayGain scan are in plainer words.
+  - When a track ends well before its length, because the file is incomplete
+    or damaged, the log now says so.
+
+
 Version 1.1.0.21 (28 November 2026)
 -------------------------------------------------------------------------------
 

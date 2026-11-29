@@ -71,7 +71,7 @@ function M4aEntryName(const AField: string): string;
 implementation
 
 uses
-  CommonFunctions, ID3v1Genres, ALMp4;
+  CommonFunctions, ID3v1Genres, ALMp4, ALReaderAAC;
 
 const
   C = #$A9;                                // the first byte of most names
@@ -238,6 +238,7 @@ var
   Pic: TImageElement;
   Cookie: TBytes;
   Raw: TBytes;
+  Aac: TAacMp4Info;
 begin
   inherited LoadFromFile(AFileName);
   Result         := False;
@@ -275,6 +276,20 @@ begin
       fMediaProperty.BitDepth    := Bits;
       if Rate > 0 then
         fDurationMs := Trunc(Double(Mp4.TotalFrames) / Rate * 1000.0);
+
+      // AAC: a lossy stream has no bit depth; its description names the
+      // rate, and the edit list or the tag of iTunes the part that is music
+      if Mp4.Codec = 'mp4a' then
+      begin
+        fMediaProperty.BitDepth := 0;
+        Aac := AacInfoOfMp4(Mp4);
+        if Aac.Config.SampleRate > 0 then
+        begin
+          fMediaProperty.Sampling := Aac.Config.SampleRate;
+          fMediaProperty.BitRate  := Aac.BitrateKbps;
+          fDurationMs := Trunc(Double(Aac.Total) / Aac.Config.SampleRate * 1000.0);
+        end;
+      end;
 
       // Every entry of the list as it stands in the file
       SetLength(fEntries, Mp4.TagBoxCount);

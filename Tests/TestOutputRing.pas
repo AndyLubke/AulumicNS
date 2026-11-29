@@ -33,6 +33,8 @@ type
     procedure ClearKeepsTheStatistics;
     procedure DropoutLogLineNamesTheTimeInTheTrack;
     procedure StreamSummaryLogLine;
+    procedure MeasurementsAreSavedAlwaysAndShownOnRequest;
+    procedure TheLogWindowShowsByLevel;
   end;
 
   { TPeriodFade: the fade-out before a stream is closed in the middle of
@@ -302,6 +304,107 @@ begin
   end;
 end;
 
+{ a measurement is always in the log and in the file it is saved to; the Log
+  window shows it only with LogDetailed, and its plain form without }
+procedure TTestOutputRing.MeasurementsAreSavedAlwaysAndShownOnRequest;
+var
+  L: TAppLog;
+  Saved: TStringList;
+  FileName, Err, Text: string;
+
+  function ShownText: string;
+  begin
+    Result := L.Shown.Text;
+  end;
+
+begin
+  L := TAppLog.Create;
+  Saved := TStringList.Create;
+  FileName := GetTempDir + 'AulumicNSLogTest.txt';
+  try
+    L.Add('an ordinary line');
+    L.AddMeasure('saved with its times', 'saved');
+    L.AddMeasure('paused');
+    { a stream that played without a dropout, and one with two }
+    L.EngineMessage(Ord(alOutputStats), PtrInt(Int64(0) or (Int64(47) shl 20) or (Int64(123) shl 40)));
+    L.EngineMessage(Ord(alOutputStats), PtrInt(Int64(2) or (Int64(250) shl 40)));
+    LogDetailed := False;
+    Text := ShownText;
+    AssertTrue('ordinary', Pos('an ordinary line', Text) > 0);
+    AssertTrue('the plain form', Pos(']  saved' + LineEnding, Text) > 0);
+    AssertEquals('not the detailed form', 0, Pos('saved with its times', Text));
+    AssertEquals('no pause', 0, Pos('paused', Text));
+    AssertEquals('no clean stream', 0, Pos('0 dropout(s)', Text));
+    AssertTrue('a stream with dropouts always', Pos('2 dropout(s)', Text) > 0);
+    LogDetailed := True;
+    Text := ShownText;
+    AssertTrue(Pos('saved with its times', Text) > 0);
+    AssertEquals('the plain form gives way', 0, Pos(']  saved' + LineEnding, Text));
+    AssertTrue(Pos('paused', Text) > 0);
+    AssertTrue(Pos('0 dropout(s)', Text) > 0);
+    { the file: detailed, whatever the window shows }
+    LogDetailed := False;
+    AssertTrue(L.SaveToFileEx(FileName, Err));
+    Saved.LoadFromFile(FileName);
+    Text := Saved.Text;
+    AssertTrue(Pos('saved with its times', Text) > 0);
+    AssertTrue(Pos('paused', Text) > 0);
+    AssertTrue(Pos('0 dropout(s)', Text) > 0);
+    AssertEquals('no plain form in the file', 0, Pos(']  saved' + LineEnding, Text));
+  finally
+    LogDetailed := False;
+    DeleteFile(FileName);
+    Saved.Free;
+    L.Free;
+  end;
+end;
+
+{ the Log window's choice of how much is shown: all lines, warnings and
+  errors, errors only; an indented line stays with the line above it; the
+  log itself keeps every line }
+procedure TTestOutputRing.TheLogWindowShowsByLevel;
+var
+  L: TAppLog;
+
+  function Has(const AText: string): Boolean;
+  begin
+    Result := Pos(AText, L.Shown.Text) > 0;
+  end;
+
+begin
+  L := TAppLog.Create;
+  try
+    L.Add('Opening track for playback: "Sunday.flac"');
+    L.Add('[ReplayGain scanner] "broken.m4a" was skipped.', False, True);
+    L.AddDetail('its second line');
+    L.AddWarning('[Audio Engine] The device plays with 100 ms.');
+    L.Add('Resampler settings:');
+    L.AddDetail('Target rate: 705.6 kHz');
+    AssertEquals('an error', 2, LogLineLevel(L.Lines[1]));
+    AssertEquals('a warning', 1, LogLineLevel(L.Lines[3]));
+    AssertEquals('an indented line has no level of its own', 0, LogLineLevel(L.Lines[2]));
+    AssertFalse(L.FilterActive);
+    AssertEquals('all lines', 6, L.Shown.Count);
+
+    L.Level := lfWarnings;
+    AssertTrue(L.FilterActive);
+    AssertEquals('the error with its second line, and the warning', 3, L.Shown.Count);
+    AssertTrue(Has('its second line'));
+    AssertFalse('not the line under an ordinary one', Has('Target rate'));
+    AssertEquals('of six', 6, L.ShownOf);
+
+    L.Level := lfErrors;
+    AssertEquals(2, L.Shown.Count);
+    AssertTrue(Has('broken.m4a'));
+    AssertFalse(Has('100 ms'));
+
+    L.Level := lfAll;
+    AssertEquals(6, L.Shown.Count);
+    AssertEquals('the log keeps every line', 6, L.Lines.Count);
+  finally
+    L.Free;
+  end;
+end;
 procedure TTestOutputRing.StreamSummaryLogLine;
 var
   L: TAppLog;

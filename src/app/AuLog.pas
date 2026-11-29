@@ -47,7 +47,8 @@ type
     alOutputBufferShorter,   // LParam: asked ms (low 16 bits), taken ms (high 16 bits)
     alOutputNativeDsd,       // as alWasapiFormatDoP: native DSD over ASIO
     alOutputCloseSlow,       // LParam: ms Output.Close took (>= 500)
-    alAsioTiedWindows        // LParam: tied to the main thread (low 16 bits), others (high 16 bits)
+    alAsioTiedWindows,       // LParam: tied to the main thread (low 16 bits), others (high 16 bits)
+    alTrackEndedEarly        // packed 64-bit LParam: reached s (0..19), length s (20..39)
   );
 
   TLogEventDef = record
@@ -76,10 +77,21 @@ const
     (LogText: 'The device does not take a buffer of %d ms at this rate; it plays with %d ms.'; NeedsFormat: True; IsError: False),
     (LogText: 'Output to DAC (native DSD)'; NeedsFormat: False; IsError: False),
     (LogText: 'Closing the output took %d ms (the audio driver let go of the device slowly).'; NeedsFormat: True; IsError: False),
-    (LogText: 'The ASIO driver made windows on threads of its own: %d tied to the main window, %d to its host window.'; NeedsFormat: True; IsError: False)
+    (LogText: 'The ASIO driver made windows on threads of its own: %d tied to the main window, %d to its host window.'; NeedsFormat: True; IsError: False),
+    (LogText: 'The track ended at %s of %s: the file is incomplete or damaged.'; NeedsFormat: True; IsError: False)
   );
 
+const
+  { the kind of a line (kept as the line's object in Lines) }
+  LK_NORMAL = 0;      // shown and saved
+  LK_DETAIL = 1;      // a measurement: saved; shown with LogDetailed
+  LK_PLAIN  = 2;      // the plain form of a measurement: shown without LogDetailed, never saved
+
 type
+  { what the Log window shows of the log, besides the Detailed choice (the
+    log itself and the file it is saved to are not touched by it) }
+  TLogLevelFilter = (lfAll, lfWarnings, lfErrors);
+
   { TAppLog }
 
   TAppLog = class
@@ -88,9 +100,16 @@ type
     FErrors: TStringList;
     FHeadCount: Integer;
     FNextIsWarning: Boolean;
+    FNextKind: Integer;            // LK_*: the kind of the line Add writes next
+    FShown: TStringList;           // the lines the Log window shows (Shown)
+    FVersion, FShownVersion: Integer;
+    FShownDetailed: Boolean;
+    FShownOf: Integer;             // the lines there would be without the filter
+    FLevel: TLogLevelFilter;
     FPendingSourceNote: string;
     FOnChanged: TNotifyEvent;
     procedure Changed;
+    procedure SetLevel(AValue: TLogLevelFilter);
   public
     constructor Create;
     destructor Destroy; override;
@@ -98,6 +117,17 @@ type
     procedure AddTimed(const AMessage: string; StartTick: QWord; ShowDate: Boolean = False; IsError: Boolean = False);
     procedure AddWarning(const AMessage: string; ShowDate: Boolean = False);
     procedure AddDetail(const AMessage: string);
+    { a measurement: ADetailed is kept and saved always and shown in the Log
+      window with LogDetailed; APlain ('' = nothing) is shown there without }
+    procedure AddMeasure(const ADetailed: string; const APlain: string = '');
+    { the lines for the Log window (see LogDetailed); Lines holds them all }
+    function Shown: TStringList;
+    { how many lines Shown would hold without the filter }
+    function ShownOf: Integer;
+    function FilterActive: Boolean;
+    property Level: TLogLevelFilter read FLevel write SetLevel;
+    { LogDetailed changed: the Log window reads its lines again }
+    procedure ViewChanged;
     procedure AddRawLine(const ALine: string);
     procedure MarkHead;
     procedure Clear;
@@ -110,11 +140,24 @@ type
     property OnChanged: TNotifyEvent read FOnChanged write FOnChanged;
   end;
 
+var
+  { the Log window shows the measurements too: the summary of a stream that
+    played without a dropout, pauses, the times of saving the library and of
+    the start (Preferences > System > Log). The log itself always holds
+    them, and so does the file it is saved to. }
+  LogDetailed: Boolean = False;
+
+{ a line that begins with a time (not an indented line, a date or a notice) }
+function LogLineIsHead(const ALine: string): Boolean;
+{ 0 information, 1 a warning, 2 an error }
+function LogLineLevel(const ALine: string): Integer;
+
 { the procedures the other units call }
 procedure AddLog(const AMessage: string; ShowDate: Boolean = False; IsError: Boolean = False); overload;
 procedure AddLog(const AMessage: string; StartTick: QWord; ShowDate: Boolean = False; IsError: Boolean = False); overload;
 procedure AddWarning(const AMessage: string; ShowDate: Boolean = False);
 procedure AddLogDetail(const AMessage: string);
+procedure AddLogMeasure(const ADetailed: string; const APlain: string = '');
 procedure MarkLogHead;
 { writes the log next to the data (only when errors were logged, by default) }
 procedure SaveLog(Overwrite: Boolean = True; OnlyIfErrors: Boolean = True);
@@ -160,6 +203,11 @@ begin
   AppLog.AddDetail(AMessage);
 end;
 
+procedure AddLogMeasure(const ADetailed: string; const APlain: string);
+begin
+  AppLog.AddMeasure(ADetailed, APlain);
+end;
+
 procedure MarkLogHead;
 begin
   AppLog.MarkHead;
@@ -187,6 +235,7 @@ end;
 
 destructor TAppLog.Destroy;
 begin
+  FShown.Free;
   FLines.Free;
   FErrors.Free;
   inherited Destroy;
@@ -194,7 +243,92 @@ end;
 
 procedure TAppLog.Changed;
 begin
+  Inc(FVersion);
   if Assigned(FOnChanged) then FOnChanged(Self);
+end;
+
+procedure TAppLog.ViewChanged;
+begin
+  Changed;
+end;
+
+function LogLineIsHead(const ALine: string): Boolean;
+begin
+  Result := (Length(ALine) > 11) and (ALine[3] = ':') and (ALine[6] = ':') and (Copy(ALine, 9, 3) = ' - ');
+end;
+
+function LogLineLevel(const ALine: string): Integer;
+begin
+  Result := 0;
+  if not LogLineIsHead(ALine) then Exit;
+  if Copy(ALine, 12, 7) = '[ERROR]' then Result := 2
+  else if Copy(ALine, 12, 9) = '[WARNING]' then Result := 1;
+end;
+
+procedure TAppLog.SetLevel(AValue: TLogLevelFilter);
+begin
+  if AValue = FLevel then Exit;
+  FLevel := AValue;
+  ViewChanged;
+end;
+
+function TAppLog.FilterActive: Boolean;
+begin
+  Result := FLevel <> lfAll;
+end;
+
+{ The lines of the window: first what the Detailed choice leaves, then the
+  level. A line and the indented lines under it are one block, kept or left
+  out together. }
+function TAppLog.Shown: TStringList;
+var
+  I, K, Lev: Integer;
+  Keep: Boolean;
+begin
+  if (FShown = nil) or (FShownVersion <> FVersion) or (FShownDetailed <> LogDetailed) then
+  begin
+    if FShown = nil then FShown := TStringList.Create;
+    FShown.Clear;
+    FShownOf := 0;
+    Keep := True;
+    for I := 0 to FLines.Count - 1 do
+    begin
+      K := Integer(PtrInt(FLines.Objects[I]));
+      if not ((K = LK_NORMAL) or ((K = LK_DETAIL) and LogDetailed) or ((K = LK_PLAIN) and not LogDetailed)) then
+        Continue;
+      Inc(FShownOf);
+      { an indented line follows the line above it; any other decides anew }
+      if not ((FLines[I] <> '') and (FLines[I][1] = ' ')) then
+      begin
+        Lev := LogLineLevel(FLines[I]);
+        Keep := (FLevel = lfAll) or ((FLevel = lfWarnings) and (Lev >= 1)) or ((FLevel = lfErrors) and (Lev >= 2));
+      end;
+      if Keep then FShown.Add(FLines[I]);
+    end;
+    FShownVersion := FVersion;
+    FShownDetailed := LogDetailed;
+  end;
+  Result := FShown;
+end;
+function TAppLog.ShownOf: Integer;
+begin
+  Shown;
+  Result := FShownOf;
+end;
+
+procedure TAppLog.AddMeasure(const ADetailed: string; const APlain: string);
+begin
+  FNextKind := LK_DETAIL;
+  try
+    Add(ADetailed, False, False);
+    if APlain <> '' then
+    begin
+      FNextKind := LK_PLAIN;
+      Add(APlain, False, False);
+    end;
+  finally
+    FNextKind := LK_NORMAL;
+  end;
 end;
 
 procedure TAppLog.MarkHead;
@@ -255,7 +389,7 @@ begin
   else if FNextIsWarning then Severity := '[WARNING] '
   else Severity := '[INFO]  ';
   Line := FormatDateTime('hh:nn:ss', Now) + ' - ' + Severity + AMessage;
-  FLines.Add(Line);
+  FLines.AddObject(Line, TObject(PtrInt(FNextKind)));
   if IsError then
   begin
     FErrors.Add(Line);
@@ -284,6 +418,7 @@ end;
 function TAppLog.SaveToFileEx(const AFileName: string; out AErrorMsg: string): Boolean;
 var
   Out_: TStringList;
+  I: Integer;
 begin
   Result := False;
   AErrorMsg := '';
@@ -293,7 +428,10 @@ begin
       if FLines.Count > 0 then
       begin
         Out_.Add('=== RECENT APPLICATION LOG ===');
-        Out_.AddStrings(FLines);
+        { every measurement in its detailed form; not the plain forms shown
+          in the window in their place }
+        for I := 0 to FLines.Count - 1 do
+          if Integer(PtrInt(FLines.Objects[I])) <> LK_PLAIN then Out_.Add(FLines[I]);
       end;
       if FErrors.Count > 0 then
       begin
@@ -394,6 +532,15 @@ begin
     Exit;
   end;
   { count (bits 0..19), the second in the track (20..39) }
+  if Ev = alTrackEndedEarly then
+  begin
+    Q := Int64(ACode);
+    Secs := Q and $FFFFF;
+    Least := (Q shr 20) and $FFFFF;
+    AddWarning('[Audio Engine] ' + Format(Def.LogText, [Format('%d:%.2d', [Secs div 60, Secs mod 60]),
+      Format('%d:%.2d', [Least div 60, Least mod 60])]));
+    Exit;
+  end;
   if Ev = alOutputDropout then
   begin
     Q := Int64(ACode);
@@ -411,8 +558,14 @@ begin
     Least := (Q shr 20) and $FFFFF;
     if Least = 0 then LeastText := '?' else LeastText := IntToStr(Least - 1) + ' ms';
     Work := (Q shr 40) and $FFFFF;
-    Add('[Audio Engine] ' + Format(Def.LogText, [Integer(Q and $FFFFF), LeastText,
-      Format('%d.%.2d ms', [Work div 100, Work mod 100])]), False, (Q and $FFFFF) > 0);
+    { a stream without a dropout: a measurement, nothing to report }
+    if (Q and $FFFFF) = 0 then FNextKind := LK_DETAIL;
+    try
+      Add('[Audio Engine] ' + Format(Def.LogText, [Integer(Q and $FFFFF), LeastText,
+        Format('%d.%.2d ms', [Work div 100, Work mod 100])]), False, (Q and $FFFFF) > 0);
+    finally
+      FNextKind := LK_NORMAL;
+    end;
     Exit;
   end;
   if Def.NeedsFormat then

@@ -101,7 +101,7 @@ type
   TStoppedAfterEvent    = procedure(ANextTrackId: Integer) of object;
 
   // The dialog ShowEngineErrorAsync opens (see Update)
-  TEngineErrorDialog = (eedMessage, eedSampleRate);
+  TEngineErrorDialog = (eedMessage, eedSampleRate, eedRetryRaised);
 
   { TPlaybackManager }
 
@@ -140,6 +140,11 @@ type
     FPendingErrMsg     : string;
     FPendingFailRate   : Integer;
     FPendingFailIsDSD  : Boolean;   // the failed track is a DSD file
+
+    // The sample rates below 44.1 kHz that the device in use refused: files
+    // at these rates are raised to a rate it takes (LowRateTarget)
+    FLowRaised         : array of Integer;
+    FLowRaisedDevice   : string;
 
     // The "Two-List" Memory System
     FOriginalQueue   : TList;
@@ -248,6 +253,12 @@ type
     procedure EnterMaintenance;
     procedure ExitMaintenance;
     procedure RetryCurrent;
+    // The device refused ARate. True when it is a PCM rate below 44.1 kHz
+    // that was not raised yet: from now on files at that rate are raised to
+    // the nearest rate every device takes, whatever the resampler setting
+    // says, and no setting changes. False: the caller asks the user.
+    function  RaiseRefusedLowRate(ARate: Integer; AIsDSD: Boolean): Boolean;
+    function  IsLowRateRaised(ARate: Integer): Boolean;
     // Reads the current track's tags, cover and folder info again
     // on the I/O worker (after a library change: tags edited, a scan, a
     // ReplayGain save) and reports them with OnTrackInfoRefreshed. Unlike a
@@ -1229,6 +1240,36 @@ begin
   AttemptPlayCurrent;
 end;
 
+function TPlaybackManager.IsLowRateRaised(ARate: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(FLowRaised) do
+    if FLowRaised[I] = ARate then
+      Exit(True);
+end;
+
+function TPlaybackManager.RaiseRefusedLowRate(ARate: Integer; AIsDSD: Boolean): Boolean;
+var
+  I: Integer;
+  IsLow: Boolean;
+begin
+  Result := False;
+  if AIsDSD then
+    Exit;
+  IsLow := False;
+  for I := 0 to High(LOW_SOURCE_RATES) do
+    if LOW_SOURCE_RATES[I] = ARate then
+      IsLow := True;
+  // a rate that was raised already and is refused again cannot be helped here
+  if (not IsLow) or IsLowRateRaised(ARate) then
+    Exit;
+  SetLength(FLowRaised, Length(FLowRaised) + 1);
+  FLowRaised[High(FLowRaised)] := ARate;
+  Result := True;
+end;
+
 procedure TPlaybackManager.SetToneControl(const State: TToneState);
 begin
   FConfig.ToneDirect   := State.DirectMode;
@@ -1653,7 +1694,7 @@ begin
 
     Item := GetCurrentItem;
     if Assigned(Item) then
-      AddLog(SafeFormat(FMT_LOG_PAUSED, [ExtractFileName(Item^.FilePath)]));
+      AddLogMeasure(SafeFormat(FMT_LOG_PAUSED, [ExtractFileName(Item^.FilePath)]));
   end;
 end;
 
@@ -1668,7 +1709,7 @@ begin
 
     Item := GetCurrentItem;
     if Assigned(Item) then
-      AddLog(SafeFormat(FMT_LOG_RESUMED, [ExtractFileName(Item^.FilePath)]));
+      AddLogMeasure(SafeFormat(FMT_LOG_RESUMED, [ExtractFileName(Item^.FilePath)]));
   end;
 end;
 
@@ -1852,7 +1893,15 @@ begin
     // not here inside the UI timer: the timer would keep firing during the modal
     // dialog and run Update and the rest of the UI tick again while this call
     // was still in progress.
-    if LocalErrType = aeSampleRateUnsupported then
+    if (LocalErrType = aeSampleRateUnsupported) and RaiseRefusedLowRate(LocalFailRate, LocalFailIsDSD) then
+    begin
+      // a low rate the device does not take: played again, raised
+      FCurrentIndex := FailedIndex;
+      AddLog(SafeFormat(FMT_LOG_LOW_RATE_RAISED, [FormatRateKHz(LocalFailRate),
+        FormatRateKHz(LowRateTarget(LocalFailRate))]));
+      Application.QueueAsyncCall(@ShowEngineErrorAsync, Ord(eedRetryRaised));
+    end
+    else if LocalErrType = aeSampleRateUnsupported then
     begin
       FCurrentIndex     := FailedIndex;
       FPendingFailRate  := LocalFailRate;
@@ -1894,6 +1943,8 @@ begin
         FOnSampleRateError(FPendingFailRate, FPendingFailIsDSD);
     eedMessage:
       ALMessageDlg(TITLE_PLAYBACK_ERROR, FPendingErrMsg, [mbOK], mbOK, mkError);
+    eedRetryRaised:
+      AttemptPlayCurrent;
   end;
 end;
 
@@ -1919,6 +1970,13 @@ var
   ToneCfg : TToneState;
 begin
   Maps := nil;
+
+  // another device may take the low rates
+  if FLowRaisedDevice <> IntToStr(FConfig.OutputApi) + '|' + FConfig.DeviceID then
+  begin
+    FLowRaised       := nil;
+    FLowRaisedDevice := IntToStr(FConfig.OutputApi) + '|' + FConfig.DeviceID;
+  end;
 
   if FConfig.VolumeLocked then
     FAudioEngine.ReplayGainMode := 0
@@ -2001,7 +2059,7 @@ begin
     FAudioEngine.ResamplePCM  := FConfig.ResamplePCM;
   end;
 
-  SetLength(Maps, 14);
+  SetLength(Maps, 14 + Length(LOW_SOURCE_RATES));
 
   // 44.1 kHz Family
   Maps[0].InRate := 44100;   Maps[0].OutRate := FConfig.TargetSampleRate44;
@@ -2021,12 +2079,32 @@ begin
   Maps[12].InRate := 1536000; Maps[12].OutRate := FConfig.TargetSampleRate48;
   Maps[13].InRate := 3072000; Maps[13].OutRate := FConfig.TargetSampleRate48;
 
+  // The rates below 44.1 kHz (MP3 files hold them): none is a multiple of
+  // 48 kHz, so they go with the 44.1 kHz setting, as SampleRateFamily says
+  for I := 0 to High(LOW_SOURCE_RATES) do
+  begin
+    Maps[14 + I].InRate  := LOW_SOURCE_RATES[I];
+    Maps[14 + I].OutRate := FConfig.TargetSampleRate44;
+  end;
+
   // Never allow an OutRate of 0 Hz in the rate map!
   for I := 0 to High(Maps) do
   begin
     if (Maps[I].OutRate <= 0) or
        ((FConfig.BypassThreshold > 0) and (Maps[I].InRate >= FConfig.BypassThreshold)) then
       Maps[I].OutRate := Maps[I].InRate;
+  end;
+
+  // With the resampler off, the low rates this device refused are still
+  // raised, and nothing else is: every other rate goes out as it is
+  if (not FConfig.ResamplePCM) and (Length(FLowRaised) > 0) and (not IsDSDFile(AFilePath)) then
+  begin
+    for I := 0 to High(Maps) do
+      Maps[I].OutRate := Maps[I].InRate;
+    for I := 0 to High(LOW_SOURCE_RATES) do
+      if IsLowRateRaised(LOW_SOURCE_RATES[I]) then
+        Maps[14 + I].OutRate := LowRateTarget(LOW_SOURCE_RATES[I]);
+    FAudioEngine.ResamplePCM := True;
   end;
 
   FAudioEngine.SetRateMapping(Maps);

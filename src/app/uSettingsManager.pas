@@ -131,6 +131,7 @@ type
     LastAddDir          : string;    // the folder of the last "Add Files / Folder"
     RGScanThreads       : integer;   // ReplayGain scan: tracks measured at once (1 .. RG_MAX_THREADS)
     AlwaysSaveLog       : boolean;   // AulumicNSLog.txt at every exit (else only after errors)
+    DetailedLog         : boolean;   // the log's measurements too (AuLog.LogDetailed)
 
     // =========================================================================
     // Embedded Engine Config
@@ -301,6 +302,7 @@ const
   KEY_WATCH_FOLDERS       = 'WatchFolders';
   KEY_RG_SCAN_THREADS     = 'ReplayGainScanThreads';
   KEY_ALWAYS_SAVE_LOG     = 'AlwaysSaveLog';
+  KEY_DETAILED_LOG        = 'DetailedLog';
   KEY_PREFS_PAGE          = 'PrefsPage';
   KEY_PREFS_CARDS         = 'PrefsCards';
   KEY_LAST_ADD_DIR        = 'LastAddDir';
@@ -841,6 +843,7 @@ begin
   Data.WatchFolders := FIniFile.ReadBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, True);
   Data.RGScanThreads := FIniFile.ReadInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, 1);
   Data.AlwaysSaveLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, False);
+  Data.DetailedLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_DETAILED_LOG, False);
   { Preferences opens on its first page with every card closed }
   Data.PrefsPage    := 0;
   Data.PrefsCards   := '';
@@ -1222,6 +1225,7 @@ begin
   FIniFile.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
   FIniFile.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
+  FIniFile.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);
   { no longer stored: the keys of a settings file that has them are taken out }
   FIniFile.DeleteKey(SEC_UI, KEY_PREFS_PAGE);
   FIniFile.DeleteKey(SEC_UI, KEY_PREFS_CARDS);

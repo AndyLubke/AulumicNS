@@ -1,0 +1,140 @@
+{ ==============================================================================
+  AulumicNS - file_aac
+  Copyright (C) 2026 André Lubke
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
+
+  The tags of a raw AAC file (.aac) for the tag library (AulumicTag, a fork
+  of OvoTag (C) 2011 Marco Caselli): the ID3v2 tag at the start of the file,
+  or the ID3v1 tag at its end when there is no other. Most such files have
+  none.
+
+  Sample rate, channels, bit rate and length come from the headers of the
+  first frames (ALReaderAAC.AdtsQuickInfo): the length is worked out from
+  their average size, so reading the tags of a library never walks through
+  the files.
+
+  An AAC file has no bit depth: BitDepth stays 0.
+
+  The tags are read only: the format has no place of its own for them.
+  =============================================================================}
+{$I ovotag.inc}
+unit file_aac;
+
+interface
+
+uses
+  Classes, SysUtils, AudioTag, baseTag, tag_id3v2;
+
+const
+  AacFileMask: string = '*.aac;';
+
+type
+
+  { TAacTagReader }
+
+  TAacTagReader = class(TTagReader)
+  private
+    fTags: TID3Tags;
+    fMediaProperty: TMediaProperty;
+    fDurationMs: int64;
+  protected
+    function GetDuration: int64; override;
+    function GetTags: TTags; override;
+    function DumpInfo: TMediaProperty; override;
+  public
+    function LoadFromFile(const AFileName: Tfilename): boolean; override;
+    function SaveToFile(const AFileName: Tfilename): boolean; override;
+    function isUpdateable: boolean; override;
+  end;
+
+implementation
+
+uses
+  CommonFunctions, ALDecAac, ALReaderAAC,
+  AuAudioTypes;   // AuOpenFile (paths of 260 characters and more)
+
+{ TAacTagReader }
+
+function TAacTagReader.GetDuration: int64;
+begin
+  Result := fDurationMs;
+end;
+
+function TAacTagReader.GetTags: TTags;
+begin
+  if not Assigned(fTags) then
+    fTags := TID3Tags.Create;
+  Result := fTags;
+end;
+
+function TAacTagReader.DumpInfo: TMediaProperty;
+begin
+  Result := fMediaProperty;
+end;
+
+function TAacTagReader.isUpdateable: boolean;
+begin
+  Result := False;
+end;
+
+function TAacTagReader.LoadFromFile(const AFileName: Tfilename): boolean;
+var
+  fStream: TStream;
+  Cfg: TAacConfig;
+  Kbps, Channels: integer;
+begin
+  inherited LoadFromFile(AFileName);
+  Result         := False;
+  fMediaProperty := Default(TMediaProperty);
+  fDurationMs    := 0;
+
+  if Assigned(fTags) then
+    FreeAndNil(fTags);
+  fTags := TID3Tags.Create;
+
+  fStream := nil;
+  try
+    try
+      fStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+
+      // A file without a tag, or with a damaged one, still shows what it is
+      try
+        fStream.Position := 0;
+        fTags.ReadFromStream(fStream);
+      except
+        on E: Exception do
+        begin
+          FreeAndNil(fTags);
+          fTags := TID3Tags.Create;
+        end;
+      end;
+
+      if not AdtsQuickInfo(fStream, Cfg, fDurationMs, Kbps) then
+        Exit(False);
+      Channels := Cfg.ChannelConfig;
+      if Channels = 0 then
+        Channels := 2;
+      fMediaProperty.Sampling    := Cfg.SampleRate;
+      fMediaProperty.Channels    := Channels;
+      fMediaProperty.ChannelMode := DecodeChannelNumber(Channels);
+      fMediaProperty.BitRate     := Kbps;
+      fMediaProperty.BitDepth    := 0;
+      Result := True;
+    except
+      on E: Exception do
+        Result := False;
+    end;
+  finally
+    if Assigned(fStream) then
+      FreeAndNil(fStream);
+  end;
+end;
+
+function TAacTagReader.SaveToFile(const AFileName: Tfilename): boolean;
+begin
+  Result := False;
+end;
+
+initialization
+  RegisterTagReader(AacFileMask, TAacTagReader);
+end.

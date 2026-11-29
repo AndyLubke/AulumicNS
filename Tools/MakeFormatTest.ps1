@@ -16,12 +16,17 @@
 #  (AudioSim dsdtest: stereo at DSD64 .. DSD512, the layouts with more channels
 #  at DSD64). A new format: one more entry in $Formats.
 #
-#    Tools\MakeFormatTest.ps1 [-Out <folder>] [-Check] [-CopyTo <folder>]
+#  Lossy formats (MP3, AAC) are made by ffmpeg too, from $Lossy: mono and
+#  stereo in every sample rate the format has, at two or three bit rates.
+#
+#    Tools\MakeFormatTest.ps1 [-Out <folder>] [-Check] [-CopyTo <folder>] [-Only <format>]
 #
 #  -Check   decodes every file with the engine (AudioSim bench) and lists the
 #           ones that fail
 #  -CopyTo  copies the finished set there; files that are already there and are not
 #           part of the set (own music added for a test) are left alone
+#  -Only    makes (checks, copies) the folder of one format only, e.g. MP3, and
+#           leaves the rest of the set as it is
 #
 #  ffmpeg is not part of the project: -Ffmpeg names ffmpeg.exe (default: the
 #  copy under lib\ffmpeg). The set is not published.
@@ -30,6 +35,7 @@ param(
   [string]$Out = '',
   [string]$Ffmpeg = '',
   [string]$CopyTo = '',
+  [string]$Only = '',
   [switch]$Check
 )
 
@@ -79,6 +85,39 @@ $Formats = @(
                24 = @('-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24') } }
 )
 
+# Lossy formats: Ext, the encoder, and per group of sample rates the variants
+# (the name in the file name and the encoder arguments). MP3: MPEG-1, MPEG-2
+# and MPEG-2.5 each have their own sample rates and highest bit rate.
+$Lossy = @(
+  @{ Name = 'MP3'; Ext = 'mp3'; Codec = @('-c:a', 'libmp3lame', '-id3v2_version', '3')
+     Groups = @(
+       @{ Rates = 32000, 44100, 48000
+          Variants = @( @{ Name = '128k'; Args = @('-b:a', '128k') }, @{ Name = '320k'; Args = @('-b:a', '320k') },
+                        @{ Name = 'VBR'; Args = @('-q:a', '2') } ) },
+       @{ Rates = 16000, 22050, 24000
+          Variants = @( @{ Name = '64k'; Args = @('-b:a', '64k') }, @{ Name = '160k'; Args = @('-b:a', '160k') },
+                        @{ Name = 'VBR'; Args = @('-q:a', '4') } ) },
+       @{ Rates = 8000, 11025, 12000
+          Variants = @( @{ Name = '32k'; Args = @('-b:a', '32k') }, @{ Name = '64k'; Args = @('-b:a', '64k') },
+                        @{ Name = 'VBR'; Args = @('-q:a', '6') } ) }
+     ) },
+  # AAC-LC in an MP4 file, and as a row of frames with a header each
+  @{ Name = 'AAC'; Ext = 'm4a'; Codec = @('-c:a', 'aac')
+     Groups = @(
+       @{ Rates = 44100, 48000, 88200, 96000
+          Variants = @( @{ Name = '128k'; Args = @('-b:a', '128k') }, @{ Name = '256k'; Args = @('-b:a', '256k') } ) },
+       @{ Rates = 16000, 22050, 24000, 32000
+          Variants = @( @{ Name = '64k'; Args = @('-b:a', '64k') }, @{ Name = '128k'; Args = @('-b:a', '128k') } ) },
+       @{ Rates = 8000, 11025, 12000
+          Variants = @( @{ Name = '32k'; Args = @('-b:a', '32k') }, @{ Name = '48k'; Args = @('-b:a', '48k') } ) }
+     ) },
+  @{ Name = 'AAC raw'; Ext = 'aac'; Codec = @('-c:a', 'aac')
+     Groups = @(
+       @{ Rates = 22050, 44100, 48000
+          Variants = @( @{ Name = '128k'; Args = @('-b:a', '128k') } ) }
+     ) }
+)
+
 # ---- helpers -------------------------------------------------------------------
 
 function Get-RateText([int]$Rate) {
@@ -96,12 +135,19 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 # ---- PCM ---------------------------------------------------------------------
 
-if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force -Confirm:$false }
+if ($Only -ne '') {
+  # one format: its folder alone is made again
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name })
+  if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
+  $one = Join-Path $Out $Only
+  if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
+} elseif (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 $made = 0
 $failed = New-Object System.Collections.Generic.List[string]
 foreach ($fmt in $Formats) {
+  if (($Only -ne '') -and ($fmt.Name -ne $Only)) { continue }
   foreach ($lay in $Layouts) {
     $dir = Join-Path $Out (Join-Path $fmt.Name $lay.Name)
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -124,12 +170,40 @@ foreach ($fmt in $Formats) {
   }
 }
 
+# ---- lossy formats ---------------------------------------------------------------
+
+foreach ($fmt in $Lossy) {
+  if (($Only -ne '') -and ($fmt.Name -ne $Only)) { continue }
+  foreach ($lay in ($Layouts | Where-Object { $_.Freq.Count -le 2 })) {
+    $dir = Join-Path $Out (Join-Path $fmt.Name $lay.Name)
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $track = 0
+    foreach ($grp in $fmt.Groups) {
+      foreach ($rate in ($grp.Rates | Sort-Object)) {
+        foreach ($var in $grp.Variants) {
+          $track++
+          $what = "$($fmt.Name) $($var.Name) $(Get-RateText $rate) kHz $($lay.Name)"
+          $file = Join-Path $dir ("{0:00} {1} {2}-{3} {4}.{5}" -f $track, $fmt.Name, $var.Name, (Get-RateText $rate), $lay.Name, $fmt.Ext)
+          $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', (Get-CheckSource $lay $rate)) +
+               $fmt.Codec + $var.Args +
+               @('-metadata', "title=$what", '-metadata', "album=Format test - $($fmt.Name) $($lay.Name)",
+                 '-metadata', 'artist=Aulumic format test', '-metadata', "track=$track", $file)
+          & $Ffmpeg @a
+          if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $what") } else { $made++ }
+        }
+      }
+    }
+  }
+}
+
 # ---- DSD -----------------------------------------------------------------------
 
-& $Sim dsdtest $Out | Out-Null
-$dsd = @(Get-ChildItem -LiteralPath $Out -Recurse -File | Where-Object { $_.Extension -in '.dsf', '.dff' })
-$made += $dsd.Count
-if ($dsd.Count -ne 16) { $failed.Add("DSD: $($dsd.Count) files instead of 16") }
+if ($Only -eq '') {
+  & $Sim dsdtest $Out | Out-Null
+  $dsd = @(Get-ChildItem -LiteralPath $Out -Recurse -File | Where-Object { $_.Extension -in '.dsf', '.dff' })
+  $made += $dsd.Count
+  if ($dsd.Count -ne 16) { $failed.Add("DSD: $($dsd.Count) files instead of 16") }
+}
 
 # ---- a note in the folder ------------------------------------------------------
 
@@ -153,16 +227,19 @@ Files with more than two channels are mixed to stereo: the fronts on their
 side, the centre in the middle, the surrounds on their side but lower, and
 nothing from the LFE channel.
 
-File names: number, format, bit depth - sample rate in kHz, layout.
+File names: number, format, bit depth - sample rate in kHz, layout. An MP3
+file has its bit rate (or VBR for a variable one) in place of the bit depth.
 Made by Tools\MakeFormatTest.ps1; the folder can be deleted and made again.
 '@
 [IO.File]::WriteAllText((Join-Path $Out 'README.txt'), $note, (New-Object Text.UTF8Encoding $false))
 
 # ---- check with the engine -----------------------------------------------------
 
+$Part = $Out
+if ($Only -ne '') { $Part = Join-Path $Out $Only }
 if ($Check) {
   $checked = 0
-  foreach ($f in (Get-ChildItem -LiteralPath $Out -Recurse -File | Where-Object { $_.Name -ne 'README.txt' })) {
+  foreach ($f in (Get-ChildItem -LiteralPath $Part -Recurse -File | Where-Object { $_.Name -ne 'README.txt' })) {
     $checked++
     $res = & $Sim bench $f.FullName --secs=0 --resample=0 2>&1 | ForEach-Object { "$_" }
     if (-not ($res | Select-String -Pattern '^RESULT mode=bench' -Quiet)) {
@@ -171,13 +248,18 @@ if ($Check) {
   }
 }
 
-$size = (Get-ChildItem -LiteralPath $Out -Recurse -File | Measure-Object Length -Sum).Sum
-"{0} files, {1:N2} GB in {2}" -f $made, ($size / 1GB), $Out
+$size = (Get-ChildItem -LiteralPath $Part -Recurse -File | Measure-Object Length -Sum).Sum
+"{0} files, {1:N2} GB in {2}" -f $made, ($size / 1GB), $Part
 if ($Check) { "$checked files decoded by the engine" }
 foreach ($f in $failed) { "FAILED  $f" }
 
 if (($CopyTo -ne '') -and ($failed.Count -eq 0)) {
-  robocopy $Out $CopyTo /E /NFL /NDL /NJH /NP | Select-Object -Last 8
+  if ($Only -ne '') {
+    robocopy $Part (Join-Path $CopyTo $Only) /E /NFL /NDL /NJH /NP | Select-Object -Last 8
+    Copy-Item -LiteralPath (Join-Path $Out 'README.txt') -Destination (Join-Path $CopyTo 'README.txt') -Force
+  } else {
+    robocopy $Out $CopyTo /E /NFL /NDL /NJH /NP | Select-Object -Last 8
+  }
   if ($LASTEXITCODE -ge 8) { $failed.Add('copy failed') }
 }
 exit $failed.Count

@@ -16,7 +16,7 @@ unit ALReaders;
 interface
 
 uses
-  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderFLAC, ALReaderDSF, 
+  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaderFLAC, ALReaderDSF,
   AuResample,      // the built-in resampler
   ALAudioTypes;
 
@@ -110,6 +110,38 @@ type
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
     function ChannelRoles: TChannelRoles; override;
+  end;
+
+  TAacSource = class(TAudioSource)
+  private
+    FReader: TAacReader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
+  end;
+
+  TMp3Source = class(TAudioSource)
+  private
+    FReader: TMp3Reader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
   end;
 
   TFlacSource = class(TAudioSource)
@@ -665,6 +697,114 @@ end;
 function TAlacSource.ChannelRoles: TChannelRoles;
 begin
   Result := FReader.Roles;
+end;
+
+{ TAacSource }
+
+constructor TAacSource.Create(const f: string);
+begin
+  inherited Create;
+  FReader  := TAacReader.Create(f);
+  FClipped := False;
+  if FReader.SampleRate > 0 then
+    FDuration := FReader.TotalFrames / FReader.SampleRate
+  else
+    FDuration := 0.0;
+end;
+
+destructor TAacSource.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TAacSource.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TAacSource.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TAacSource.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TAacSource.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TAacSource.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TAacSource.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TAacSource.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+{ TMp3Source }
+
+constructor TMp3Source.Create(const f: string);
+begin
+  inherited Create;
+  FReader  := TMp3Reader.Create(f);
+  FClipped := False;
+  if FReader.SampleRate > 0 then
+    FDuration := FReader.TotalFrames / FReader.SampleRate
+  else
+    FDuration := 0.0;
+end;
+
+destructor TMp3Source.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TMp3Source.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TMp3Source.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TMp3Source.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TMp3Source.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TMp3Source.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TMp3Source.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TMp3Source.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
 end;
 
 { TAiffSource }

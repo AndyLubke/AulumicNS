@@ -67,6 +67,9 @@ type
     FOnTypeText: TAuRowTextEvent;
     FEmptyText: string;
     FResizeCol, FResizeStartX, FResizeStartW, FHoverHeader, FDownRow: Integer;
+    { the column right of the dragged edge and its width at the press, where
+      that column gives and takes the width (-1: the list's free room does) }
+    FResizeNext, FResizeNextW: Integer;
     { the edge was only taken because a finger reaches further than the
       mouse (TOUCH_EDGE_REACH), and whether it was moved: a tap there is a
       click on the column heading }
@@ -99,6 +102,7 @@ type
     function ViewH: Integer;
     function ColAt(X: Integer; out Edge: Boolean; AReach: Integer = 0): Integer;
     function NextVisible(C: Integer): Integer;
+    function FlexRightOf(C: Integer): Boolean;
     procedure UpdateScrollBars;
     procedure SelectRange(A, B: Integer; Add: Boolean);
     procedure DoSelChange;
@@ -703,6 +707,16 @@ begin
   if Result > High(FCols) then Result := -1;
 end;
 
+{ whether a column right of C takes the remaining width }
+function TAuListView.FlexRightOf(C: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := C + 1 to High(FCols) do
+    if FCols[I].Visible and FCols[I].Flex then Exit(True);
+end;
+
 { The column at X (-1 = none). Edge: X is near enough to the right edge of
   that column to drag it - within AReach pixels, the nearest edge (0 = the
   reach of the mouse). }
@@ -937,6 +951,17 @@ begin
       FResizeCol := C;
       FResizeStartX := X;
       FResizeStartW := ColWidthPx(C, 0);
+      { a list that always fills its width, with its elastic column at or
+        left of this edge: a wider column would push that elastic column
+        narrower and move the columns the wrong way. The column right of
+        the edge gives and takes the width instead, so the edge follows
+        the pointer. }
+      FResizeNext := -1;
+      if FAutoFit and not FlexRightOf(C) then
+      begin
+        FResizeNext := NextVisible(C);
+        if FResizeNext >= 0 then FResizeNextW := ColWidthPx(FResizeNext, 0);
+      end;
     end;
     Exit;
   end;
@@ -1040,7 +1065,7 @@ end;
 
 procedure TAuListView.MouseMove(Shift: TShiftState; X, Y: Integer);
 var
-  R, C, W: Integer;
+  R, C, W, NW, D: Integer;
   Edge: Boolean;
 begin
   inherited MouseMove(Shift, X, Y);
@@ -1063,8 +1088,21 @@ begin
     if FResizeWide and not FResizeMoved then Exit;
     { the dragged edge follows the mouse: only the column left of it changes,
       the columns to the right move along with the edge }
-    W := Round((FResizeStartW + X - FResizeStartX) / UIScale);
-    FCols[FResizeCol].Width := Math.Max(FCols[FResizeCol].MinWidth, W);
+    if FResizeNext >= 0 then
+    begin
+      { as far as both columns keep their least width }
+      D := Round((X - FResizeStartX) / UIScale);
+      W := Round(FResizeStartW / UIScale);
+      NW := Round(FResizeNextW / UIScale);
+      D := EnsureRange(D, Math.Min(0, FCols[FResizeCol].MinWidth - W), Math.Max(0, NW - FCols[FResizeNext].MinWidth));
+      if not FCols[FResizeCol].Flex then FCols[FResizeCol].Width := W + D;
+      FCols[FResizeNext].Width := NW - D;
+    end
+    else
+    begin
+      W := Round((FResizeStartW + X - FResizeStartX) / UIScale);
+      FCols[FResizeCol].Width := Math.Max(FCols[FResizeCol].MinWidth, W);
+    end;
     if FAutoFit then FitColumns;
     UpdateScrollBars;
     Invalidate;

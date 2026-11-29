@@ -17,6 +17,19 @@ The comment at the top of these units still carries the GNU General Public Licen
 - Copyright © 2003-2008 George Poulios.
 - Licence: GNU General Public License, version 2 or later (the notice is at the top of the file). Aulumic uses it under version 3.
 
+## minimp3
+
+- Where: `src\audio\ALDecMp3.pas` and `src\audio\ALDecMp3Tables.inc`, the MP3 decoder, written in Pascal after minimp3 (its tables are taken over).
+- By lieff; dedicated to the public domain (CC0 1.0 Universal).
+- https://github.com/lieff/minimp3
+
+## FAAD2
+
+- Where: `src\audio\ALDecAac.pas` and `src\audio\ALDecAacHuff.inc`, the AAC decoder, written in Pascal after FAAD2 (Freeware Advanced Audio Decoder 2). Only its part for AAC Low Complexity is taken over; its tables are used as they are.
+- Copyright © 2003-2005 M. Bakker, Nero AG.
+- Licence: GNU General Public License, version 2 or later. Aulumic uses it under version 3.
+- https://github.com/knik0/faad2
+
 ## Lazarus Component Library (LCL) and the Free Pascal run-time library
 
 - Linked into the program file; not part of this repository.

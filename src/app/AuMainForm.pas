@@ -769,7 +769,7 @@ begin
   if FStartLogged then Exit;
   FStartLogged := True;
   StartMark('first painting');
-  AddLog('[Start-up] ' + StartReport + '.');
+  AddLogMeasure('[Start-up] ' + StartReport(True) + '.', '[Start-up] ' + StartReport(False) + '.');
   if Application.HasOption('start-tally') and (PaintTally <> nil) then
   begin
     Fq := 1;

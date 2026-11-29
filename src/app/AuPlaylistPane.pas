@@ -120,6 +120,7 @@ type
     FHeaders: array of TPlHeader;
     FHeaderCount: Integer;
     FHeaderOf: array of Integer;       // entry -> header (-1 flat)
+    FAddsNames: array of Integer;      // per header: tracks whose artist only adds names (-1: not counted; BuildTexts)
     FPlaying: Integer;
     FDemo: Boolean;
     FNextId: Integer;
@@ -310,6 +311,9 @@ function FormatDuration(Sec: Integer): string;
 function FormatLongDuration(Sec: Int64): string;
 { a count with the thousands separator of the regional settings }
 function FormatCount(N: Integer): string;
+{ the track's artist is the album artist with further names behind it
+  ("A, B & C", "A feat. B"): the album's header names the artist already }
+function ArtistOnlyAddsNames(const AArtist, AAlbumArtist: string): Boolean;
 
 implementation
 
@@ -367,6 +371,30 @@ end;
 function FormatCount(N: Integer): string;
 begin
   Result := Format('%.0n', [N * 1.0]);
+end;
+
+function ArtistOnlyAddsNames(const AArtist, AAlbumArtist: string): Boolean;
+const
+  JOIN_WORDS: array[0..6] of string = ('feat', 'feat.', 'ft', 'ft.', 'featuring', 'with', 'and');
+var
+  A, B, Rest, Word: string;
+  I: Integer;
+begin
+  Result := False;
+  A := UTF8LowerCase(Trim(AArtist));
+  B := UTF8LowerCase(Trim(AAlbumArtist));
+  if (B = '') or (Length(A) <= Length(B)) or (Copy(A, 1, Length(B)) <> B) then Exit;
+  Rest := TrimLeft(Copy(A, Length(B) + 1, MaxInt));
+  if Rest = '' then Exit(True);
+  { a sign that joins names, or a word that does - not the rest of a longer
+    name ("Yes" in "Yesterday", "Miles Davis" in "Miles Davis Quintet") }
+  if Rest[1] in [',', ';', '&', '/', '+'] then Exit(True);
+  if Rest = A then Exit;          // (no space after the album artist: a longer word)
+  I := Pos(' ', Rest);
+  if I = 0 then Exit;
+  Word := Copy(Rest, 1, I - 1);
+  for I := 0 to High(JOIN_WORDS) do
+    if Word = JOIN_WORDS[I] then Exit(True);
 end;
 
 function IfIcon(AReverse: Boolean): TAuIcon;
@@ -2135,9 +2163,31 @@ var
       Ctx.UserStats := St;
   end;
 
+  { most tracks of the group name the album artist with further names behind
+    it: that is the album's line-up, not a guest on one track }
+  function MostOnlyAddNames(Hd: Integer): Boolean;
+  var
+    J, N: Integer;
+  begin
+    if Length(FAddsNames) <> FHeaderCount then
+    begin
+      SetLength(FAddsNames, FHeaderCount);
+      for J := 0 to FHeaderCount - 1 do FAddsNames[J] := -1;
+    end;
+    if FAddsNames[Hd] < 0 then
+    begin
+      N := 0;
+      for J := FHeaders[Hd].First to FHeaders[Hd].First + FHeaders[Hd].Count - 1 do
+        if ArtistOnlyAddsNames(FEntries[J].Artist, FEntries[J].AlbumArtist) then Inc(N);
+      FAddsNames[Hd] := N;
+    end;
+    Result := FAddsNames[Hd] * 2 > FHeaders[Hd].Count;
+  end;
+
   { the artist of track K behind its title: in a group whose tracks are not
     all by the same artist, where it is not the album artist of the header
-    and the track format does not show it }
+    and the track format is the plain title. A guest on a track is named;
+    the album artist with further names on most tracks is not. }
   procedure SetArtistText(K: Integer; AFormatShowsIt: Boolean);
   var
     Hd: Integer;
@@ -2146,7 +2196,8 @@ var
     Hd := FHeaderOf[K];
     if (Hd < 0) or (not FHeaders[Hd].MixedArtists) or AFormatShowsIt or (FEntries[K].Artist = '') or
        (FEntries[K].AlbumArtist = '') or
-       (UTF8LowerCase(FEntries[K].Artist) = UTF8LowerCase(FEntries[K].AlbumArtist)) then Exit;
+       (UTF8LowerCase(FEntries[K].Artist) = UTF8LowerCase(FEntries[K].AlbumArtist)) or
+       (ArtistOnlyAddsNames(FEntries[K].Artist, FEntries[K].AlbumArtist) and MostOnlyAddNames(Hd)) then Exit;
     FEntries[K].ArtistText := FormatTagString(FEntries[K].Artist, 0, ', ');
   end;
 
@@ -2172,6 +2223,7 @@ var
   TrackFmt, HeaderFmt: string;
   TrackStats, HeaderStats, TrackHasArtist, InfoCount, InfoTime: Boolean;
 begin
+  FAddsNames := nil;
   Ctx := Default(TTrackFormatContext);
   if FDemo then
   begin
@@ -2196,7 +2248,10 @@ begin
   if (FGroupMode = gmFolder) or (FHeaderFmt = '') then HeaderFmt := '%folder%' else HeaderFmt := FHeaderFmt;
   if FDateSuffix <> '' then HeaderFmt := HeaderFmt + FDateSuffix;
   { what the formats show themselves is not shown a second time }
-  TrackHasArtist := UsesTag(TrackFmt, tiArtist);
+  { the artist is added behind the plain title only: a format with fields of
+    its own shows exactly those }
+  TrackHasArtist := (Trim(TrackFmt) <> '') and
+    (LowerCase(Trim(TrackFmt)) <> '%' + MASTER_TAG_REGISTRY[tiTitle].TagStr + '%');
   InfoCount := not UsesTag(HeaderFmt, tiTrackCount);
   InfoTime := not UsesTag(HeaderFmt, tiTotalTime);
   TrackStats := UsesStats(TrackFmt);

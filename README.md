@@ -4,14 +4,15 @@
 
 ![The main window of Aulumic](help/shots/02-dark-playing.png)
 
-Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless), the resampler, the loudness meter and the whole user interface are part of the program.
+Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, MP3, AAC), the resampler, the loudness meter and the whole user interface are part of the program.
 
 ## What it does
 
 **Playback**
 - WASAPI exclusive mode and ASIO, with a badge and a Signal Path window that show whether the output is bit-perfect, and every stage between the file and the DAC when it isn't.
-- FLAC, WAV, AIFF, Apple Lossless (ALAC), DSF and DFF. DSD as native DSD over ASIO, as DoP, or converted to PCM.
-- Files with more than two channels (5.1, for example) play as a stereo mix.
+- Lossless: FLAC, WAV, AIFF and Apple Lossless (ALAC), and DSD in DSF and DFF files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
+- Lossy: MP3 and AAC (plain AAC, in M4A and .aac files).
+- Lossless files with more than two channels (5.1, for example) play as a stereo mix.
 - Gapless playback, and Stop after current track.
 - A resampler you can leave off, or set up in detail (quality, phase, bandwidth, anti-aliasing).
 - ReplayGain (EBU R128) with a built-in scanner, and automatic headroom against clipping.
@@ -34,7 +35,8 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 
 Bit-perfect playback is the default, and the program shows when it isn't: the Signal path badge is green with a tick when the output is bit-perfect and amber with a dot when it is processed, and the Signal Path lists every stage that touches the audio.
 
-- **Lossless means identical:** The built-in decoders are tested to give exactly the samples that were stored. Apple Lossless and AIFF files are checked against the same audio as FLAC and WAV, bit for bit.
+- **Lossless means identical:** The built-in lossless decoders are tested to give exactly the samples that were stored. Apple Lossless and AIFF files are checked against the same audio as FLAC and WAV, bit for bit.
+- **Lossy files, played as they are:** An MP3 or AAC file is decoded to 24 bit, and what the decoder gives reaches the DAC unchanged; the Signal Path names such a file as a lossy source. Against the decoders of ffmpeg, the built-in ones agree to -114 dB or better.
 - **One calculation, one rounding:** Whatever changes the audio (volume, ReplayGain, tone control, resampler) is calculated in 64-bit floating point and rounded once, at the very end, with dither. A 16-bit file is never rounded back to 16 bits on the way.
 - **The resampler:** Own code, with a choice of linear, intermediate and minimum phase. Measured with test tones, what it adds stays below -150 dB at 24-bit precision and below -200 dB at the highest setting. Against libsoxr, a widely used resampler, the output agrees to within 0.001 dB in level.
 - **DSD:** Sent to the DAC unchanged, as native DSD or DoP. Converted to PCM only on request.
@@ -42,14 +44,14 @@ Bit-perfect playback is the default, and the program shows when it isn't: the Si
 
 ## What it doesn't do
 
-Aulumic does one thing: it plays your own lossless music files, unchanged, on Windows. Some things are left out on purpose, others follow from how the program is built.
+Aulumic does one thing: it plays your own music files, unchanged, on Windows. Some things are left out on purpose, others follow from how the program is built.
 
-- **Lossy formats (MP3, AAC, Ogg Vorbis, Opus):** not played. Aulumic uses no external DLLs, so every format needs its own decoder inside the program, and the work went into the lossless ones. An M4A file with AAC inside is refused with a message.
+- **Other lossy formats (HE-AAC, Ogg Vorbis, Opus):** not played; MP3 and plain AAC are. Aulumic uses no external DLLs, so every format needs its own decoder inside the program. An HE-AAC file is refused with a message.
 - **Other lossless formats (APE, WavPack) and CUE sheets:** not at present.
 - **SACD ISO images:** not played. DSD plays from DSF and DFF files.
 - **Streaming services (Qobuz, Tidal, Spotify) and internet radio:** no. The services only open their catalogues to programs with a contract, and Aulumic plays files, not streams.
 - **Network playback (UPnP / DLNA) and remote control apps:** no. The music has to be in folders the PC can reach; a network share or NAS is fine.
-- **Multichannel output:** no. Files with more than two channels play as a stereo mix.
+- **Multichannel output:** no. Lossless files with more than two channels play as a stereo mix; an AAC file with more than two channels is not played.
 - **Shared mode and plugins:** Aulumic takes the audio device exclusively, which is what makes bit-perfect playback possible, so other programs are silent on that device while it plays. There are no VST plugins and no room correction.
 - **Linux and macOS:** Windows 10 and 11 only. The output and the whole user interface are built on Windows itself.
 
@@ -131,4 +133,6 @@ Aulumic is free software: you can redistribute it and/or modify it under the ter
 Parts by others, and their licences, are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). In short:
 
 - **AulumicTag** (`src\tags`) is a fork of OvoTag, Copyright © 2011 Marco Caselli, under a modified LGPL.
+- **The MP3 decoder** follows minimp3 by lieff, which is in the public domain (CC0).
+- **The AAC decoder** follows FAAD2, Copyright © 2003-2005 M. Bakker, Nero AG, under the GNU General Public License, version 2 or later.
 - **ASIO** is a trademark and software of Steinberg Media Technologies GmbH.

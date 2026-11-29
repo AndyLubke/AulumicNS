@@ -21,6 +21,8 @@ const
   EXT_AIF     = '.aif';
   EXT_AIFC    = '.aifc';
   EXT_M4A     = '.m4a';   // Apple Lossless
+  EXT_MP3     = '.mp3';
+  EXT_AAC     = '.aac';   // raw AAC; AAC also comes in .m4a files
   EXT_FLAC    = '.flac';
   EXT_DSF     = '.dsf';
   EXT_DFF     = '.dff';   // DSDIFF
@@ -82,6 +84,11 @@ type
 
   TRateArray = array of Integer;  // sample rates (TargetRateChoices)
 
+const
+  // The sample rates below 44.1 kHz that a file can have (MPEG-2 and
+  // MPEG-2.5 audio, 32 kHz of MPEG-1)
+  LOW_SOURCE_RATES: array[0..6] of Integer = (8000, 11025, 12000, 16000, 22050, 24000, 32000);
+
 // Check for valid music file (wav, flac, dsf, dff)
 function IsValidMusicFile(const FileName: string): boolean; inline;
 
@@ -106,6 +113,11 @@ function IsFlacFile(const FileName: string): boolean; inline;
 function IsWavFile(const FileName: string): boolean; inline;
 function IsAiffFile(const FileName: string): boolean; inline;
 function IsM4aFile(const FileName: string): boolean; inline;
+function IsMp3File(const FileName: string): boolean; inline;
+// A raw AAC file (.aac). An .m4a file can hold AAC too: the name does not say
+function IsAacFile(const FileName: string): boolean; inline;
+// A format that leaves out part of the sound to make the file smaller
+function IsLossyFile(const FileName: string): boolean; inline;
 // The format of a file as it is shown and asked for (%codec%): its
 // extension in capitals, AIFF for every AIFF extension
 function FormatNameOf(const FileName: string): string;
@@ -140,6 +152,11 @@ function SampleRateFamily(ARate: Integer): Integer;
 // (SampleRateFamily decides).
 function TargetRateChoices(AFamily: Integer): TRateArray;
 
+// The rate a file below 44.1 kHz is raised to when the device does not take
+// its rate: 48 kHz or 44.1 kHz, the one it goes into a whole number of times
+// (32 kHz: 48 kHz, two thirds of it)
+function LowRateTarget(ARate: Integer): Integer;
+
 implementation
 
 uses
@@ -157,7 +174,9 @@ begin
             EndsText(EXT_AIFF, FileName) or
             EndsText(EXT_AIF, FileName) or
             EndsText(EXT_AIFC, FileName) or
-            EndsText(EXT_M4A, FileName);
+            EndsText(EXT_M4A, FileName) or
+            EndsText(EXT_MP3, FileName) or
+            EndsText(EXT_AAC, FileName);
 end;
 
 function DsdMultiple(ADsdRate: Integer): Integer;
@@ -214,6 +233,21 @@ end;
 function IsM4aFile(const FileName: string): boolean; inline;
 begin
   Result := EndsText(EXT_M4A, FileName);
+end;
+
+function IsMp3File(const FileName: string): boolean; inline;
+begin
+  Result := EndsText(EXT_MP3, FileName);
+end;
+
+function IsAacFile(const FileName: string): boolean; inline;
+begin
+  Result := EndsText(EXT_AAC, FileName);
+end;
+
+function IsLossyFile(const FileName: string): boolean; inline;
+begin
+  Result := IsMp3File(FileName) or IsAacFile(FileName);
 end;
 
 function IsAulLinkFile(const FileName: string): boolean; inline;
@@ -335,6 +369,14 @@ begin
     Result := RATE_FAMILY_48K
   else
     Result := RATE_FAMILY_44K;
+end;
+
+function LowRateTarget(ARate: Integer): Integer;
+begin
+  if (ARate > 0) and ((48000 mod ARate = 0) or (ARate = 32000)) then
+    Result := 48000
+  else
+    Result := 44100;
 end;
 
 function TargetRateChoices(AFamily: Integer): TRateArray;

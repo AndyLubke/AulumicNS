@@ -177,7 +177,7 @@ procedure FreePreparedNext(var APrep: TPreparedNext);
 implementation
 
 uses
-  SysUtils, Math, ALMetadata, ALHeadroom, uAppStrings, uAudioUtils, uMetaUtils;
+  SysUtils, Math, ALMetadata, ALHeadroom, ALReaderAAC, uAppStrings, uAudioUtils, uMetaUtils;
 
 // =============================================================================
 // Source building as plain functions of a config snapshot (not
@@ -424,7 +424,19 @@ begin
   end
   else if IsM4aFile(Filename) then
   begin
-    Res := TAlacSource.Create(Filename);
+    // an .m4a file holds Apple Lossless or AAC
+    if M4aHoldsAac(Filename) then
+      Res := TAacSource.Create(Filename)
+    else
+      Res := TAlacSource.Create(Filename);
+  end
+  else if IsAacFile(Filename) then
+  begin
+    Res := TAacSource.Create(Filename);
+  end
+  else if IsMp3File(Filename) then
+  begin
+    Res := TMp3Source.Create(Filename);
   end
   else
   begin
