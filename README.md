@@ -134,5 +134,5 @@ Parts by others, and their licences, are listed in [THIRD-PARTY-NOTICES.md](THIR
 
 - **AulumicTag** (`src\tags`) is a fork of OvoTag, Copyright © 2011 Marco Caselli, under a modified LGPL.
 - **The MP3 decoder** follows minimp3 by lieff, which is in the public domain (CC0).
-- **The AAC decoder** follows FAAD2, Copyright © 2003-2005 M. Bakker, Nero AG, under the GNU General Public License, version 2 or later.
+- **The AAC decoder** follows FAAD2, under the GNU General Public License, version 2 or later. Code from FAAD2 is copyright (c) Nero AG, www.nero.com.
 - **ASIO** is a trademark and software of Steinberg Media Technologies GmbH.

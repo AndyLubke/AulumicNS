@@ -100,7 +100,7 @@ From top to bottom; the numbers are those in the picture:
 - **Playlist:** New playlist, the Playlist Manager, import and export, expand or collapse all albums, remove dead items and clear the playlist.
 - **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles. A tick shows what is on.
 - **Tools:** Properties, Calculate ReplayGain for the library and Check tag consistency of the library (both for everything in the library; the same two for a selection are in the right-click menus), the log and the Debug Queue.
-- **Below these:** Preferences, Help, About and Quit. The About window has a Check for updates button: a click asks GitHub for the latest version. When a newer one is there, a box offers to open its download page. The Data folder and Website rows are links.
+- **Below these:** Preferences, Help, About and Quit. The About window has a Check for updates button: a click asks GitHub for the latest version. When a newer one is there, a box offers to open its download page. The Data folder and Website rows are links. Its Licences tab lists the work of others in the program, with its copyrights and licences.
 
 {2} **Preferences:** The gear at the right of the title bar opens Preferences (also with Ctrl+P), where all settings are.
 
@@ -790,7 +790,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 Aulumic is free software: it may be used, shared and changed under the terms of the GNU General Public License, version 3. It comes without any warranty. The source code is on GitHub.
 
-Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are own code; the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (GPL); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
+Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are own code; the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
 
 ## Third-party acknowledgements
 

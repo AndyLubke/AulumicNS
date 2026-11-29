@@ -21,11 +21,13 @@ unit ALDecAac;
   a description that a second stage would have to rebuild. A frame that
   holds such a description says so (HasSbrData).
 
-  The decoder follows FAAD2 (Freeware Advanced Audio Decoder 2, copyright
-  M. Bakker, Nero AG; GNU General Public License, version 2 or later; see
-  THIRD-PARTY-NOTICES): the reading of a frame, the Huffman tables, the
-  stereo, noise and tone-shaping tools and the windows are taken over from
-  it. The transform is written anew, in double precision. The samples come
+  The decoder follows FAAD2 - Freeware Advanced Audio (AAC) Decoder,
+  Copyright (C) 2003-2005 M. Bakker, Nero AG, http://www.nero.com, under the
+  GNU General Public License, version 2 or later (see THIRD-PARTY-NOTICES):
+  the reading of a frame, the Huffman tables, the stereo, noise and
+  tone-shaping tools and the windows are taken over from it. Its licence
+  asks for this message where a program shows its legal notices (the About
+  window does): "Code from FAAD2 is copyright (c) Nero AG, www.nero.com". The transform is written anew, in double precision. The samples come
   out unrounded, in the scale of 16-bit samples (full scale = 32768).
 
   Range and overflow checks are off on purpose (the noise generator and the
