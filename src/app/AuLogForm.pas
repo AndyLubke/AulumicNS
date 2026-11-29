@@ -14,6 +14,10 @@ unit AuLogForm;
       Ctrl+A selects all
     - Save to File... (Ctrl+S): the log and the error history
     - Clear: the lines (the error history stays)
+    - one box above the list chooses how much is shown: All (detailed) with
+      the measurements, Normal, Warnings and errors, Errors only. A saved
+      log always holds every line. After a restart the window opens on
+      All (detailed) when that was chosen, else on Normal.
   The lines are a list, not a memo, so they keep the
   colours and the window stays fast with the 5000 lines of a long session.
   =============================================================================}
@@ -32,7 +36,7 @@ procedure CloseLogWindow;
 implementation
 
 uses
-  AuLog, uAppConsts, uAppStrings;
+  AuLog, uAppConsts, uAppStrings, uSettingsManager;
 
 type
   { TLogForm }
@@ -42,9 +46,11 @@ type
     FList: TAuListView;
     FInfo: TAuLabel;
     FBtnSave, FBtnCopy, FBtnClear, FBtnClose: TAuButton;
+    FView: TAuCombo;
     FMaxLen: Integer;          // the longest line (characters)
     FMeasured: Integer;        // lines measured so far
     procedure LogChanged(Sender: TObject);
+    procedure ViewChanged(Sender: TObject);
     procedure SyncRows;
     procedure UpdateWidth;
     procedure UpdateInfo;
@@ -70,6 +76,9 @@ var
   GLogForm: TLogForm = nil;
 
 const
+  { the entries of the box above the list }
+  VIEW_DETAILED = 0;
+  VIEW_NORMAL = 1;              // the entries behind it: TLogLevelFilter 1 ..
   LOG_FONT = 12;
   TIME_CHARS = 11;              // 'hh:nn:ss - '
 
@@ -95,6 +104,8 @@ end;
 { ---- TLogForm ---- }
 
 constructor TLogForm.CreateLog(AOwner: TComponent);
+var
+  I: Integer;
 begin
   CreateAu(AOwner, 'Log', FORM_APPLOG_WIDTH, FORM_APPLOG_HEIGHT);
   HelpKeyword := 'Log files & troubleshooting';
@@ -118,7 +129,17 @@ begin
   FList.OnDrawCell := @DrawCell;
   FList.OnSelChange := @SelChange;
   FList.OnKeyDown := @ListKey;
-  FList.TabOrder := 0;
+
+  { how much is shown: what was chosen stays while the program runs }
+  if AppLog.Level <> lfAll then I := VIEW_NORMAL + Ord(AppLog.Level)
+  else if LogDetailed then I := VIEW_DETAILED
+  else I := VIEW_NORMAL;
+  FView := AddCombo(Self, 0, 0, 220, ['All (detailed)', 'Normal', 'Warnings and errors', 'Errors only'], I);
+  FView.Hint := 'How much of the log is shown. A saved log always holds every line.';
+  FView.ShowHint := True;
+  FView.OnChange := @ViewChanged;
+  FView.TabOrder := 0;
+  FList.TabOrder := 1;
 
   FInfo := AddLabel(Self, '', 20, 0, 300);
   FInfo.HAlign := 2;
@@ -135,10 +156,10 @@ begin
   FBtnClear.Hint := 'Remove the lines from the window. The error history is kept for Save to file.';
   FBtnClear.ShowHint := True;
   FBtnClose := AddButton(Self, 'Close', 0, 0, 100, bkPrimary, @CloseClick);
-  FBtnSave.TabOrder := 1;
-  FBtnCopy.TabOrder := 2;
-  FBtnClear.TabOrder := 3;
-  FBtnClose.TabOrder := 4;
+  FBtnSave.TabOrder := 2;
+  FBtnCopy.TabOrder := 3;
+  FBtnClear.TabOrder := 4;
+  FBtnClose.TabOrder := 5;
   ActiveControl := FList;
 
   AppLog.OnChanged := @LogChanged;
@@ -168,7 +189,8 @@ begin
   W := ClientWidth;
   H := BodyHeight;
   BY := H - S(52);
-  FList.SetBounds(S(16), S(12), W - S(32), BY - S(12) - S(12));
+  FView.SetBounds(S(16), S(12), S(220), S(32));
+  FList.SetBounds(S(16), S(54), W - S(32), BY - S(54) - S(12));
   X := S(16);
   FBtnSave.Width := Math.Max(S(140), FBtnSave.PreferredWidth);
   FBtnSave.SetBounds(X, BY, FBtnSave.Width, S(34));
@@ -207,7 +229,7 @@ var
   N: Integer;
   AtEnd: Boolean;
 begin
-  N := AppLog.Lines.Count;
+  N := AppLog.Shown.Count;
   AtEnd := (FList.RowCount = 0) or (FList.TopRow + FList.PageRows >= FList.RowCount);
   if N < FList.RowCount then
   begin
@@ -230,7 +252,7 @@ var
   I, L: Integer;
   Lines: TStringList;
 begin
-  Lines := AppLog.Lines;
+  Lines := AppLog.Shown;
   if FMeasured > Lines.Count then FMeasured := 0;
   for I := FMeasured to Lines.Count - 1 do
   begin
@@ -243,14 +265,36 @@ end;
 
 procedure TLogForm.UpdateInfo;
 begin
+  if AppLog.FilterActive then FList.EmptyText := 'No warnings or errors.'
+  else FList.EmptyText := 'The log is empty.';
   if FList.SelCount > 1 then
     FInfo.Caption := Format('%d of %d lines selected', [FList.SelCount, FList.RowCount])
+  else if AppLog.FilterActive then
+    FInfo.Caption := Format('%d of %d lines shown', [FList.RowCount, AppLog.ShownOf])
   else if FList.RowCount = 1 then
     FInfo.Caption := '1 line'
   else
     FInfo.Caption := Format('%d lines', [FList.RowCount]);
 end;
 
+{ another choice of how much is shown: the list holds other lines, so nothing
+  is selected and the width is measured again. Only All (detailed) is kept
+  for the next start. }
+procedure TLogForm.ViewChanged(Sender: TObject);
+var
+  V: Integer;
+begin
+  V := EnsureRange(FView.ItemIndex, VIEW_DETAILED, VIEW_NORMAL + Ord(High(TLogLevelFilter)));
+  FList.ClearSelection;
+  FMeasured := 0;
+  FMaxLen := 0;
+  FList.RowCount := 0;
+  LogDetailed := V = VIEW_DETAILED;
+  AppSettings.Data.DetailedLog := LogDetailed;
+  if V > VIEW_NORMAL then AppLog.Level := TLogLevelFilter(V - VIEW_NORMAL)
+  else AppLog.Level := lfAll;
+  AppLog.ViewChanged;
+end;
 procedure TLogForm.SelChange(Sender: TObject);
 begin
   UpdateInfo;
@@ -264,8 +308,8 @@ var
   CW: Single;
 begin
   Handled := True;
-  if (Row < 0) or (Row >= AppLog.Lines.Count) then Exit;
-  Line := AppLog.Lines[Row];
+  if (Row < 0) or (Row >= AppLog.Shown.Count) then Exit;
+  Line := AppLog.Shown[Row];
   F := MonoFont(LOG_FONT);
   CW := CharWidth;
   X := X + S(8);
@@ -348,10 +392,10 @@ begin
   SL := TStringList.Create;
   try
     Sel := FList.SelectedRows;
-    if Length(Sel) = 0 then SL.Assign(AppLog.Lines)
+    if Length(Sel) = 0 then SL.Assign(AppLog.Shown)
     else
       for I := 0 to High(Sel) do
-        if Sel[I] < AppLog.Lines.Count then SL.Add(AppLog.Lines[Sel[I]]);
+        if Sel[I] < AppLog.Shown.Count then SL.Add(AppLog.Shown[Sel[I]]);
     if SL.Count > 0 then Clipboard.AsText := TrimRight(SL.Text);
   finally
     SL.Free;

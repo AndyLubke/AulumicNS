@@ -337,6 +337,8 @@ begin
   else if E = '.wav' then Result := 'WAV'
   else if (E = '.aiff') or (E = '.aif') or (E = '.aifc') then Result := 'AIFF'
   else if E = '.m4a' then Result := 'ALAC'
+  else if E = '.mp3' then Result := 'MP3'
+  else if E = '.aac' then Result := 'AAC'
   else if E = '.dsf' then Result := 'DSF'
   else if E = '.dff' then Result := 'DFF'
   else Result := UpperCase(Copy(E, 2, 8));
@@ -397,8 +399,8 @@ end;
 procedure BuildSignalPath(P: TAuSignalPath; const AInfo: TSignalInfo; const AMeta: TAudioMetadata;
   const AFilePath, ADeviceName: string; APaused: Boolean);
 var
-  Src, Fmt, Api, S2: string;
-  DsdOut, PcmWork: Boolean;
+  Src, Fmt, Api, S2, Codec: string;
+  DsdOut, PcmWork, Lossy: Boolean;
   VolDb, RgDb: Double;
   Q, Ph: Integer;
 begin
@@ -412,14 +414,22 @@ begin
     Exit;
   end;
   DsdOut := AInfo.DoP or AInfo.NativeDsd;
+  { what the file holds: an .m4a file is Apple Lossless or AAC, and only the
+    lossless one has a bit depth }
+  Codec := CodecOf(AFilePath);
+  if (Codec = 'ALAC') and (AMeta.BitDepth = 0) then Codec := 'AAC';
+  Lossy := (Codec = 'MP3') or (Codec = 'AAC');
   { source }
   if AInfo.IsDsd then
-    Src := Format('%s  ·  %s  ·  1 bit  ·  %s MHz', [CodecOf(AFilePath), DsdName(AMeta.SampleRate),
+    Src := Format('%s  ·  %s  ·  1 bit  ·  %s MHz', [Codec, DsdName(AMeta.SampleRate),
       FormatFloat('0.0###', AMeta.SampleRate / 1000000, DefaultFormatSettings)])
   else if AInfo.DownmixFrom > 0 then
-    Src := Format('%s  ·  %d bit  ·  %s kHz', [CodecOf(AFilePath), AInfo.DownmixBits, RateText(AInfo.InRate)])
+    Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.DownmixBits, RateText(AInfo.InRate)])
+  else if Lossy then
+    { a lossy file has no bit depth of its own }
+    Src := Format('%s  ·  %s kHz', [Codec, RateText(AInfo.InRate)])
   else
-    Src := Format('%s  ·  %d bit  ·  %s kHz', [CodecOf(AFilePath), AInfo.SourceBits, RateText(AInfo.InRate)]);
+    Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.SourceBits, RateText(AInfo.InRate)]);
   if AInfo.DownmixFrom > 0 then Src := Src + '  ·  ' + ChannelText(AInfo.DownmixFrom)
   else Src := Src + '  ·  ' + ChannelText(AInfo.Channels);
   P.AddStage(icDocument, 'Source file', Src, stNeutral);
@@ -441,10 +451,15 @@ begin
     if AInfo.DownmixFrom > 0 then S2 := S2 + '  ·  needed for the downmix';
     P.AddStage(icDisc, 'DSD to PCM', S2, stModified);
   end
-  else if CodecOf(AFilePath) = 'FLAC' then
+  else if Codec = 'FLAC' then
     P.AddStage(icBolt, 'Decoder', 'Built-in FLAC decoder  ·  lossless', stTransparent)
-  else if CodecOf(AFilePath) = 'ALAC' then
+  else if Codec = 'ALAC' then
     P.AddStage(icBolt, 'Decoder', 'Built-in Apple Lossless decoder  ·  lossless', stTransparent)
+  else if Lossy then
+    { the decoder adds nothing of its own: what the file holds goes on
+      unchanged, but the file itself is not the full recording }
+    P.AddStage(icBolt, 'Decoder', Format('Built-in %s decoder  ·  lossy source  ·  decoded to %d bit',
+      [Codec, AInfo.SourceBits]), stTransparent)
   else
     P.AddStage(icBolt, 'Decoder', 'PCM, read as stored', stTransparent);
   { more than two channels: mixed to stereo right behind the decoder }

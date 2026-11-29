@@ -214,7 +214,12 @@ begin
   end;
   T44 := OptInt('rate44', 352800);
   T48 := OptInt('rate48', 384000);
-  SetLength(C.RateMaps, 14);
+  SetLength(C.RateMaps, 14 + Length(LOW_SOURCE_RATES));
+  for I := 0 to High(LOW_SOURCE_RATES) do
+  begin
+    C.RateMaps[14 + I].InRate := LOW_SOURCE_RATES[I];
+    C.RateMaps[14 + I].OutRate := T44;
+  end;
   for I := 0 to 6 do
   begin
     C.RateMaps[I].InRate := R44[I];

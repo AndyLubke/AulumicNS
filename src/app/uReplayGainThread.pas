@@ -118,7 +118,7 @@ implementation
 
 uses
   AuAudioTypes, Windows, SysUtils, Math, uAppConsts, ALMetadata, ALReaderFLAC,
-  ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaders,
+  ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaders,
   uAudioUtils, uOSUtils, AuLog, uAppStrings;  // AuLog: AddLog
 
 const
@@ -460,6 +460,8 @@ var
   WavReader          : TWavReader;
   AiffReader         : TAiffReader;
   AlacReader         : TAlacReader;
+  Mp3Reader          : TMp3Reader;
+  AacReader          : TAacReader;
   DsdSource          : TDsdToPcmSource;
   BytesRead, FramesRead, I, Channels, SampleRate, BitsPerSample, SampleCount, FrameSize, ReqBytes, ReqSamples: Integer;
   TotalFramesDecoded : Int64;
@@ -487,6 +489,8 @@ begin
   WavReader  := nil;
   AiffReader := nil;
   AlacReader := nil;
+  Mp3Reader  := nil;
+  AacReader  := nil;
   DsdSource  := nil;
   FileType   := 0;
 
@@ -523,6 +527,14 @@ begin
         SampleRate    := AiffReader.SampleRate;
         BitsPerSample := AiffReader.BitsPerSample;
       end
+      else if IsAacFile(FilePath) or (IsM4aFile(FilePath) and M4aHoldsAac(FilePath)) then
+      begin
+        FileType      := 7;
+        AacReader     := TAacReader.Create(FilePath);
+        Channels      := AacReader.Channels;
+        SampleRate    := AacReader.SampleRate;
+        BitsPerSample := AacReader.BitsPerSample;
+      end
       else if IsM4aFile(FilePath) then
       begin
         FileType      := 5;
@@ -530,6 +542,14 @@ begin
         Channels      := AlacReader.Channels;
         SampleRate    := AlacReader.SampleRate;
         BitsPerSample := AlacReader.BitsPerSample;
+      end
+      else if IsMp3File(FilePath) then
+      begin
+        FileType      := 6;
+        Mp3Reader     := TMp3Reader.Create(FilePath);
+        Channels      := Mp3Reader.Channels;
+        SampleRate    := Mp3Reader.SampleRate;
+        BitsPerSample := Mp3Reader.BitsPerSample;
       end
       else if IsDSDFile(FilePath) then
       begin
@@ -564,6 +584,10 @@ begin
         ExpectedFrames := AiffReader.DataSize div FrameSize
       else if FileType = 5 then
         ExpectedFrames := AlacReader.DataSize div FrameSize
+      else if FileType = 6 then
+        ExpectedFrames := Mp3Reader.DataSize div FrameSize
+      else if FileType = 7 then
+        ExpectedFrames := AacReader.DataSize div FrameSize
       else
         ExpectedFrames := Round(DsdSource.GetDuration * SampleRate);
 
@@ -589,6 +613,10 @@ begin
           BytesRead := AiffReader.ReadData(@FReadBuffer[0], ReqBytes)
         else if FileType = 5 then
           BytesRead := AlacReader.ReadData(@FReadBuffer[0], ReqBytes)
+        else if FileType = 6 then
+          BytesRead := Mp3Reader.ReadData(@FReadBuffer[0], ReqBytes)
+        else if FileType = 7 then
+          BytesRead := AacReader.ReadData(@FReadBuffer[0], ReqBytes)
         else
           BytesRead := DsdSource.ReadData(@FReadBuffer[0], ReqBytes);
 
@@ -650,6 +678,10 @@ begin
           ProgressVal := AiffReader.GetProgress
         else if FileType = 5 then
           ProgressVal := AlacReader.GetProgress
+        else if FileType = 6 then
+          ProgressVal := Mp3Reader.GetProgress
+        else if FileType = 7 then
+          ProgressVal := AacReader.GetProgress
         else
           ProgressVal := DsdSource.GetProgress;
         FWork.Pct[AIndex] := EnsureRange(Round(ProgressVal * 100.0), 0, 100);
@@ -705,6 +737,10 @@ begin
       AiffReader.Free;
     if Assigned(AlacReader) then
       AlacReader.Free;
+    if Assigned(Mp3Reader) then
+      Mp3Reader.Free;
+    if Assigned(AacReader) then
+      AacReader.Free;
     if Assigned(DsdSource) then
       DsdSource.Free;
   end;
@@ -815,8 +851,8 @@ begin
   TrkLoud     := nil;
   TrkPeaks    := nil;
 
-  LogSafe(SafeFormat(FMT_LOG_RG_STARTED,
-          [FAlbumsToScan.Count, BoolToStr(FForceOverwrite, True)]));
+  if FForceOverwrite then LogSafe(SafeFormat(FMT_LOG_RG_STARTED_AGAIN, [FAlbumsToScan.Count]))
+  else LogSafe(SafeFormat(FMT_LOG_RG_STARTED, [FAlbumsToScan.Count]));
 
   try
     FStaleFileCount      := 0;

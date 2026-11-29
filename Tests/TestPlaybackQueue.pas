@@ -71,6 +71,10 @@ type
     procedure TargetOptionsHaveTheirFamily;
     // 0 (unknown) and rates of neither family count as 44.1 kHz
     procedure OtherRatesAre44Family;
+    // A rate below 44.1 kHz that a device refuses is raised to 48 or 44.1 kHz
+    procedure LowRatesAreRaisedToAWholeMultiple;
+    // ... once, for PCM, and not when it is refused again
+    procedure ARefusedLowRateIsRaisedOnce;
     // TargetRateChoices (the main window's rate menu, the "choose another
     // rate" dialog) = the preferences' list of the family, ascending
     procedure ChoicesAreThePreferencesList;
@@ -515,6 +519,45 @@ begin
   AssertEquals('Negative', RATE_FAMILY_44K, SampleRateFamily(-48000));
   AssertEquals('22050', RATE_FAMILY_44K, SampleRateFamily(22050));
   AssertEquals('32000', RATE_FAMILY_44K, SampleRateFamily(32000));
+end;
+
+procedure TTestSampleRateFamily.LowRatesAreRaisedToAWholeMultiple;
+var
+  I, T: Integer;
+begin
+  AssertEquals(48000, LowRateTarget(8000));
+  AssertEquals(44100, LowRateTarget(11025));
+  AssertEquals(48000, LowRateTarget(12000));
+  AssertEquals(48000, LowRateTarget(16000));
+  AssertEquals(44100, LowRateTarget(22050));
+  AssertEquals(48000, LowRateTarget(24000));
+  AssertEquals('Two thirds of 48 kHz', 48000, LowRateTarget(32000));
+  AssertEquals('Nothing to go by', 44100, LowRateTarget(0));
+  for I := 0 to High(LOW_SOURCE_RATES) do
+  begin
+    T := LowRateTarget(LOW_SOURCE_RATES[I]);
+    AssertTrue(IntToStr(LOW_SOURCE_RATES[I]) + ' goes up', T > LOW_SOURCE_RATES[I]);
+  end;
+end;
+
+procedure TTestSampleRateFamily.ARefusedLowRateIsRaisedOnce;
+var
+  M: TPlaybackManager;
+begin
+  M := TPlaybackManager.Create;
+  try
+    AssertFalse(M.IsLowRateRaised(16000));
+    AssertTrue('A low rate is raised', M.RaiseRefusedLowRate(16000, False));
+    AssertTrue(M.IsLowRateRaised(16000));
+    AssertFalse('The others stay as they are', M.IsLowRateRaised(22050));
+    AssertFalse('Refused again: the user is asked', M.RaiseRefusedLowRate(16000, False));
+    AssertFalse('A rate every device should take is not raised', M.RaiseRefusedLowRate(44100, False));
+    AssertFalse('Nor a high one', M.RaiseRefusedLowRate(705600, False));
+    AssertFalse('Nor a DSD stream', M.RaiseRefusedLowRate(22050, True));
+    AssertTrue('A second low rate', M.RaiseRefusedLowRate(22050, False));
+  finally
+    M.Free;
+  end;
 end;
 
 procedure TTestSampleRateFamily.ChoicesAreThePreferencesList;

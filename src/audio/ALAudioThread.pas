@@ -35,6 +35,7 @@ const
   DEVICE_POLL_MS        = 250;   // poll step while waiting for the device
   DEVICE_RETRY_MS       = 1000;  // wait after a failed format check / Initialize
   RECOVERY_WINDOW_MS    = 20000; // how long a recovery may take (a DAC switching on needs several seconds)
+  EARLY_END_MIN_S       = 2.0;   // a track that ends this much before its length is reported
   // A refused format is asked again FORMAT_RETRIES times,
   // FORMAT_RETRY_MS apart (a DAC that changes mode: see RunOutput)
   FORMAT_RETRIES        = 4;
@@ -112,6 +113,7 @@ type
     FErrorDetail      : string;
 
     FForceGaplessSwap : boolean;
+    FEarlyEndOf       : Pointer;   // the source whose early end was reported (once per source)
     FCurrentIsDSD     : boolean;
     FNextIsDSD        : boolean;
 
@@ -3215,6 +3217,17 @@ var
     ReadNewTrackHead: Boolean;  // seamless swap done, read the new track after FLock
   begin
     ReadNewTrackHead := False;
+    // The source ran out well before the length it announced: the file is
+    // incomplete or its data cannot be decoded from there on. Said in the
+    // log; playback goes on with the next track.
+    if (FEarlyEndOf <> Pointer(FSource)) and (FDurationCache > EARLY_END_MIN_S) and
+       ((1.0 - EnsureRange(FProgressCache, 0.0, 1.0)) * FDurationCache > EARLY_END_MIN_S) then
+    begin
+      FEarlyEndOf := Pointer(FSource);
+      LogEvent64(ord(alTrackEndedEarly),
+        Int64(Min(Round(EnsureRange(FProgressCache, 0.0, 1.0) * FDurationCache), $FFFFF)) or
+        (Int64(Min(Round(FDurationCache), $FFFFF)) shl 20));
+    end;
     EnterCriticalSection(FLock);
     try
       if Assigned(FNextSource) then

@@ -171,7 +171,7 @@ const
   UI_TOP_PANEL_DEFAULTHEIGHT  = 200;
 
   // File Paths and Masks
-  FILE_VALID_EXTS             = '.flac,.wav,.aiff,.aif,.aifc,.m4a,.dsf,.dff';
+  FILE_VALID_EXTS             = '.flac,.wav,.aiff,.aif,.aifc,.m4a,.aac,.mp3,.dsf,.dff';
   // The library and the user stats are stored by uDbStore (snapshot .adb +
   // journal .jnl)
   FILE_DB                     = 'library.adb';

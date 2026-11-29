@@ -49,6 +49,8 @@ type
     procedure TearDown; override;
   published
     procedure DamagedM4aFiles;
+    procedure DamagedMp3Files;
+    procedure DamagedAacFiles;
     procedure DamagedAiffFiles;
     procedure DamagedWavFiles;
     procedure DamagedFlacFiles;
@@ -63,6 +65,8 @@ uses
   tag_vorbis, TestHelpers;
 
 {$I AlacFixtures.inc}
+{$I Mp3Fixtures.inc}
+{$I AacFixtures.inc}
 
 const
   ROUNDS = 1000;
@@ -366,7 +370,7 @@ var
   C: TPlayThreadConfig;
   InRate, OutRate, Got: Integer;
   Buf: array[0..4095] of Byte;
-  HasTitle: Boolean;
+  HasTitle, CanSave: Boolean;
 begin
   F     := MEM + 'good' + AExt;
   Saved := MEM + 'goodsaved' + AExt;
@@ -385,17 +389,22 @@ begin
       R.Tags.SetFrameValue('TIT2', 'Another title', TID3Frame)
     else
       R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
-    AssertTrue(AExt + ': saved into memory', R.SaveToFile(Saved));
+    // a format whose tags are read only refuses the save
+    CanSave := R.isUpdateable;
+    AssertEquals(AExt + ': saved into memory', CanSave, R.SaveToFile(Saved));
   finally
     R.Free;
   end;
-  AssertTrue('The saved file is in memory', Length(GetMemFile(Saved)) > 0);
-  R := GetFileTagsObject(Saved);
-  try
-    if R.Tags is TID3Tags then Title := R.Tags.GetFrameValue('TIT2') else Title := R.Tags.GetFrameValue('TITLE');
-    AssertEquals(AExt + ': the saved title reads back', 'Another title', Title);
-  finally
-    R.Free;
+  if CanSave then
+  begin
+    AssertTrue('The saved file is in memory', Length(GetMemFile(Saved)) > 0);
+    R := GetFileTagsObject(Saved);
+    try
+      if R.Tags is TID3Tags then Title := R.Tags.GetFrameValue('TIT2') else Title := R.Tags.GetFrameValue('TITLE');
+      AssertEquals(AExt + ': the saved title reads back', 'Another title', Title);
+    finally
+      R.Free;
+    end;
   end;
 
   M := ReadTrackMetadata(F, False);
@@ -507,6 +516,25 @@ begin
   // and as that encoder wrote it (its description behind the sound, no tags)
   Damage(FromString(DecodeStringBase64(ALAC_FIX24_B64)), '.m4a', ROUNDS);
   Report('M4A');
+end;
+
+procedure TTestDamagedFiles.DamagedMp3Files;
+begin
+  // a file of another encoder with a tag and the header frame of the encoder
+  Damage(FromString(DecodeStringBase64(MP3_FIXA_B64)), '.mp3', ROUNDS);
+  // and one without either, in the format of the low sample rates
+  Damage(FromString(DecodeStringBase64(MP3_FIXB_B64)), '.mp3', ROUNDS);
+  Report('MP3');
+end;
+
+procedure TTestDamagedFiles.DamagedAacFiles;
+begin
+  // AAC in an MP4 file, of two encoders, the first with tags
+  Damage(FromString(DecodeStringBase64(AAC_FIXA_B64)), '.m4a', ROUNDS);
+  Damage(FromString(DecodeStringBase64(AAC_FIXC_B64)), '.m4a', ROUNDS);
+  // and as a row of frames with a header each
+  Damage(FromString(DecodeStringBase64(AAC_FIXB_B64)), '.aac', ROUNDS);
+  Report('AAC');
 end;
 
 procedure TTestDamagedFiles.DamagedAiffFiles;

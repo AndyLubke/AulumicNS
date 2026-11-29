@@ -236,9 +236,16 @@ const
   ERR_DECODE_NOTAIFF          = 'Not a valid AIFF file.';
   ERR_DECODE_AIFFINVALID      = 'Could not find audio data in AIFF file.';
   ERR_DECODE_M4A_INVALID      = 'Could not find audio data in M4A file.';
-  ERR_DECODE_M4A_AAC          = 'This M4A file holds AAC audio, which is not played. Only Apple Lossless (ALAC) is played from M4A files.';
+  ERR_DECODE_M4A_AAC          = 'This M4A file holds AAC audio, not Apple Lossless.';
   ERR_DECODE_M4A_OTHER        = 'This M4A file does not hold Apple Lossless (ALAC) audio.';
   ERR_DECODE_AIFF_COMPRESSED  = 'This AIFF file is compressed. Only uncompressed AIFF files are played.';
+  ERR_DECODE_MP3_INVALID      = 'Could not find audio data in MP3 file.';
+  ERR_DECODE_AAC_INVALID      = 'Could not find audio data in AAC file.';
+  ERR_DECODE_AAC_HE           = 'This file holds HE-AAC audio (high efficiency AAC), which is not played. Only plain AAC (AAC-LC) is played.';
+  ERR_DECODE_AAC_KIND         = 'This file holds a kind of AAC that is not played (Main, SSR or LTP). Only plain AAC (AAC-LC) is played.';
+  ERR_DECODE_AAC_960          = 'This AAC file has frames of 960 samples, which are not played.';
+  ERR_DECODE_AAC_CHANNELS     = 'This AAC file has more than two channels, which is not played.';
+  ERR_DECODE_MP3_LAYER        = 'This file holds MPEG Layer I or II audio, which is not played. Only Layer III (MP3) is played.';
 
   // 7D. Editor & Validation Errors
   ERR_EDIT_EMPTYNAME          = 'The name cannot be empty.';
@@ -305,7 +312,7 @@ const
   // General open / save dialog filters
   // ===========================================================================
   DIALOG_FILTER_PLAYLISTS     = 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8';
-  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.dsf;*.dff)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.dsf;*.dff';
+  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff';
 
   // ===========================================================================
   // ARTIST INFO & COVER ART POPUP HINTS (AuArtistInfo / AuCoverViewer)
@@ -621,6 +628,7 @@ const
   FMT_LOG_KEEPALIVE_START_FAILED = '[Keep-Alive] Could not start: %s. Playback continues without it.';
   // Sample rate fallback dialog
   FMT_LOG_FALLBACK_REFUSED    = '[Playback] The DAC did not accept %s.';
+  FMT_LOG_LOW_RATE_RAISED     = '[Playback] The DAC does not take %s: files at this rate are played resampled to %s.';
   FMT_LOG_FALLBACK_RESAMPLE   = '[Playback] Sample rate fallback: resampling to %s.';
   LOG_FALLBACK_CANCELLED      = '[Playback] Sample rate fallback cancelled; the track was not played.';
   // Why the next track is not gapless
@@ -631,15 +639,17 @@ const
   FMT_LOG_DB_LOADED_DETAIL    = 'Library Database Loaded (%d tracks; read %d.%.3ds, parse %d.%.3ds, dictionary %d.%.3ds)';
   // Counterpart of the load line (build = under the library lock,
   // write = temporary file, flush and replace; together the pause in the UI)
+  FMT_LOG_DB_SAVED            = '[Library Manager] Library database saved (%d tracks, %d.%d MB)';
   FMT_LOG_DB_SAVED_DETAIL     = '[Library Manager] Library database saved (%d tracks, %d.%d MB; build %d.%.3ds, write %d.%.3ds)';
   FMT_LOG_RG_PARTIAL_DECODE   = '[ReplayGain scanner] "%s" decoded only %d of %d frames; skipped.';
   FMT_LOG_RG_ALBUM_INCOMPLETE = '[ReplayGain scanner] Album "%s": only %d of %d tracks could be analysed; album not saved.';
   FMT_LOG_RG_FILE_ERROR       = '[ReplayGain scanner] Error on file "%s": %s';
   FMT_LOG_RG_NO_ALBUM_TAG     = '[ReplayGain scanner] %d track(s) without an album tag in "%s": track gain only, no album gain (first: "%s").';
   LOG_RG_ERROR_UNKNOWN        = 'Error unknown';
-  FMT_LOG_RG_STARTED          = '[ReplayGain scanner] Scan started. Albums in queue: %d (Force Overwrite: %s)';
+  FMT_LOG_RG_STARTED          = '[ReplayGain scanner] Scan started: %d album(s) to scan.';
+  FMT_LOG_RG_STARTED_AGAIN    = '[ReplayGain scanner] Scan started: %d album(s) to scan; values that exist are measured again.';
   LOG_RG_ABORTED              = '[ReplayGain scanner] Scan aborted by the user.';
-  FMT_LOG_RG_FINISHED         = '[ReplayGain scanner] Scan finished. Harvested tracks: %d. Stale/Missing files: %d.';
+  FMT_LOG_RG_FINISHED         = '[ReplayGain scanner] Scan finished: %d track(s) measured, %d file(s) missing or changed.';
   FMT_LOG_STATS_LOAD_FAILED   = '[UserStats] Failed to load user stats database: %s';
   // Automatic headroom (ALHeadroom)
   FMT_LOG_HEADROOM_LOAD_FAILED = '[Headroom] The learned peaks could not be read (%s). They will be learned again.';

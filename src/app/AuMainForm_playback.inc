@@ -60,6 +60,7 @@ begin
   AddLog(SafeFormat('%s %s (built %s) started.', [APP_TITLE, GetAppVersion, GetAppBuildDate]), True);
   { the resampler's inner loop on this CPU (AVX or SSE2) }
   AddLog('Resampler: ' + ResampleSimdName + ', long filters by FFT (the output is the same with each)');
+  LogDetailed := AppSettings.Data.DetailedLog;
   LogSettingsSummary(AppSettings.Data.Audio);
   MarkLogHead;
   {$IFDEF DEBUG}
@@ -566,8 +567,11 @@ begin
   else
   begin
     Ext := FormatNameOf(FPlayingPath);
-    { an M4A file that plays holds Apple Lossless }
-    if IsM4aFile(FPlayingPath) then Ext := 'ALAC';
+    { an M4A file holds Apple Lossless, or AAC, which has no bit depth }
+    if IsM4aFile(FPlayingPath) then
+    begin
+      if M.BitDepth > 0 then Ext := 'ALAC' else Ext := 'AAC';
+    end;
     FBanner.Codec := Ext;
     if (M.BitDepth > 0) and (M.SampleRate > 0) then
       FBanner.Resolution := Format('%d bit / %s kHz', [M.BitDepth, KHzText(M.SampleRate)])

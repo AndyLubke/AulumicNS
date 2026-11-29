@@ -236,6 +236,16 @@
         <UnitName Value="TestAlac"/>
       </Unit>
       <Unit>
+        <Filename Value="TestMp3.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestMp3"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestAac.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestAac"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestDamagedFiles.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestDamagedFiles"/>

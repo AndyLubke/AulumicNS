@@ -56,8 +56,11 @@ Both skip the Windows mixer, so neither changes the audio.
 
 **Supported file formats:**
 
-- **Lossless only:** FLAC, WAV, AIFF, Apple Lossless (ALAC, in M4A files), DSF and DFF. MP3, AAC and other lossy formats won't play. AIFF files must be uncompressed (the usual kind).
-- **M4A files:** Only those with Apple Lossless inside play; an M4A file with AAC is listed but refused with a message.
+- **Lossless:** FLAC, WAV, AIFF, Apple Lossless (ALAC, in M4A files), DSF and DFF. AIFF files must be uncompressed (the usual kind).
+- **MP3:** Mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do).
+- **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files and in raw .aac files. An M4A file plays without gaps when it says how much silence the encoder added. HE-AAC files and other lossy formats won't play; such a file is refused with a message.
+- **Low sample rates:** A file below 44.1 kHz (some MP3 and AAC files) that the DAC doesn't take is resampled to 44.1 or 48 kHz; the Signal path badge is then amber.
+- **M4A files:** Hold Apple Lossless or AAC; both play.
 - **More than two channels:** FLAC, WAV, AIFF and Apple Lossless files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
 - **High resolution:** High-resolution PCM (including DXD) in FLAC, WAV, AIFF or Apple Lossless, and DSD in DSF and DFF files.
 - **Local files:** A music collection on local or network drives. There's no internet radio or streaming.
@@ -151,7 +154,7 @@ From top to bottom; the numbers are those in the picture:
 - **Position:** Each playlist remembers its scroll position and which albums were closed, also after a restart.
 - **Several discs:** An album on more than one disc gets a small Disc 1, Disc 2 heading above the first track of each disc.
 - **Works:** The movements of a classical work stand under a heading of their own. This is described further down.
-- **Guest artists:** In an album whose tracks aren't all by the same artist (a compilation, or a track with a guest), the artist is shown behind the title of each track that isn't by the album artist alone. If the track format shows the artist itself, this is left out.
+- **Guest artists:** In an album whose tracks aren't all by the same artist (a compilation, or a track with a guest), the artist is shown behind the title of each track that isn't by the album artist alone. This is left out when most tracks of the album name the album artist with further names behind it, and when the track format has more fields than the title.
 
 Drag tracks or folders here from the library or from Windows Explorer; they are inserted where they are dropped, and an album is never split. Drag tracks inside the playlist to change the order. Hold Ctrl while dropping from Explorer to replace the playlist and start playing.
 
@@ -362,7 +365,7 @@ The settings of this page:
 ![Preferences: Resampler](24-prefs-5)
 
 - **Enable PCM resampling:** Resamples PCM audio with the built-in resampler. Turn it off for bit-perfect playback.
-- **Target rate for 44.1 kHz / 48 kHz:** The output rate for all files of the 44.1 kHz family (44.1, 88.2, 176.4 kHz ...) and of the 48 kHz family (48, 96, 192 kHz ...). Only whole multiples are offered.
+- **Target rate for 44.1 kHz / 48 kHz:** The output rate for all files of the 44.1 kHz family (44.1, 88.2, 176.4 kHz ...) and of the 48 kHz family (48, 96, 192 kHz ...). Only whole multiples are offered. A file below 44.1 kHz follows the 44.1 kHz setting.
 - **Exclude:** Sample rates that are never resampled.
 - **Exclude DSD from resampling:** DSD converted to PCM is not resampled afterwards.
 
@@ -495,7 +498,7 @@ An auto-playlist has the general settings of every playlist ({1}, {2}, {3} and {
 ### Text tags
 
 - **Title, Artist, Album artist, Album, Genre, Composer, Performer, Comment:** The tags of the track.
-- **Codec:** The file format: FLAC, WAV, AIFF, M4A, DSF or DFF.
+- **Codec:** The file format: FLAC, WAV, AIFF, M4A, AAC, MP3, DSF or DFF.
 - **Resolution:** The audio quality as shown in the program, for example "24-bit / 96 kHz".
 - **Date:** The release date as stored in the file, usually YYYY or YYYY-MM-DD.
 - **File name / File path:** The name of the file and the folder where it is stored. Useful to include or exclude certain drives or folders, for example File path `HAS` "\High-Res Audio\".
@@ -538,7 +541,7 @@ The tabs {2} switch between the tags and the Inspector.
 - {4} **Cover:** The Load button chooses an image file, Search the web looks for the cover online, and Remove takes the cover out of the selected files. An image file can also be dropped on the window or pasted with Ctrl+V.
 - {5} **Save:** Writes the changes. They're written in the background, so listening can go on. Cancel (or Esc) drops them. DFF files can be tagged too.
 - **Open folder:** Shows the selected file in Explorer; also in the right-click menu of the file list.
-- **Damaged tag:** A WAV, DSF or DFF file whose tag is damaged isn't saved, because whatever lies behind the damage would be lost. A Repair tag button next to Cancel shows what can be recovered and asks first; Save then writes the repaired tag. A copy of the old tag is kept in the folder `TagBackups` of the data folder.
+- **Damaged tag:** A WAV, MP3, DSF or DFF file whose tag is damaged isn't saved, because whatever lies behind the damage would be lost. A Repair tag button next to Cancel shows what can be recovered and asks first; Save then writes the repaired tag. A copy of the old tag is kept in the folder `TagBackups` of the data folder.
 - **Undo repair:** For a single file whose tag was repaired, an Undo repair button stands in the same place. Save then puts the old tag back exactly as it was; tag changes made since the repair are lost.
 
 ## 2. Inspector tab
@@ -684,7 +687,8 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 - **Bit-perfect:** The audio reaches the DAC exactly as it is stored in the file, without any change.
 - **PCM (pulse code modulation):** The basis of almost all digital audio, including CD, WAV and FLAC. PCM stores the sound wave as a series of measurements (samples). The sample rate is how many samples are taken per second (for example 44.1 kHz); the bit depth is how precise each sample is (for example 16 or 24 bits).
-- **FLAC and Apple Lossless (ALAC):** Both make files smaller without losing any quality; when played, the audio is identical to the original. WAV and AIFF store the same audio uncompressed. Lossy formats such as MP3 or AAC permanently remove audio information.
+- **FLAC and Apple Lossless (ALAC):** Both make files smaller without losing any quality; when played, the audio is identical to the original. WAV and AIFF store the same audio uncompressed.
+- **MP3 and AAC (lossy):** A lossy format makes files much smaller by leaving out sound that is hard to hear; it can't be brought back. Such a file has no bit depth of its own: it's decoded to 24 bit, and what the decoder gives reaches the DAC unchanged. The Signal Path names it as a lossy source.
 - **DSD (Direct Stream Digital):** A 1-bit format, used for SACD (DSF and DFF files). DSD can be sent unchanged to a DAC that supports it; volume control and processing such as ReplayGain are then not applied. If the DAC doesn't support DSD, turn off *Play DSD natively*; DSD is then converted to PCM during playback.
 - **DoP (DSD over PCM):** DoP packs the unchanged DSD data into 24-bit PCM frames, so connections that only handle PCM can carry it. The DAC unpacks it and plays it as native DSD, without any loss.
 - **Native DSD (ASIO):** Over ASIO, a driver that supports DSD receives the DSD data directly, without DoP packing.
@@ -711,7 +715,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 ## V. What the processing adds
 
-- **Decoding:** FLAC, Apple Lossless, WAV and AIFF give exactly the samples that were stored.
+- **Decoding:** FLAC, Apple Lossless, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better.
 - **Rounding:** Once, at the end, with dither, and only when a stage changed the samples.
 - **Resampler:** Measured with test tones, images and aliasing stay below -150 dB at 24-bit precision, and below -200 dB at 32-bit precision. The level in the pass band is right to within 0.001 dB.
 - **DSD to PCM:** What the conversion folds back into the audible range lies below -165 dBFS, measured on recordings.
@@ -740,9 +744,10 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 ![The log window](22-log)
 
 - **Show log:** Main menu > Tools > Show log... (or Ctrl+L). Warnings and errors are marked. The buttons Copy, Save to file and Clear work on the whole log.
+- **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
 - **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless *Always save the log* is on (Preferences > System > Log): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
-- **A file that won't play:** The message says why. The usual cases: an M4A file with AAC inside, a compressed AIFF file, a DFF file with DST compression, or a damaged file.
+- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, or a damaged file.
 - **Black or flickering areas in a window:** Turn off *Use the graphics card* (Preferences > System), and please report the graphics card and its driver version.
 - **Debug Queue (Ctrl+D):** Shows what the player is doing: the play queue, the next track and the engine's state. Useful when reporting a problem.
 - **ShutdownTraceLog.txt:** Only written next to the program when an error occurs while it closes. Please include it and the log when reporting a problem.
@@ -785,7 +790,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 Aulumic is free software: it may be used, shared and changed under the terms of the GNU General Public License, version 3. It comes without any warranty. The source code is on GitHub.
 
-Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are own code; the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
+Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are own code; the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (GPL); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
 
 ## Third-party acknowledgements
 

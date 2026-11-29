@@ -49,6 +49,8 @@ type
     procedure OneCopyOfAFileStaysOneCopy;
     procedure ARowHiddenInAClosedAlbumIsNotSelected;
     procedure ALongTotalReadsInDaysAndHours;
+    procedure AnArtistThatOnlyAddsNamesIsNotRepeated;
+    procedure ALineUpOnMostTracksIsNotShownAGuestIs;
   end;
 
 implementation
@@ -331,6 +333,66 @@ begin
   Sep := DefaultFormatSettings.ThousandSeparator;
   AssertEquals('46' + Sep + '745', FormatCount(46745));
   AssertEquals('999', FormatCount(999));
+end;
+
+{ the artist behind a track's title is left out when it is the album artist
+  with further names behind it; another artist, or a longer name that only
+  begins the same, stays }
+procedure TTestPlaylistPane.AnArtistThatOnlyAddsNamesIsNotRepeated;
+begin
+  AssertTrue('a list of names', ArtistOnlyAddsNames('Andreas Vollenweider, Walter Keiser & Pedro Haldemann', 'Andreas Vollenweider'));
+  AssertTrue('joined by a sign', ArtistOnlyAddsNames('Miles Davis; John Coltrane', 'miles davis'));
+  AssertTrue('an ampersand', ArtistOnlyAddsNames('Simon & Garfunkel', 'Simon'));
+  AssertTrue('a guest', ArtistOnlyAddsNames('Santana feat. Rob Thomas', 'Santana'));
+  AssertTrue('with', ArtistOnlyAddsNames('Ella Fitzgerald with Louis Armstrong', 'Ella Fitzgerald'));
+  AssertFalse('another artist', ArtistOnlyAddsNames('Walter Keiser', 'Andreas Vollenweider'));
+  AssertFalse('the album artist comes second', ArtistOnlyAddsNames('Walter Keiser & Andreas Vollenweider', 'Andreas Vollenweider'));
+  AssertFalse('a longer word', ArtistOnlyAddsNames('Yesterday', 'Yes'));
+  AssertFalse('a longer name', ArtistOnlyAddsNames('Miles Davis Quintet', 'Miles Davis'));
+  AssertFalse('the same artist is not this case', ArtistOnlyAddsNames('Santana', 'Santana'));
+  AssertFalse('no album artist', ArtistOnlyAddsNames('Santana', ''));
+end;
+
+{ an album where most tracks name the album artist with further names (its
+  line-up): no artist behind the titles; a track by somebody else on that
+  album still gets its artist }
+procedure TTestPlaylistPane.ALineUpOnMostTracksIsNotShownAGuestIs;
+var
+  I: Integer;
+  T: TTrackInfo;
+begin
+  FTracks.Clear;
+  for I := 1 to 6 do
+  begin
+    T := Default(TTrackInfo);
+    T.FilePath := Format('C:\Music\Harp\%.2d Track.flac', [I]);
+    T.FolderDir := ExtractFileDir(T.FilePath);
+    T.Title := Format('Track %d', [I]);
+    T.AlbumArtist := 'A Harpist';
+    T.Album := 'Gardens';
+    T.TrackNumber := I;
+    case I of
+      2: T.Artist := 'A Harpist';
+      5: T.Artist := 'Somebody Else';
+    else
+      T.Artist := 'A Harpist, A Drummer & A Bassist';
+    end;
+    FTracks.Add(T);
+  end;
+  FForm.HandleNeeded;
+  FPane.SetView(gmAlbum, '%album%', '%title%', '', False);
+  FPane.AddTracks(FTracks);
+  AssertEquals('the line-up is not repeated', '', FPane.Entry(0).ArtistText);
+  AssertEquals('nor on the last track', '', FPane.Entry(5).ArtistText);
+  AssertEquals('the album artist alone', '', FPane.Entry(1).ArtistText);
+  AssertEquals('another artist is named', 'Somebody Else', FPane.Entry(4).ArtistText);
+  { a track format with a field of its own shows exactly its fields }
+  FPane.SetView(gmAlbum, '%album%', '%title%  -  %year%', '', False);
+  FPane.Rebuild;
+  AssertEquals('no artist is added to a format of several fields', '', FPane.Entry(4).ArtistText);
+  FPane.SetView(gmAlbum, '%album%', '', '', False);
+  FPane.Rebuild;
+  AssertEquals('an empty format is the plain title', 'Somebody Else', FPane.Entry(4).ArtistText);
 end;
 
 procedure TTestPlaylistPane.ARowHiddenInAClosedAlbumIsNotSelected;

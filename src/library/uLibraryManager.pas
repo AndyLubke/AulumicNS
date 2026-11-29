@@ -1785,11 +1785,15 @@ begin
       FDatabaseLoadFailed := False;
       BuildMs := BuiltTick - StartTick;
       WriteMs := GetTickCount64 - BuiltTick;
-      AddLog(SafeFormat(FMT_LOG_DB_SAVED_DETAIL,
-        [TrackCount,
-         Length(Body) div 1048576, ((Length(Body) mod 1048576) * 10) div 1048576,
-         BuildMs div 1000, BuildMs mod 1000,
-         WriteMs div 1000, WriteMs mod 1000]));
+      AddLogMeasure(
+        SafeFormat(FMT_LOG_DB_SAVED_DETAIL,
+          [TrackCount,
+           Length(Body) div 1048576, ((Length(Body) mod 1048576) * 10) div 1048576,
+           BuildMs div 1000, BuildMs mod 1000,
+           WriteMs div 1000, WriteMs mod 1000]),
+        SafeFormat(FMT_LOG_DB_SAVED,
+          [TrackCount,
+           Length(Body) div 1048576, ((Length(Body) mod 1048576) * 10) div 1048576]));
     end
     else
       AddLog(SafeFormat(FMT_LOG_DB_SAVE_FAILED, [ErrorMsg]), False, True);

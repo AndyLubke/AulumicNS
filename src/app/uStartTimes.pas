@@ -26,8 +26,8 @@ procedure StartMark(const AName: string);
 procedure StartMarkAt(const AName: string; AMs: Integer);
 { "Window on screen after 640 ms (loading the program 45, library 330 ...)":
   the last mark is the whole time, each part is the time since the mark
-  before it; '' without marks }
-function StartReport: string;
+  before it; '' without marks. Not ADetailed: the whole time alone. }
+function StartReport(ADetailed: Boolean = True): string;
 procedure ClearStartMarks;
 
 implementation
@@ -80,13 +80,14 @@ begin
   Times := nil;
 end;
 
-function StartReport: string;
+function StartReport(ADetailed: Boolean): string;
 var
   I, Prev: Integer;
   Parts: string;
 begin
   Result := '';
   if Length(Names) = 0 then Exit;
+  if not ADetailed then Exit(Format('Window on screen after %d ms', [Times[High(Times)]]));
   Parts := '';
   Prev := 0;
   for I := 0 to High(Names) do
