@@ -53,7 +53,7 @@ Aulumic does one thing: it plays your own lossless music files, unchanged, on Wi
 - **Shared mode and plugins:** Aulumic takes the audio device exclusively, which is what makes bit-perfect playback possible, so other programs are silent on that device while it plays. There are no VST plugins and no room correction.
 - **Linux and macOS:** Windows 10 and 11 only. The output and the whole user interface are built on Windows itself.
 
-Wishes are welcome under **Discussions**; the Support section below says what to expect.
+Wishes are welcome under **Discussions**, faults under **Issues**; the Support section below says what to expect.
 
 ## Download
 
@@ -80,9 +80,9 @@ Artist Info shows the introduction of the artist's Wikipedia article, without an
 
 ## Support
 
-Aulumic is a hobby project of a retired developer, shared as it is. There's no support, and no promise of fixes or new features. That's also why the issue tracker of this repository is switched off.
+Aulumic is a hobby project of a retired developer, shared as it is. There's no support, and no promise of fixes or new features.
 
-Remarks and experiences are welcome under **Discussions**. They're read, but may go unanswered.
+Faults can be reported under **Issues**, wishes and experiences under **Discussions**. They're read, but may go unanswered.
 
 The help inside the program (F1) explains every window and setting, and has a chapter on solving problems. And you're free to change the program yourself: that's what the licence is for.
 
