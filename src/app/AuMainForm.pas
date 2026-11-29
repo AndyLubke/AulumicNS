@@ -2832,7 +2832,11 @@ begin
     36: begin
           { the About window (no folder of this PC) }
           AName := '48-about';
-          Result := CreateAboutForm(Self, True);
+          { (--shot-about-licences: on its Licences tab) }
+          if Application.HasOption('shot-about-licences') then
+            Result := CreateAboutForm(Self, True, ABOUT_TAB_LICENCES)
+          else
+            Result := CreateAboutForm(Self, True);
         end;
     37: begin
           { Tag consistency, for the whole library of the shot }

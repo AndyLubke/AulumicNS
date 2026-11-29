@@ -44,6 +44,7 @@ uses
 {$R *.res}
 { the help text and its screenshots (written by Tools\MakeHelpShots.ps1) }
 {$R AulumicNS_help.rc}
+{$R AulumicNS_notices.rc}
 
 { The manifest already declares per-monitor V2 DPI awareness; this is the
   fallback in case the manifest is missing (it fails harmlessly otherwise). }
