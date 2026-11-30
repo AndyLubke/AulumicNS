@@ -137,7 +137,7 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 if ($Only -ne '') {
   # one format: its folder alone is made again
-  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name })
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue')
   if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
   $one = Join-Path $Out $Only
   if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
@@ -196,6 +196,108 @@ foreach ($fmt in $Lossy) {
   }
 }
 
+# ---- cue files -------------------------------------------------------------------
+# One folder per case; what the library must show is in the README. A music
+# file that holds a whole album is tagged "WHOLE FILE": seeing that title in
+# the library means the cue file was not used where it should have been.
+
+# an album in one file: every track is four seconds - as many beeps as its
+# number, each track a little higher
+function Get-AlbumSource([int]$Tracks) {
+  $e = "0.25*sin(2*PI*440*(1+0.25*floor(t/4))*t)*lt(mod(t,4),2)*lt(mod(mod(t,4),0.12),0.07)*lt(floor(mod(t,4)/0.12),floor(t/4)+1)"
+  "aevalsrc=exprs='$e|$e':s=44100:d=$($Tracks * 4):c=stereo"
+}
+function New-CueText([string]$Album, [string[]]$Files, [int[]]$TracksPerFile, [string[]]$Titles, [switch]$Pauses, [switch]$OneFilePerTrack) {
+  $sb = New-Object Text.StringBuilder
+  [void]$sb.AppendLine('REM GENRE "Test"'); [void]$sb.AppendLine('REM DATE 2026')
+  [void]$sb.AppendLine('PERFORMER "Aulumic format test"'); [void]$sb.AppendLine("TITLE `"$Album`"")
+  $nr = 0
+  for ($f = 0; $f -lt $Files.Count; $f++) {
+    [void]$sb.AppendLine("FILE `"$($Files[$f])`" WAVE")
+    for ($t = 0; $t -lt $TracksPerFile[$f]; $t++) {
+      $nr++
+      [void]$sb.AppendLine(("  TRACK {0:00} AUDIO" -f $nr))
+      [void]$sb.AppendLine("    TITLE `"$($Titles[$nr - 1])`"")
+      if ($OneFilePerTrack) { $sec = 0 } else { $sec = $t * 4 }
+      if ($Pauses -and ($t -gt 0)) { [void]$sb.AppendLine(("    INDEX 00 {0:00}:{1:00}:00" -f [int][Math]::Floor(($sec - 1) / 60), (($sec - 1) % 60))) }
+      [void]$sb.AppendLine(("    INDEX 01 {0:00}:{1:00}:00" -f [int][Math]::Floor($sec / 60), ($sec % 60)))
+    }
+  }
+  $sb.ToString()
+}
+function New-AlbumFile([string]$File, [int]$Tracks, [string[]]$Codec) {
+  $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', (Get-AlbumSource $Tracks)) + $Codec +
+       @('-metadata', 'title=WHOLE FILE - must not show as a track', '-metadata', 'album=WHOLE FILE',
+         '-metadata', 'artist=Aulumic format test', $File)
+  & $Ffmpeg @a
+  if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $File)) { $failed.Add("not made: $File") } else { $script:made++ }
+}
+function Set-CueFile([string]$File, [string]$Text, [int]$CodePage = 65001) {
+  if ($CodePage -eq 65001) { [IO.File]::WriteAllText($File, $Text, (New-Object Text.UTF8Encoding $false)) }
+  else { [IO.File]::WriteAllBytes($File, [Text.Encoding]::GetEncoding($CodePage).GetBytes($Text)) }
+}
+
+if (($Only -eq '') -or ($Only -eq 'Cue')) {
+  $flac = @('-c:a', 'flac', '-sample_fmt', 's16')
+  $five = @('One beep', 'Two beeps', 'Three beeps', 'Four beeps', 'Five beeps')
+  $cue = Join-Path $Out 'Cue'
+
+  $d = Join-Path $cue '1 Image and cue'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.flac') 5 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 1 - image and cue' @('Album.flac') @(5) $five)
+
+  $d = Join-Path $cue '2 Cue names wav, file is flac'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.flac') 5 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 2 - cue names a wav file' @('Album.wav') @(5) $five)
+
+  # three files that are tracks already, and the cue file of their rip
+  $d = Join-Path $cue '3 Cue with one file per track'; New-Item -ItemType Directory -Force $d | Out-Null
+  for ($i = 1; $i -le 3; $i++) {
+    $file = Join-Path $d ("{0:00} - Track {0}.flac" -f $i)
+    $e = "0.25*sin(2*PI*$(440 + 110 * $i)*t)*lt(t,2)*lt(mod(t,0.12),0.07)*lt(floor(t/0.12),$i)"
+    $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc=exprs='$e|$e':s=44100:d=4:c=stereo") + $flac +
+         @('-metadata', "title=Track $i (from the file's own tags)", '-metadata', 'album=Cue test 3 - one file per track',
+           '-metadata', 'artist=Aulumic format test', '-metadata', "track=$i", $file)
+    & $Ffmpeg @a
+    if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $file") } else { $made++ }
+  }
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 3 - FROM THE CUE, must not show' @('01 - Track 1.wav', '02 - Track 2.wav', '03 - Track 3.wav') @(1, 1, 1) @('FROM THE CUE 1', 'FROM THE CUE 2', 'FROM THE CUE 3') -OneFilePerTrack)
+
+  $d = Join-Path $cue '4 Two cues for one file'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.flac') 5 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 4 - two cues for one file' @('Album.flac') @(5) $five)
+  Set-CueFile (Join-Path $d 'A second sheet.cue') (New-CueText 'Cue test 4 - THE WRONG CUE, must not show' @('Album.flac') @(5) @('WRONG 1', 'WRONG 2', 'WRONG 3', 'WRONG 4', 'WRONG 5'))
+
+  $d = Join-Path $cue '5 Cue without its file'; New-Item -ItemType Directory -Force $d | Out-Null
+  $file = Join-Path $d '01 - A single track.flac'
+  $e = "0.25*sin(2*PI*660*t)*lt(t,2)*lt(mod(t,0.12),0.07)*lt(floor(t/0.12),1)"
+  $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc=exprs='$e|$e':s=44100:d=4:c=stereo") + $flac +
+       @('-metadata', 'title=A single track', '-metadata', 'album=Cue test 5 - cue without its file',
+         '-metadata', 'artist=Aulumic format test', '-metadata', 'track=1', $file)
+  & $Ffmpeg @a
+  if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $file") } else { $made++ }
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 5 - FROM THE CUE, must not show' @('A file that is not here.flac') @(5) $five)
+
+  $d = Join-Path $cue '6 Double album in one cue'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Disc 1.flac') 3 $flac
+  New-AlbumFile (Join-Path $d 'Disc 2.flac') 2 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 6 - double album' @('Disc 1.flac', 'Disc 2.flac') @(3, 2) @('Disc 1: one beep', 'Disc 1: two beeps', 'Disc 1: three beeps', 'Disc 2: one beep', 'Disc 2: two beeps'))
+
+  # written in the Western code page of Windows, not in UTF-8
+  $d = Join-Path $cue '7 Cue not in UTF-8'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.flac') 3 $flac
+  $acc = @(("Caf" + [char]0xE9 + " (one beep)"), ("Gar" + [char]0xE7 + "on (two beeps)"), ("Stra" + [char]0xDF + "e (three beeps)"))
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 7 - not in UTF-8' @('Album.flac') @(3) $acc) 1252
+
+  $d = Join-Path $cue '8 Pauses between tracks'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.flac') 5 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 8 - pauses between tracks' @('Album.flac') @(5) $five -Pauses)
+
+  $d = Join-Path $cue '9 MP3 with cue'; New-Item -ItemType Directory -Force $d | Out-Null
+  New-AlbumFile (Join-Path $d 'Album.mp3') 5 @('-c:a', 'libmp3lame', '-b:a', '192k')
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 9 - MP3 with cue' @('Album.mp3') @(5) $five)
+}
+
 # ---- DSD -----------------------------------------------------------------------
 
 if ($Only -eq '') {
@@ -229,6 +331,30 @@ nothing from the LFE channel.
 
 File names: number, format, bit depth - sample rate in kHz, layout. An MP3
 file has its bit rate (or VBR for a variable one) in place of the bit depth.
+
+The folder Cue: cue files
+-------------------------
+A cue file says where the tracks begin in a music file that holds a whole
+album. Every track of these albums is four seconds long and has as many
+beeps as its number. What the library must show, per folder (each is an
+album "Cue test n - ..."; nothing may appear twice, and no track may be
+called WHOLE FILE, WRONG or FROM THE CUE):
+
+  1 Image and cue                 5 tracks: One beep .. Five beeps
+  2 Cue names wav, file is flac   5 tracks (the cue names Album.wav)
+  3 Cue with one file per track   3 tracks, named "Track n (from the
+                                  file's own tags)": the cue is ignored
+  4 Two cues for one file         5 tracks, from Album.cue
+  5 Cue without its file          1 track: A single track
+  6 Double album in one cue       3 tracks on disc 1, 2 on disc 2
+  7 Cue not in UTF-8              3 tracks with accented letters:
+                                  Cafe, Garcon, Strasse with their accents
+  8 Pauses between tracks         5 tracks; the pause before a track is
+                                  the end of the track before it
+  9 MP3 with cue                  5 tracks
+
+With "Read cue files" switched off (Preferences > Library) every Album file
+is one track called WHOLE FILE.
 Made by Tools\MakeFormatTest.ps1; the folder can be deleted and made again.
 '@
 [IO.File]::WriteAllText((Join-Path $Out 'README.txt'), $note, (New-Object Text.UTF8Encoding $false))
@@ -239,7 +365,7 @@ $Part = $Out
 if ($Only -ne '') { $Part = Join-Path $Out $Only }
 if ($Check) {
   $checked = 0
-  foreach ($f in (Get-ChildItem -LiteralPath $Part -Recurse -File | Where-Object { $_.Name -ne 'README.txt' })) {
+  foreach ($f in (Get-ChildItem -LiteralPath $Part -Recurse -File | Where-Object { ($_.Name -ne 'README.txt') -and ($_.Extension -ne '.cue') })) {
     $checked++
     $res = & $Sim bench $f.FullName --secs=0 --resample=0 2>&1 | ForEach-Object { "$_" }
     if (-not ($res | Select-String -Pattern '^RESULT mode=bench' -Quiet)) {

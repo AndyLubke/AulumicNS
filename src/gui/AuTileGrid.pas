@@ -76,7 +76,7 @@ type
     FTypeTick: QWord;
     FOnInfo: TAuTileInfoEvent;
     FOnArt: TAuTileArtEvent;
-    FOnActivate, FOnSizeWheel, FOnTilePlay: TAuTileEvent;
+    FOnActivate, FOnTilePlay: TAuTileEvent;
     FOnTileContext: TAuTileContextEvent;
     FOnTypeText: TAuTileTextEvent;
     FOnSelChange, FOnPrepare: TNotifyEvent;
@@ -163,7 +163,6 @@ type
     property OnTypeText: TAuTileTextEvent read FOnTypeText write FOnTypeText;
     property OnSelChange: TNotifyEvent read FOnSelChange write FOnSelChange;
     { Ctrl + wheel: Index is +1 (larger) or -1 (smaller) }
-    property OnSizeWheel: TAuTileEvent read FOnSizeWheel write FOnSizeWheel;
   end;
 
 implementation
@@ -932,11 +931,6 @@ end;
 function TAuTileGrid.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
 begin
   Result := True;
-  if ssCtrl in Shift then
-  begin
-    if Assigned(FOnSizeWheel) then FOnSizeWheel(Self, Sign(WheelDelta));
-    Exit;
-  end;
   if FTileSize = TILE_SIZE_LIST then FScroll.WheelBy(-Round(WheelDelta / 120 * FCellH * 3))
   else FScroll.WheelBy(-Round(WheelDelta / 120 * FCellH * 0.75));
 end;

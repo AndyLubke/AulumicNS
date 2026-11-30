@@ -10,8 +10,9 @@ unit AuFolderPicker;
   The list shows the sub folders of the current folder, or the drives at the
   top level ("This PC"). A row is opened with the arrow at its end, a double
   click, Enter or the right arrow key. The path of the current folder stands
-  above the list as links: a click on a part goes back to it (Backspace and
-  the left arrow key go one level up). Selecting a row puts its path in the
+  above the list as links: a click on a part goes back to it. In front of
+  the path are two buttons: one level up (also Backspace and the left arrow
+  key in the list) and "This PC" (also Alt+Home). Selecting a row puts its path in the
   path field; "Select folder" returns the path in the field, and the line
   beside the buttons names that folder. The path can also be typed or pasted.
   =============================================================================}
@@ -42,6 +43,7 @@ type
 
   TFolderPickForm = class(TAuForm)
   private
+    FBtnUp, FBtnHome: TAuIconButton;
     FCrumb: TCrumbBar;
     FCrumbPaths: array of string;          // the folder each part of FCrumb stands for ('' = This PC)
     FPathEdit: TAuEdit;
@@ -54,6 +56,10 @@ type
     { APath / SelectName by value: callers pass strings of FEntries, which Navigate replaces }
     procedure Navigate(APath: string; SelectName: string = '');
     procedure GoUp;
+    procedure GoHome;
+    procedure UpClick(Sender: TObject);
+    procedure HomeClick(Sender: TObject);
+    procedure ShowNavButtons;
     procedure ShowCrumb;
     procedure ShowChoice;
     procedure CrumbClick(Sender: TObject; Index: Integer);
@@ -67,6 +73,7 @@ type
     procedure OkClick(Sender: TObject);
     procedure Layout;
   protected
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure DpiUpdated; override;
     procedure Resize; override;
   public
@@ -119,6 +126,21 @@ begin
   Constraints.MinHeight := S(320);
   FitToWorkArea;          // a small screen at a large scaling
 
+  FBtnUp := TAuIconButton.Create(Self);
+  FBtnUp.Parent := Body;
+  FBtnUp.Icon := icBack;
+  FBtnUp.IconSize := 16;
+  FBtnUp.Hint := 'Up one folder (Backspace)';
+  FBtnUp.OnClick := @UpClick;
+  FBtnUp.TabOrder := 5;
+  FBtnHome := TAuIconButton.Create(Self);
+  FBtnHome.Parent := Body;
+  FBtnHome.Icon := icHome;
+  FBtnHome.IconSize := 16;
+  FBtnHome.Hint := 'This PC (Alt+Home)';
+  FBtnHome.OnClick := @HomeClick;
+  FBtnHome.TabOrder := 6;
+
   FCrumb := TCrumbBar.Create(Self);
   FCrumb.Parent := Body;
   FCrumb.FontSize := 13;
@@ -167,7 +189,9 @@ var
 begin
   W := ClientWidth;
   H := BodyHeight;
-  FCrumb.SetBounds(S(24), S(12), W - S(48), S(30));
+  FBtnUp.SetBounds(S(20), S(11), S(32), S(32));
+  FBtnHome.SetBounds(S(56), S(11), S(32), S(32));
+  FCrumb.SetBounds(S(98), S(12), W - S(98) - S(24), S(30));
   FList.SetBounds(S(20), S(46), W - S(40), H - S(46) - S(124));
   FPathEdit.SetBounds(S(20), H - S(114), W - S(40), S(36));
   FInfo.SetBounds(S(24), H - S(54), W - S(300), S(32));
@@ -195,7 +219,13 @@ var
   Mask: DWORD;
   Root: string;
   L: TStringList;
+  OldCursor: TCursor;
 begin
+  { listing a large folder on a network drive takes a moment: the busy
+    pointer shows that the click was taken }
+  OldCursor := Screen.Cursor;
+  Screen.Cursor := crHourGlass;
+  try
   FEntries := nil;
   N := 0;
   if APath = '' then
@@ -257,8 +287,19 @@ begin
     FPathEdit.Text := FEntries[Sel].Path;
   end;
   ShowCrumb;
+  ShowNavButtons;
   ShowChoice;
   FList.Changed;
+  finally
+    Screen.Cursor := OldCursor;
+  end;
+end;
+
+{ at This PC there is nothing above and nowhere to go home to }
+procedure TFolderPickForm.ShowNavButtons;
+begin
+  FBtnUp.Enabled := FCurrent <> '';
+  FBtnHome.Enabled := FCurrent <> '';
 end;
 
 { the current folder as the parts of the bar above the list }
@@ -341,6 +382,36 @@ begin
   UpDir := ExtractFileDir(Cur);
   if (UpDir = Cur) or (UpDir = '') then Navigate('', FCurrent)
   else Navigate(UpDir, ExtractFileName(Cur));
+end;
+
+{ to the list of drives, the drive that was left selected }
+procedure TFolderPickForm.GoHome;
+begin
+  if FCurrent = '' then Exit;
+  Navigate('', Copy(FCurrent, 1, 3));
+end;
+
+procedure TFolderPickForm.UpClick(Sender: TObject);
+begin
+  GoUp;
+  if FList.CanFocus then FList.SetFocus;
+end;
+
+procedure TFolderPickForm.HomeClick(Sender: TObject);
+begin
+  GoHome;
+  if FList.CanFocus then FList.SetFocus;
+end;
+
+procedure TFolderPickForm.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_HOME) and (Shift = [ssAlt]) then
+  begin
+    Key := 0;
+    HomeClick(nil);
+    Exit;
+  end;
+  inherited KeyDown(Key, Shift);
 end;
 
 procedure TFolderPickForm.ListActivate(Sender: TObject; Row: Integer);
@@ -436,6 +507,7 @@ begin
   F.FList.SelectOnly(2);
   F.FPathEdit.Text := F.FEntries[2].Path;
   F.ShowCrumb;
+  F.ShowNavButtons;
   F.ShowChoice;
   F.FList.Changed;
   Result := F;

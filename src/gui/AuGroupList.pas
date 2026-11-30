@@ -79,7 +79,7 @@ type
     FOnActivate: TAuGLRowEvent;
     FOnRowClick: TAuGLClickEvent;
     FOnRowContext: TAuGLContextEvent;
-    FOnSelChange, FOnTextSizeChange, FOnCollapseChange: TNotifyEvent;
+    FOnSelChange, FOnCollapseChange: TNotifyEvent;
     // type-ahead as in TAuTreeView (the letters typed within
     // 0.9 s; OnRowText gives each row's text)
     FOnRowText: TAuGLTextEvent;
@@ -200,7 +200,6 @@ type
     property OnRowClick: TAuGLClickEvent read FOnRowClick write FOnRowClick;
     property OnRowContext: TAuGLContextEvent read FOnRowContext write FOnRowContext;
     property OnSelChange: TNotifyEvent read FOnSelChange write FOnSelChange;
-    property OnTextSizeChange: TNotifyEvent read FOnTextSizeChange write FOnTextSizeChange;
     property OnCollapseChange: TNotifyEvent read FOnCollapseChange write FOnCollapseChange;
     // the text of a row for type-ahead (not set: no type-ahead)
     property OnRowText: TAuGLTextEvent read FOnRowText write FOnRowText;
@@ -1224,12 +1223,6 @@ end;
 function TAuGroupList.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
 begin
   Result := True;
-  if ssCtrl in Shift then
-  begin
-    TextSize := FTextSize + Sign(WheelDelta);
-    if Assigned(FOnTextSizeChange) then FOnTextSizeChange(Self);
-    Exit;
-  end;
   FScroll.WheelBy(-Sign(WheelDelta) * FItemH * 3);     // glides; ScrollChanged follows
 end;
 

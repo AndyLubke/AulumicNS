@@ -55,7 +55,9 @@ type
     procedure AnM4aFileGetsTheReaderOfItsSound;
     procedure TheLibraryReadsItsProperties;
     procedure ATagIsSavedIntoAnM4aFileWithAac;
-    procedure TheTagsOfARawFileAreReadOnly;
+    procedure ATagIsSavedIntoARawFile;
+    procedure ARawFileKeepsItsTagAtTheEnd;
+    procedure RawFilesThatAreNotRewritten;
   end;
 
   TTestPlaybackAac = class(TPlaybackTestBase)
@@ -68,7 +70,7 @@ implementation
 
 uses
   Math, base64, ALReaders, ALReaderAAC, ALDecAac, ALSourceFactory, ALMetadata,
-  uAudioUtils, uAppStrings, AudioTag, baseTag, tag_vorbis, TestHelpers;
+  uAudioUtils, uAppStrings, AudioTag, baseTag, tag_vorbis, tag_id3v2, TestHelpers;
 
 {$I AacFixtures.inc}
 {$I AlacFixtures.inc}
@@ -579,17 +581,20 @@ begin
   AssertEquals('An artist', M.Artist);
   AssertEquals(44100, M.SampleRate);
   AssertEquals('An AAC file has no bit depth', 0, M.BitDepth);
+  AssertTrue('But a bit rate', M.BitrateKbps > 0);
   AssertEquals(2, M.Channels);
 
   // Apple Lossless keeps its bit depth
   WriteFileBytes(FDir + 'alac.m4a', BytesOf(DecodeStringBase64(ALAC_FIX16_B64)));
   AssertEquals(16, ReadTrackMetadata(FDir + 'alac.m4a', False).BitDepth);
+  AssertEquals('A lossless file shows no bit rate', 0, ReadTrackMetadata(FDir + 'alac.m4a', False).BitrateKbps);
 
   WriteFileBytes(FDir + 'b.aac', FixB);
   M := ReadTrackMetadata(FDir + 'b.aac', False);
   AssertTrue('A raw file is read too', M.ReadOk);
   AssertEquals(22050, M.SampleRate);
   AssertEquals(0, M.BitDepth);
+  AssertTrue('A raw file has a bit rate too', M.BitrateKbps > 0);
   AssertEquals(1, M.Channels);
 end;
 
@@ -616,23 +621,144 @@ begin
   AssertTrue('The sound decodes the same', FnvOf(Decoded(FDir + 'a.m4a')) = AAC_FIXA_HASH);
 end;
 
-procedure TTestAac.TheTagsOfARawFileAreReadOnly;
+// The length of the ID3v2 tag at the start of AData (0 = none)
+function TagBytes(const AData: TBytes): Integer;
+begin
+  Result := 0;
+  if (Length(AData) >= 10) and (AData[0] = Ord('I')) and (AData[1] = Ord('D')) and (AData[2] = Ord('3')) then
+    Result := 10 + ((AData[6] shl 21) or (AData[7] shl 14) or (AData[8] shl 7) or AData[9]);
+end;
+
+function SetRawTitle(const AFile, ATitle: string): Boolean;
 var
   R: TTagReader;
-  Before: TBytes;
 begin
-  WriteFileBytes(FDir + 'b.aac', FixB);
-  Before := ReadFileBytes(FDir + 'b.aac');
-  R := GetFileTagsObject(FDir + 'b.aac');
+  R := GetFileTagsObject(AFile);
   try
-    AssertFalse(R.LoadFailed);
-    AssertFalse('Not saved', R.isUpdateable);
-    AssertFalse(R.SaveToFile(FDir + 'saved.aac'));
-    AssertFalse(FileExists(FDir + 'saved.aac'));
+    if Assigned(R.Tags) then
+      R.Tags.SetFrameValue('TIT2', ATitle, TID3Frame);
+    Result := R.UpdateFile;
   finally
     R.Free;
   end;
-  AssertTrue('The file is as it was', SameBytes(Before, ReadFileBytes(FDir + 'b.aac'), 0, 0, Length(Before)));
+end;
+
+function RawTitle(const AFile: string): string;
+var
+  R: TTagReader;
+begin
+  R := GetFileTagsObject(AFile);
+  try
+    Result := R.Tags.GetFrameValue('TIT2');
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TTestAac.ATagIsSavedIntoARawFile;
+var
+  First, Shorter: TBytes;
+  TA: Integer;
+  R: TTagReader;
+begin
+  WriteFileBytes(FDir + 'b.aac', FixB);
+  R := GetFileTagsObject(FDir + 'b.aac');
+  try
+    AssertFalse(R.LoadFailed);
+    AssertTrue('The tags of a raw file can be saved', R.isUpdateable);
+  finally
+    R.Free;
+  end;
+  AssertEquals('', RawTitle(FDir + 'b.aac'));
+
+  // a file without a tag gets one in front; the sound behind it is untouched
+  AssertTrue('Saved', SetRawTitle(FDir + 'b.aac', 'A title with a few more letters'));
+  AssertEquals('A title with a few more letters', RawTitle(FDir + 'b.aac'));
+  First := ReadFileBytes(FDir + 'b.aac');
+  TA := TagBytes(First);
+  AssertTrue('A tag at the start', TA > 10);
+  AssertEquals('The whole file behind it', Length(FixB), Length(First) - TA);
+  AssertTrue(SameBytes(FixB, First, 0, TA, Length(FixB)));
+  AssertTrue('The sound decodes the same', FnvOf(Decoded(FDir + 'b.aac')) = AAC_FIXB_HASH);
+  AssertFalse('No temporary file is left', FileExists(FDir + 'b.~..aac'));
+
+  // a shorter title fits into the room of the tag: the file keeps its size
+  AssertTrue(SetRawTitle(FDir + 'b.aac', 'T'));
+  Shorter := ReadFileBytes(FDir + 'b.aac');
+  AssertEquals('The same size', Length(First), Length(Shorter));
+  AssertEquals('The tag is as long as before', TA, TagBytes(Shorter));
+  AssertEquals('T', RawTitle(FDir + 'b.aac'));
+  AssertTrue('The sound still decodes the same', FnvOf(Decoded(FDir + 'b.aac')) = AAC_FIXB_HASH);
+
+  // the library reads the file as before
+  AssertTrue(ReadTrackMetadata(FDir + 'b.aac', False).ReadOk);
+  AssertEquals('T', ReadTrackMetadata(FDir + 'b.aac', False).Title);
+end;
+
+procedure TTestAac.ARawFileKeepsItsTagAtTheEnd;
+var
+  V1, Before, After: TBytes;
+  S: AnsiString;
+begin
+  S := 'TAG' + 'An old title' + StringOfChar(#0, 18) + 'An old artist' + StringOfChar(#0, 17) +
+       StringOfChar(#0, 30) + '1999' + StringOfChar(#0, 30) + #12;
+  V1 := BytesOf(S);
+  AssertEquals(128, Length(V1));
+  Before := Joined(FixB, V1);
+  WriteFileBytes(FDir + 'b.aac', Before);
+  AssertEquals('Read from the tag at the end', 'An old title', RawTitle(FDir + 'b.aac'));
+
+  AssertTrue(SetRawTitle(FDir + 'b.aac', 'A new title'));
+  AssertEquals('The tag at the start counts', 'A new title', RawTitle(FDir + 'b.aac'));
+  After := ReadFileBytes(FDir + 'b.aac');
+  AssertTrue('The old tag is still the end of the file',
+    SameBytes(Before, After, Length(Before) - 128, Length(After) - 128, 128));
+  AssertTrue('The sound decodes the same', FnvOf(Decoded(FDir + 'b.aac')) = AAC_FIXB_HASH);
+end;
+
+procedure TTestAac.RawFilesThatAreNotRewritten;
+
+  procedure Refused(const AWhat: string; const AData: TBytes);
+  begin
+    WriteFileBytes(FDir + 'x.aac', AData);
+    AssertFalse(AWhat + ': not saved', SetRawTitle(FDir + 'x.aac', 'Another title'));
+    AssertTrue(AWhat + ': the file is as it was',
+      (Length(AData) = Length(ReadFileBytes(FDir + 'x.aac'))) and
+      SameBytes(AData, ReadFileBytes(FDir + 'x.aac'), 0, 0, Length(AData)));
+    AssertFalse(AWhat + ': no temporary file is left', FileExists(FDir + 'x.~..aac'));
+  end;
+
+var
+  A, D: TBytes;
+  TB: Integer;
+begin
+  // a good file with a tag, made by a save
+  WriteFileBytes(FDir + 'b.aac', FixB);
+  AssertTrue(SetRawTitle(FDir + 'b.aac', 'A title'));
+  A  := ReadFileBytes(FDir + 'b.aac');
+  TB := TagBytes(A);
+  AssertTrue(TB > 10);
+
+  // a tag whose size cannot be right
+  D := Copy(A, 0, Length(A));
+  D[6] := $80;
+  Refused('A damaged tag header', D);
+
+  // a tag that says it is longer than the file
+  D := Copy(A, 0, Length(A));
+  D[7] := $7F;
+  Refused('A tag longer than the file', D);
+
+  // damage inside the tag: what lies behind it was not read
+  D := Copy(A, 0, Length(A));
+  D[10] := $01;
+  Refused('Damage inside the tag', D);
+
+  // a tag and nothing behind it
+  Refused('No sound', Copy(A, 0, TB));
+
+  // no AAC at all
+  Refused('Not an AAC file', BytesOf(StringOfChar('x', 3000)));
 end;
 
 { TTestPlaybackAac }

@@ -15,7 +15,9 @@
 
   An AAC file has no bit depth: BitDepth stays 0.
 
-  The tags are read only: the format has no place of its own for them.
+  A save works as for an MP3 file (file_mp3.SaveId3TagInFront): the ID3v2
+  tag at the start is written anew, everything behind the old one is copied
+  byte for byte and compared with the old file before the save counts.
   =============================================================================}
 {$I ovotag.inc}
 unit file_aac;
@@ -37,6 +39,8 @@ type
     fTags: TID3Tags;
     fMediaProperty: TMediaProperty;
     fDurationMs: int64;
+    // the file was read and holds sound
+    fLoaded: boolean;
   protected
     function GetDuration: int64; override;
     function GetTags: TTags; override;
@@ -50,7 +54,7 @@ type
 implementation
 
 uses
-  CommonFunctions, ALDecAac, ALReaderAAC,
+  CommonFunctions, ALDecAac, ALReaderAAC, file_mp3,
   AuAudioTypes;   // AuOpenFile (paths of 260 characters and more)
 
 { TAacTagReader }
@@ -74,7 +78,7 @@ end;
 
 function TAacTagReader.isUpdateable: boolean;
 begin
-  Result := False;
+  Result := True;
 end;
 
 function TAacTagReader.LoadFromFile(const AFileName: Tfilename): boolean;
@@ -87,6 +91,7 @@ begin
   Result         := False;
   fMediaProperty := Default(TMediaProperty);
   fDurationMs    := 0;
+  fLoaded        := False;
 
   if Assigned(fTags) then
     FreeAndNil(fTags);
@@ -119,6 +124,7 @@ begin
       fMediaProperty.ChannelMode := DecodeChannelNumber(Channels);
       fMediaProperty.BitRate     := Kbps;
       fMediaProperty.BitDepth    := 0;
+      fLoaded := True;
       Result := True;
     except
       on E: Exception do
@@ -132,7 +138,8 @@ end;
 
 function TAacTagReader.SaveToFile(const AFileName: Tfilename): boolean;
 begin
-  Result := False;
+  // A file that was not read is never written back
+  Result := fLoaded and SaveId3TagInFront(FileName, AFileName, fTags);
 end;
 
 initialization

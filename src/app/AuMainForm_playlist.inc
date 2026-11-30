@@ -512,13 +512,20 @@ end;
 
 procedure TMainForm.ViewClick(Sender: TObject);
 var
-  Sub: TAuMenu;
-  It: TAuMenuItem;
   P: PStoredPlaylist;
-  I: Integer;
 begin
   P := ShownPlaylist;
   if P = nil then Exit;
+  BuildViewMenu(P);
+  FViewMenu.PopupBelow(FPl.BtnView, True);
+end;
+
+procedure TMainForm.BuildViewMenu(P: PStoredPlaylist);
+var
+  Sub: TAuMenu;
+  It: TAuMenuItem;
+  I: Integer;
+begin
   FViewMenu.Free;
   FViewMenu := TAuMenu.Create;
   Sub := FViewMenu.AddSub('Grouping', icPlaylist);
@@ -551,7 +558,8 @@ begin
   It := FViewMenu.Add('Work headings', @MnViewWorks);
   It.Checked := AppSettings.Data.WorkHeadings;
   It.Enabled := PlGroupMode(P) <> gmFlat;
-  FViewMenu.PopupBelow(FPl.BtnView, True);
+  FViewMenu.AddSeparator;
+  AddSizeLine(FViewMenu, True);
 end;
 
 procedure TMainForm.MnPlSelectWork(Sender: TObject);
@@ -903,6 +911,7 @@ begin
   FCtxMenu.AddSeparator;
   FCtxMenu.Add('Expand all', @MnPlExpandAll, icTriDown);
   FCtxMenu.Add('Collapse all', @MnPlCollapseAll, icTriRight);
+  AddSizeLine(FCtxMenu, True);
   It := FCtxMenu.Add('Jump to Now Playing', @JumpClick, icLocate, 'Ctrl+J');
   It.Enabled := FPlayingPath <> '';
   FCtxMenu.Add('Refresh', @MnRefresh, icRefresh, 'F5');

@@ -388,8 +388,16 @@ type
     procedure TopSplitMoved(Sender: TObject);
     procedure MainSplitMoved(Sender: TObject);
     procedure MidResize(Sender: TObject);
-    procedure LibTextSize(Sender: TObject);
-    procedure PlTextSize(Sender: TObject);
+    // the size of what a pane shows, in steps (ADelta 0: the standard size):
+    // the library's text - in tile view the tiles -, the playlist's text
+    procedure StepLibSize(ADelta: Integer);
+    procedure StepPlSize(ADelta: Integer);
+    procedure FillLibSizeItem(AItem: TAuMenuItem);
+    procedure FillPlSizeItem(AItem: TAuMenuItem);
+    procedure MnLibSizeStep(Sender: TObject; ADelta: Integer);
+    procedure MnPlSizeStep(Sender: TObject; ADelta: Integer);
+    procedure BuildViewMenu(P: PStoredPlaylist);
+    procedure AddSizeLine(AMenu: TAuMenu; APlaylist: Boolean);
     procedure TreeActivate(Sender: TObject; Node: TAuTreeNode; var Handled: Boolean);
     procedure TreeContext(Sender: TObject; Node: TAuTreeNode; ScreenPt: TPoint);
     procedure TilesActivate(Sender: TObject; Index: Integer);
@@ -487,7 +495,7 @@ var
 implementation
 
 uses
-  AuAudioTypes, ALAudioEngine, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
+  AuAudioTypes, ALCueSheet, ALAudioEngine, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
   AuAbout, uVersionHelper, uInputBlock, AuFormatBoxes, uStartTimes;
 
@@ -615,6 +623,8 @@ begin
   PixelsPerInch := D;
   Caption := IdleCaption;
   { the library before the panes that show it }
+  { before the first scan: whether cue sheets split their music files }
+  CueFilesEnabled := AppSettings.Data.ReadCueFiles;
   InitLibrary;
   StartMark('library');
   { our own title bar, drawn in the theme (first: it is the topmost control);
@@ -1175,7 +1185,6 @@ begin
   FLib.Width := S(FLibWanted);
   FLib.Tree.TextSize := PaneTextPx(Dat.LibraryFontSize);
   FLib.Tree.Accordion := Dat.AccordionEnabled;
-  FLib.Tree.OnTextSizeChange := @LibTextSize;
   FLib.Tree.OnActivate := @TreeActivate;
   FLib.Tree.OnNodeContext := @TreeContext;
   FLib.BtnRescan.OnClick := @RescanClick;
@@ -1199,7 +1208,6 @@ begin
   FPl.Parent := FMid;
   FPl.Align := alClient;
   FPl.List.TextSize := PaneTextPx(Dat.PlayListFontSize);
-  FPl.List.OnTextSizeChange := @PlTextSize;
   FPl.List.OnActivate := @PlActivate;
   FPl.List.OnSelChange := @PlSelChange;
   FPlStatusDirty := True;
@@ -1838,17 +1846,86 @@ begin
   if FLib.Width <> W then FLib.Width := W;
 end;
 
-procedure TMainForm.LibTextSize(Sender: TObject);
+procedure TMainForm.StepLibSize(ADelta: Integer);
+var
+  V: Integer;
 begin
-  AppSettings.Data.LibraryFontSize := EnsureRange(Round(FLib.Tree.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
+  if FLib.TileMode then
+  begin
+    if ADelta = 0 then V := TILE_SIZE_DEFAULT else V := FLib.Tiles.Grid.TileSize + ADelta;
+    FLib.Tiles.Grid.TileSize := EnsureRange(V, 0, TILE_SIZE_MAX);
+    AppSettings.Data.LibraryTileSize := FLib.Tiles.Grid.TileSize;
+    Exit;
+  end;
+  if ADelta = 0 then V := FONT_LISTDEFAULTSIZE else V := AppSettings.Data.LibraryFontSize + ADelta;
+  AppSettings.Data.LibraryFontSize := EnsureRange(V, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FLib.Tree.TextSize := PaneTextPx(AppSettings.Data.LibraryFontSize);
   FLib.TextSizeChanged;
 end;
 
-procedure TMainForm.PlTextSize(Sender: TObject);
+procedure TMainForm.StepPlSize(ADelta: Integer);
+var
+  V: Integer;
 begin
-  AppSettings.Data.PlayListFontSize := EnsureRange(Round(FPl.List.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
+  if ADelta = 0 then V := FONT_LISTDEFAULTSIZE else V := AppSettings.Data.PlayListFontSize + ADelta;
+  AppSettings.Data.PlayListFontSize := EnsureRange(V, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FPl.List.TextSize := PaneTextPx(AppSettings.Data.PlayListFontSize);
+end;
+
+{ what a stepper line of a menu shows for the pane }
+procedure TMainForm.FillLibSizeItem(AItem: TAuMenuItem);
+var
+  V: Integer;
+begin
+  if FLib.TileMode then
+  begin
+    V := EnsureRange(FLib.Tiles.Grid.TileSize, 0, TILE_SIZE_MAX);
+    AItem.StepText := TILE_SIZE_OPTIONS[V].DisplayName;
+    AItem.StepLow := V <= 0;
+    AItem.StepHigh := V >= TILE_SIZE_MAX;
+    Exit;
+  end;
+  V := AppSettings.Data.LibraryFontSize;
+  AItem.StepText := IntToStr(V);
+  AItem.StepLow := V <= FONT_MAIN_MINSIZE;
+  AItem.StepHigh := V >= FONT_MAIN_MAXSIZE;
+end;
+
+procedure TMainForm.FillPlSizeItem(AItem: TAuMenuItem);
+var
+  V: Integer;
+begin
+  V := AppSettings.Data.PlayListFontSize;
+  AItem.StepText := IntToStr(V);
+  AItem.StepLow := V <= FONT_MAIN_MINSIZE;
+  AItem.StepHigh := V >= FONT_MAIN_MAXSIZE;
+end;
+
+{ the line of a menu that changes the size of what a pane shows }
+procedure TMainForm.AddSizeLine(AMenu: TAuMenu; APlaylist: Boolean);
+const
+  KEYS = 'Ctrl +/-';   // short: the line also holds three buttons and the value
+var
+  It: TAuMenuItem;
+begin
+  if APlaylist then It := AMenu.AddStepper('Text size', @MnPlSizeStep, icNone, KEYS)
+  else if FLib.TileMode then It := AMenu.AddStepper('Tile size', @MnLibSizeStep, icNone, KEYS)
+  else It := AMenu.AddStepper('Text size', @MnLibSizeStep, icNone, KEYS);
+  { a number of two digits; the names of the tile sizes need more }
+  if APlaylist or not FLib.TileMode then It.StepWidth := 30;
+  if APlaylist then FillPlSizeItem(It) else FillLibSizeItem(It);
+end;
+
+procedure TMainForm.MnLibSizeStep(Sender: TObject; ADelta: Integer);
+begin
+  StepLibSize(ADelta);
+  FillLibSizeItem(TAuMenuItem(Sender));
+end;
+
+procedure TMainForm.MnPlSizeStep(Sender: TObject; ADelta: Integer);
+begin
+  StepPlSize(ADelta);
+  FillPlSizeItem(TAuMenuItem(Sender));
 end;
 
 procedure TMainForm.PlActivate(Sender: TObject; Row: Integer);
@@ -2047,7 +2124,10 @@ begin
        (Old.ShowLibAlbum <> New.ShowLibAlbum) or (Old.ShowLibGenre <> New.ShowLibGenre)) then
       FLib.RefreshLibrary;
     if Old.WatchFolders <> New.WatchFolders then RestartWatcher;
-    if FoldersChanged then RequestLibraryScan(False, False);
+    { with or without the cue sheets: the folders are read again }
+    CueFilesEnabled := New.ReadCueFiles;
+    if Old.ReadCueFiles <> New.ReadCueFiles then ForgetCueSheets;
+    if FoldersChanged or (Old.ReadCueFiles <> New.ReadCueFiles) then RequestLibraryScan(False, False);
     SaveWindowSettings;
   end;
   { the next Apply or OK compares with this }
@@ -2348,6 +2428,22 @@ begin
          begin
            FLib.Search.Text := Application.GetOptionValue('shot-search');
            FLib.PerformSearch;
+         end;
+         { --shot-menu: the playlist's View menu as a picture, the pointer on
+           its last line }
+         if Application.HasOption('shot-menu') then
+         begin
+           if ShownPlaylist <> nil then BuildViewMenu(ShownPlaylist)
+           else
+           begin
+             { the demo has no stored playlist: the lines that need none }
+             FViewMenu.Free;
+             FViewMenu := TAuMenu.Create;
+             FViewMenu.Add('Work headings', nil).Checked := True;
+             FViewMenu.AddSeparator;
+             AddSizeLine(FViewMenu, True);
+           end;
+           FViewMenu.SaveImage(FShotDir + 'menu-view.png', FViewMenu.Count - 1);
          end;
          if Application.HasOption('shot-tiles') then
          begin
@@ -2879,6 +2975,19 @@ begin
   inherited KeyDown(Key, Shift);
   if Key = 0 then Exit;
   InEdit := ActiveControl is TAuEdit;
+  { Ctrl with plus / minus: the size of what the pane with the focus shows
+    (on some keyboards the plus needs Shift) }
+  if (Shift - [ssShift] = [ssCtrl]) and (Key in [VK_ADD, VK_OEM_PLUS, VK_SUBTRACT, VK_OEM_MINUS]) then
+  begin
+    if (ActiveControl <> nil) and ((ActiveControl = FPl) or FPl.IsParentOf(ActiveControl)) then
+      StepPlSize(IfThen(Key in [VK_ADD, VK_OEM_PLUS], 1, -1))
+    else if (ActiveControl <> nil) and ((ActiveControl = FLib) or FLib.IsParentOf(ActiveControl)) then
+      StepLibSize(IfThen(Key in [VK_ADD, VK_OEM_PLUS], 1, -1))
+    else
+      Exit;
+    Key := 0;
+    Exit;
+  end;
   if Shift = [ssCtrl] then
     case Key of
       Ord('F'): MnSearch(nil);

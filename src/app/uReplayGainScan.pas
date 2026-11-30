@@ -102,7 +102,7 @@ procedure RemoveAlbumsWithGain(AManager: TLibraryManager; AGroups: TRGAlbumGroup
 implementation
 
 uses
-  Math, uAppStrings;
+  Math, uAppStrings, AuAudioTypes;
 
 const
   RG_REFERENCE_LUFS = -18.0;  // ReplayGain 2.0 reference level
@@ -176,6 +176,27 @@ begin
     Result := 0.0;
 end;
 
+// Tracks of cue sheets are taken out of the groups (and a group that held
+// nothing else is dropped): their values come from the sheet, and a scan
+// has nowhere to store others. Returns how many were taken out.
+function DropCueTracks(AGroups: TRGAlbumGroups): Integer;
+var
+  G, F: Integer;
+begin
+  Result := 0;
+  for G := AGroups.Count - 1 downto 0 do
+  begin
+    for F := AGroups[G].Count - 1 downto 0 do
+      if IsCuePath(AGroups[G][F]) then
+      begin
+        AGroups[G].Delete(F);
+        Inc(Result);
+      end;
+    if AGroups[G].Count = 0 then
+      AGroups.Delete(G);
+  end;
+end;
+
 function LibraryAlbumGroups(AManager: TLibraryManager; out AMissingAlbums: Integer): TRGAlbumGroups;
 var
   Buckets: TList;
@@ -199,6 +220,7 @@ begin
           Buckets[I] := nil;
         end;
       end;
+      DropCueTracks(Result);
     finally
       Buckets.Free;
     end;
@@ -299,6 +321,7 @@ begin
 
   try
     AddSelectionGroups(AManager, ATracks, Result, ATrackCount);
+    Dec(ATrackCount, DropCueTracks(Result));
 
     for I := 0 to Result.Count - 1 do
       if AManager.AnyTrackMissingReplayGain(Result[I]) then

@@ -1426,7 +1426,8 @@ begin
           QuarantineCurrentRelease;
           Exit;
         end;
-        if not TagObj.isUpdateable then
+        // a track of a cue sheet has no tags of its own in the file
+        if IsCuePath(Job^.FilePath) or not TagObj.isUpdateable then
         begin
           ReportSkip(LOG_SKIP_NOT_WRITABLE);
           QuarantineCurrentRelease;

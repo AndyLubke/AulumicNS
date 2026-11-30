@@ -240,7 +240,7 @@ type
     FBtnAdd, FBtnRemove, FBtnScan, FBtnRepair: TAuButton;
     FBtnOpenFolder: TAuIconButton;    // Explorer at the selected library folder
     FFolderMenu: TAuMenu;             // the menu of a right-clicked folder (kept until its entry ran)
-    FWatch, FRescan, FAccordion, FCursorFollows, FStickyHeaders, FCompactRows: TAuSwitch;
+    FWatch, FRescan, FCueFiles, FAccordion, FCursorFollows, FStickyHeaders, FCompactRows: TAuSwitch;
     FDblClick: TAuCombo;
     FScanning: Boolean;
     { output }
@@ -365,6 +365,7 @@ const
   X0 = 32;                   // left edge of the rows on a page
   RW = 616;                  // row width (the page is DLG_W - SIDE_W wide)
   CTRL_W = 270;              // the control on the right of a row
+  FOLDER_LIST_H = 150;       // the list of library folders
   RESET_BTN_W = 170;         // Reset this page, at the left of the bottom row
   CARD_PAD = 14;             // a card reaches this far left and right of the rows
   CARD_H = 58;               // the head of a card
@@ -373,7 +374,7 @@ const
   TEXT_SIZES: array[0..3] of Integer = (90, 100, 110, 120);
 
   { the keyboard shortcuts of the Shortcuts page }
-  SHORTCUTS: array[0..35, 0..1] of string = (
+  SHORTCUTS: array[0..36, 0..1] of string = (
     ('Space', 'Play / pause'),
     ('Ctrl+Left / Ctrl+Right', 'Back / forward 10 seconds'),
     ('Ctrl+Up / Ctrl+Down', 'Volume up / down'),
@@ -403,7 +404,8 @@ const
     ('F1', 'Help'),
     ('F10 / Alt', 'Main menu'),
     ('Ctrl+Q', 'Quit'),
-    ('Ctrl+mouse wheel', 'Text size of the library or the playlist'),
+    ('Ctrl+Plus / Ctrl+Minus', 'Text size of the library or playlist (tiles: their size)'),
+    ('Ctrl+Plus / Minus / 0', 'Booklet Viewer and help: larger, smaller, standard size'),
     ('Shift+F10 / Menu key', 'Context menu of the selection'),
     ('Right click / three dots', 'Context menu (also on touch screens)'),
     ('Tab / Shift+Tab', 'Move between the controls'),
@@ -496,6 +498,7 @@ begin
       begin
         D.WatchFolders := ADef.WatchFolders;
         D.AutoRescanLibrary := ADef.AutoRescanLibrary;
+        D.ReadCueFiles := ADef.ReadCueFiles;
       end;
     PREFS_APPEARANCE:
       begin
@@ -1398,7 +1401,7 @@ begin
   Inc(FY, H + 10);
   FFolderList := TAuListView.Create(Self);
   FFolderList.Parent := FCur;
-  FFolderList.SetBounds(S(X0), S(FY), S(RW), S(176));
+  FFolderList.SetBounds(S(X0), S(FY), S(RW), S(FOLDER_LIST_H));
   FFolderList.ShowHeader := False;
   FFolderList.MultiSelect := True;
   FFolderList.AutoFit := True;
@@ -1411,7 +1414,7 @@ begin
   FFolderList.OnSelChange := @FolderSel;
   FFolderList.OnKeyDown := @FolderKey;
   FFolderList.OnRowContext := @FolderContext;
-  Inc(FY, 176 + 12);
+  Inc(FY, FOLDER_LIST_H + 12);
   FBtnAdd := AddButton(FCur, 'Add folder...', X0, FY, 140, bkNormal, @AddFolderClick);
   FBtnAdd.Icon := icFolderPlus;
   FBtnAdd.Hint := 'Add a folder to the library (Insert).';
@@ -1440,10 +1443,11 @@ begin
   Inc(FY, 32 + 8);
   FFirstRow := False;
   FWatch := SwitchRow('Watch the library folders',
-    'New and changed files show up by themselves a few seconds later. Network folders aren''t ' +
-    'watched (some NAS would never sleep): press Refresh (F5) or Rescan (Ctrl+F5) for those.');
+    'New and changed files show up by themselves. For network folders, press Rescan (Ctrl+F5).');
   FRescan := SwitchRow('Auto-scan on startup',
     'Check the library for changes every time Aulumic starts.');
+  FCueFiles := SwitchRow('Read cue files',
+    'An album in one music file with a cue file beside it shows as the tracks of the cue file.');
   EndPage;
 end;
 
@@ -1617,14 +1621,14 @@ begin
   EndCard;
   BeginCard(CARD_PANETEXT, 'Text and tile size of the panes', icLibrary, @SumPaneText);
   FLibFont := SpinRow('Library text size',
-    'Tip: hold Ctrl and scroll the mouse wheel over the library to change it quickly.',
+    'Also: Text size in the right-click menu of the library, or Ctrl+Plus / Ctrl+Minus.',
     FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FPlFont := SpinRow('Playlist text size',
-    'Tip: hold Ctrl and scroll the mouse wheel over the playlist to change it quickly.',
+    'Also: Text size in the View menu and the right-click menu of the playlist, or Ctrl+Plus / Ctrl+Minus.',
     FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FTileSize := ComboRow('Album tile size',
     'The size of the album tiles in the library pane; List shows a small cover with the text beside it. ' +
-    'Tip: hold Ctrl and scroll the mouse wheel over the tiles to change it quickly.', TILE_SIZE_OPTIONS);
+    'Also: Tile size in the right-click menu of a tile, or Ctrl+Plus / Ctrl+Minus.', TILE_SIZE_OPTIONS);
   EndCard;
   EndPage;
 end;
@@ -1704,6 +1708,7 @@ begin
   FFolderList.RowCount := FFolders.Count;
   FWatch.Checked := D.WatchFolders;
   FRescan.Checked := D.AutoRescanLibrary;
+  FCueFiles.Checked := D.ReadCueFiles;
   SelectOption(FDblClick, DBLCLICK_OPTIONS, IntToStr(D.DoubleClickAction));
   FAccordion.Checked := D.AccordionEnabled;
   FCursorFollows.Checked := D.CursorFollowsPlayback;
@@ -1776,6 +1781,7 @@ begin
   { library }
   D.WatchFolders := FWatch.Checked;
   D.AutoRescanLibrary := FRescan.Checked;
+  D.ReadCueFiles := FCueFiles.Checked;
   D.DoubleClickAction := OptionInt(FDblClick, DBLCLICK_OPTIONS, 0);
   D.AccordionEnabled := FAccordion.Checked;
   D.CursorFollowsPlayback := FCursorFollows.Checked;

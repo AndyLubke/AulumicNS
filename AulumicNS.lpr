@@ -29,7 +29,7 @@ uses
   uOSUtils, uPlaybackIOWorker, {$IFDEF DEBUG}AuTouchProbe,{$ENDIF}
   { the engine (with the built-in decoders and resampler) }
   ALAudioTypes, ALAudioOutput, ALWasapiApi, ALOutputWasapi, ALOutputAsio, ALOutputRing, ALMetadata, ALReaders,
-  ALReaderFLAC, ALReaderWAV, ALReaderAIFF, ALMp4, ALDecAlac, ALReaderALAC, ALDecMp3, ALReaderMP3, ALDecAac, ALReaderAAC, ALReaderDSF, ALReaderDFF, ALSourceFactory, ALHeadroom, ALAudioThread, ALAudioEngine,
+  ALReaderFLAC, ALReaderWAV, ALReaderAIFF, ALMp4, ALDecAlac, ALReaderALAC, ALDecMp3, ALReaderMP3, ALDecAac, ALReaderAAC, ALCueSheet, ALReaderDSF, ALReaderDFF, ALSourceFactory, ALHeadroom, ALAudioThread, ALAudioEngine,
   AuAudioTypes, AuDecoder, AuDecFlac, AuDecWav, AuDecDsd, AuResample, uToneControl, uAudioUtils,
   { the library (stored by uDbStore) }
   uDbStore, uLibraryTypes, uLibraryQuery, uTagParser, uUserStatsManager,

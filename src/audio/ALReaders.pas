@@ -403,6 +403,40 @@ type
     property MakeupGain: double read FMakeup;
   end;
 
+  { TCueWindowSource }
+
+  // One track of a cue sheet: the part of a PCM source from one sample to
+  // another. It begins and ends at exactly those samples, so the tracks of
+  // a sheet played one after the other are the file itself. Progress,
+  // length and seeking are the track's.
+  TCueWindowSource = class(TAudioSource)
+  private
+    FBaseSource: TAudioSource;
+    FFrameBytes: integer;
+    FTotal: int64;            // frames of the whole source
+    FFirst, FLast: int64;     // the track: from FFirst up to (not including) FLast
+    FPos: int64;              // the frame read next
+    FDrop: array of byte;
+    procedure GoToFrame(AFrame: int64);
+  public
+    // AStart, AEnd: in CD frames (75 to the second) from the start of the
+    // source; AEnd < 0: the end of the source. Owns Base from its first
+    // statement on.
+    constructor Create(Base: TAudioSource; AStart, AEnd: int64);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
+    procedure PrepareGapless(Previous: TAudioSource); override;
+    function CheckClipping: boolean; override;
+    function FindLayer(AClass: TClass): TAudioSource; override;
+    function ChannelRoles: TChannelRoles; override;
+  end;
+
 // The weights of AChannels input channels (3 .. DOWNMIX_MAX_CHANNELS, in the
 // order FLAC and WAV store them) for the left and the right output, and
 // ANorm, the largest sum of weights of one side. More channels than that:
@@ -2686,6 +2720,171 @@ begin
   else
     Result := IntToStr(AChannels) + ' channels';
   end;
+end;
+
+{ TCueWindowSource }
+
+const
+  CD_FRAMES_PER_SECOND = 75;
+  CUE_SEEK_BACK        = 64;      // frames in front of a target, read and dropped
+  CUE_DROP_BYTES       = 65536;
+
+constructor TCueWindowSource.Create(Base: TAudioSource; AStart, AEnd: int64);
+var
+  Rate: int64;
+begin
+  inherited Create;
+  FBaseSource := Base;
+  Rate        := Base.GetSampleRate;
+  FFrameBytes := integer(Base.GetChannels) * (Base.GetBitsPerSample div 8);
+  FTotal      := Round(Base.GetDuration * Rate);
+  SetLength(FDrop, CUE_DROP_BYTES);
+
+  if AStart < 0 then
+    AStart := 0;
+  FFirst := AStart * Rate div CD_FRAMES_PER_SECOND;
+  if AEnd < 0 then
+    FLast := FTotal
+  else
+    FLast := AEnd * Rate div CD_FRAMES_PER_SECOND;
+  if FLast > FTotal then
+    FLast := FTotal;
+  if FFirst > FLast then
+    FFirst := FLast;
+  GoToFrame(FFirst);
+end;
+
+destructor TCueWindowSource.Destroy;
+begin
+  FBaseSource.Free;
+  inherited;
+end;
+
+// The source is put a little in front of AFrame and read up to it: a seek
+// takes a fraction of the length, which may land one frame beside the
+// target, while the position the source reports afterwards is exact.
+procedure TCueWindowSource.GoToFrame(AFrame: int64);
+var
+  At, ToDrop: int64;
+  Want, Got: integer;
+begin
+  if AFrame > FLast then
+    AFrame := FLast;
+  if AFrame < FFirst then
+    AFrame := FFirst;
+  FPos := AFrame;
+  if (FTotal <= 0) or (FFrameBytes <= 0) or (AFrame >= FTotal) then
+    Exit;
+
+  At := AFrame - CUE_SEEK_BACK;
+  if At < 0 then
+    At := 0;
+  FBaseSource.Seek(At / FTotal);
+  At := Round(FBaseSource.GetProgress * FTotal);
+  if At > AFrame then
+  begin
+    FBaseSource.Seek(0.0);
+    At := Round(FBaseSource.GetProgress * FTotal);
+    // a source that cannot be put in front of the target: the track gives
+    // nothing rather than another part of the file
+    if At > AFrame then
+    begin
+      FPos := FLast;
+      Exit;
+    end;
+  end;
+
+  ToDrop := (AFrame - At) * FFrameBytes;
+  while ToDrop > 0 do
+  begin
+    Want := Length(FDrop) - (Length(FDrop) mod FFrameBytes);
+    if ToDrop < Want then
+      Want := ToDrop;
+    Got := FBaseSource.ReadData(@FDrop[0], Want);
+    if Got <= 0 then
+      Break;
+    Dec(ToDrop, Got);
+  end;
+end;
+
+function TCueWindowSource.GetSampleRate: cardinal;
+begin
+  Result := FBaseSource.GetSampleRate;
+end;
+
+function TCueWindowSource.GetChannels: word;
+begin
+  Result := FBaseSource.GetChannels;
+end;
+
+function TCueWindowSource.GetBitsPerSample: word;
+begin
+  Result := FBaseSource.GetBitsPerSample;
+end;
+
+function TCueWindowSource.GetProgress: double;
+begin
+  if FLast <= FFirst then
+    Result := 1.0
+  else
+    Result := EnsureRange((FPos - FFirst) / (FLast - FFirst), 0.0, 1.0);
+end;
+
+function TCueWindowSource.GetDuration: double;
+begin
+  if FBaseSource.GetSampleRate = 0 then
+    Result := 0.0
+  else
+    Result := (FLast - FFirst) / FBaseSource.GetSampleRate;
+end;
+
+function TCueWindowSource.ReadData(B: Pointer; len: integer): integer;
+var
+  Left: int64;
+begin
+  Result := 0;
+  if (len <= 0) or (FFrameBytes <= 0) then
+    Exit;
+  Left := (FLast - FPos) * FFrameBytes;
+  if Left <= 0 then
+    Exit;
+  len := len - (len mod FFrameBytes);
+  if len > Left then
+    len := Left;
+  if len <= 0 then
+    Exit;
+  Result := FBaseSource.ReadData(B, len);
+  if Result > 0 then
+    Inc(FPos, Result div FFrameBytes);
+end;
+
+procedure TCueWindowSource.Seek(Percent: double);
+begin
+  GoToFrame(FFirst + Round(EnsureRange(Percent, 0.0, 1.0) * (FLast - FFirst)));
+end;
+
+procedure TCueWindowSource.PrepareGapless(Previous: TAudioSource);
+begin
+  FBaseSource.PrepareGapless(Previous);
+end;
+
+function TCueWindowSource.CheckClipping: boolean;
+begin
+  Result   := FClipped or FBaseSource.CheckClipping;
+  FClipped := False;
+end;
+
+function TCueWindowSource.FindLayer(AClass: TClass): TAudioSource;
+begin
+  if Self is AClass then
+    Result := Self
+  else
+    Result := FBaseSource.FindLayer(AClass);
+end;
+
+function TCueWindowSource.ChannelRoles: TChannelRoles;
+begin
+  Result := FBaseSource.ChannelRoles;
 end;
 
 constructor TDownmixSource.Create(Base: TAudioSource);

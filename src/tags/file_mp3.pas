@@ -58,6 +58,10 @@ type
     function isUpdateable: boolean; override;
   end;
 
+// Writes ASourceFile to ADestFile with ATags as the ID3v2 tag at its start
+// (see the head of this unit). False when the file is not rewritten.
+function SaveId3TagInFront(const ASourceFile, ADestFile: string; ATags: TID3Tags): boolean;
+
 implementation
 
 uses
@@ -197,24 +201,31 @@ begin
 end;
 
 function TMp3TagReader.SaveToFile(const AFileName: Tfilename): boolean;
+begin
+  // A file that was not read is never written back
+  Result := fLoaded and SaveId3TagInFront(FileName, AFileName, fTags);
+end;
+
+function SaveId3TagInFront(const ASourceFile, ADestFile: string; ATags: TID3Tags): boolean;
 var
   Source, Dest: TStream;
   TagData: TMemoryStream;
   OldTag, Rest, Need, Room: int64;
+  fTags: TID3Tags;
 begin
   Result  := False;
   Source  := nil;
   Dest    := nil;
   TagData := nil;
+  fTags   := ATags;
 
-  // A file that was not read, or a tag that was not read to its end, is
-  // never written back
-  if (not fLoaded) or (not Assigned(fTags)) or fTags.HasSkippedFrames or fTags.HasUnreadableData then
+  // A tag that was not read to its end is never written back
+  if (not Assigned(fTags)) or fTags.HasSkippedFrames or fTags.HasUnreadableData then
     Exit(False);
 
   try
     try
-      Source := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      Source := AuOpenFile(ASourceFile, fmOpenRead or fmShareDenyNone);
       OldTag := LeadingTagBytes(Source);
       if OldTag < 0 then
         Exit(False);
@@ -239,7 +250,7 @@ begin
           Exit(False);
       end;
 
-      Dest := AuOpenFile(AFileName, fmCreate or fmOpenReadWrite);
+      Dest := AuOpenFile(ADestFile, fmCreate or fmOpenReadWrite);
       if TagData.Size > 0 then
       begin
         TagData.Position := 0;

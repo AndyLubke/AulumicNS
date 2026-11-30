@@ -932,6 +932,20 @@ begin
     Close;
     Exit;
   end;
+  { the zoom keys, with or without Ctrl (on some keyboards the plus needs
+    Shift) }
+  if (Shift - [ssShift, ssCtrl] = []) and (Key in [VK_ADD, VK_OEM_PLUS, VK_SUBTRACT, VK_OEM_MINUS]) then
+  begin
+    if Key in [VK_ADD, VK_OEM_PLUS] then ZoomInClick(nil) else ZoomOutClick(nil);
+    Key := 0;
+    Exit;
+  end;
+  if ((Shift = []) or (Shift = [ssCtrl])) and (Key in [Ord('0'), VK_NUMPAD0]) then
+  begin
+    FitClick(nil);
+    Key := 0;
+    Exit;
+  end;
   if Shift = [] then
     case Key of
       VK_RIGHT, VK_NEXT, VK_SPACE, VK_DOWN:
@@ -948,9 +962,6 @@ begin
         end;
       VK_HOME: begin SetSlot(0); Key := 0; end;
       VK_END: begin SetSlot(SlotCount - 1); Key := 0; end;
-      VK_ADD, VK_OEM_PLUS: begin ZoomInClick(nil); Key := 0; end;
-      VK_SUBTRACT, VK_OEM_MINUS: begin ZoomOutClick(nil); Key := 0; end;
-      Ord('0'), VK_NUMPAD0: begin FitClick(nil); Key := 0; end;
       Ord('S'): begin FMode.ItemIndex := 1 - FMode.ItemIndex; ModeChange(nil); Key := 0; end;
     end;
   if (Key <> 0) and (FZoom > 1.001) and (Shift = []) then

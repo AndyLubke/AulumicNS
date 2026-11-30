@@ -13,6 +13,7 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - Lossless: FLAC, WAV, AIFF and Apple Lossless (ALAC), and DSD in DSF and DFF files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
 - Lossy: MP3 and AAC (plain AAC, in M4A and .aac files).
 - Lossless files with more than two channels (5.1, for example) play as a stereo mix.
+- Cue files: an album stored as one file plays as its tracks, and never shows twice.
 - Gapless playback, and Stop after current track.
 - A resampler you can leave off, or set up in detail (quality, phase, bandwidth, anti-aliasing).
 - ReplayGain (EBU R128) with a built-in scanner, and automatic headroom against clipping.
@@ -47,7 +48,7 @@ Bit-perfect playback is the default, and the program shows when it isn't: the Si
 Aulumic does one thing: it plays your own music files, unchanged, on Windows. Some things are left out on purpose, others follow from how the program is built.
 
 - **Other lossy formats (HE-AAC, Ogg Vorbis, Opus):** not played; MP3 and plain AAC are. Aulumic uses no external DLLs, so every format needs its own decoder inside the program. An HE-AAC file is refused with a message.
-- **Other lossless formats (APE, WavPack) and CUE sheets:** not at present.
+- **Other lossless formats (APE, WavPack):** not at present. A cue sheet stored inside a FLAC file is not read; a cue file beside the music file is.
 - **SACD ISO images:** not played. DSD plays from DSF and DFF files.
 - **Streaming services (Qobuz, Tidal, Spotify) and internet radio:** no. The services only open their catalogues to programs with a contract, and Aulumic plays files, not streams.
 - **Network playback (UPnP / DLNA) and remote control apps:** no. The music has to be in folders the PC can reach; a network share or NAS is fine.

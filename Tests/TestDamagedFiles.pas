@@ -209,7 +209,7 @@ function IsFault(E: Exception): Boolean;
 begin
   Result := (E is EAccessViolation) or (E is ERangeError) or (E is EIntOverflow) or (E is EDivByZero) or
             (E is EInvalidPointer) or (E is EOutOfMemory) or (E is EInvalidCast) or (E is EZeroDivide) or
-            (E is EOverflow) or (E is EInvalidOp);
+            (E is EOverflow) or (E is EInvalidOp) or (E is EAuGuard);
 end;
 
 procedure TTestDamagedFiles.SetUp;

@@ -1,0 +1,653 @@
+unit ALCueSheet;
+
+{ ==============================================================================
+  AulumicNS - ALCueSheet
+  Copyright (C) 2026 André Lubke
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
+
+  Cue sheets: the text file beside a music file that holds a whole album and
+  says where each track begins.
+
+  Every music file appears once, as itself or as the tracks of its cue sheet.
+  Which of the two it is, is decided here alone (TCueFolder.SheetFor):
+
+    - A sheet splits a music file when it names that file and lists two or
+      more tracks in it. A sheet that names one file per track splits
+      nothing: those files are tracks already.
+    - The sheet names the file by its name, or - when no file of that name is
+      there - by the same name with another extension (an album that was
+      converted after the sheet was written).
+    - Of several sheets for one file, the one named like the file counts
+      ("Album.cue", then "Album.flac.cue"), else the first by name.
+    - A sheet whose music file is not there splits nothing.
+
+  A track begins at its index 01; the pause in front of it (index 00) belongs
+  to the track before, as on a CD player. Times are in CD frames, 75 to the
+  second. A sheet that is not valid UTF-8 is read in the code page of Windows.
+  =============================================================================}
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils, Classes;
+
+const
+  CUE_FRAMES_PER_SECOND = 75;
+
+var
+  // Off: no sheet splits anything; every music file is itself
+  CueFilesEnabled: Boolean = True;
+
+type
+  TCueTrack = record
+    Number: Integer;         // as the sheet numbers it
+    Title, Performer, Composer: string;
+    // its REM REPLAYGAIN_TRACK_... lines, as "NAME: value" lines
+    ReplayGain: string;
+    StartFrames: Int64;      // from the start of its file
+    EndFrames: Int64;        // -1: the end of the file
+  end;
+
+  // One music file of a sheet and the tracks in it
+  TCueFile = record
+    Name: string;
+    Tracks: array of TCueTrack;
+  end;
+
+  TCueSheet = record
+    Title, Performer, Composer, Genre, Date: string;
+    DiscNumber: Integer;     // 0: not said
+    // its REM REPLAYGAIN_ALBUM_... lines, as "NAME: value" lines
+    ReplayGain: string;
+    Files: array of TCueFile;
+  end;
+
+  { The cue sheets of one folder, read once }
+  TCueFolder = class
+  private
+    FDir: string;
+    FNames: TStringList;
+    FSheets: array of TCueSheet;
+    FTimes: array of Int64;
+    function Names(const ASheet: TCueSheet; const AMusicFile: string): Integer;
+  public
+    constructor Create(const ADir: string);
+    destructor Destroy; override;
+    function Count: Integer;
+    // The sheet that splits AMusicFile (a file of this folder) and which of
+    // its files that is; ACueTime: the file time of the sheet
+    function SheetFor(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
+      out ACueTime: Int64): Boolean;
+  end;
+
+// The text of a cue file: UTF-8 (with or without its mark), UTF-16, else the
+// code page of Windows
+function DecodeCueBytes(const AData: TBytes): string;
+function ParseCueText(const AText: string): TCueSheet;
+function LoadCueFile(const AFileName: string; out ASheet: TCueSheet): Boolean;
+
+// How many files of the sheet hold two or more tracks
+function CueImageCount(const ASheet: TCueSheet): Integer;
+// The place of AFileIndex among them (1 ..)
+function CueImageOrdinal(const ASheet: TCueSheet; AFileIndex: Integer): Integer;
+
+// The sheet of one music file, and of one cue track (a path made by
+// AuAudioTypes.CueTrackPath). The sheets of the folder asked for last are
+// kept for a moment, so the tracks of an album read them once.
+function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+function CueTrackOf(const ATrackPath: string; out ASheet: TCueSheet;
+  out AFileIndex, ATrackIndex: Integer): Boolean;
+procedure ForgetCueSheets;
+
+implementation
+
+uses
+  Windows, AuAudioTypes;
+
+const
+  MAX_CUE_BYTES    = 4 * 1024 * 1024;
+  CACHE_KEEP_MS    = 3000;
+
+var
+  CacheLock: TRTLCriticalSection;
+  CacheFolder: TCueFolder = nil;
+  CacheTick: QWord = 0;
+
+function DecodeCueBytes(const AData: TBytes): string;
+var
+  W: UnicodeString;
+  N, I: Integer;
+  IsUtf8: Boolean;
+  Tail: Integer;
+begin
+  Result := '';
+  N := Length(AData);
+  if N = 0 then
+    Exit;
+  if (N >= 3) and (AData[0] = $EF) and (AData[1] = $BB) and (AData[2] = $BF) then
+  begin
+    if N > 3 then
+      SetString(Result, PAnsiChar(@AData[3]), N - 3);
+    Exit;
+  end;
+  if (N >= 2) and (AData[0] = $FF) and (AData[1] = $FE) then
+  begin
+    W := '';
+    SetLength(W, (N - 2) div 2);
+    if Length(W) > 0 then
+      Move(AData[2], W[1], Length(W) * 2);
+    Exit(UTF8Encode(W));
+  end;
+
+  // valid UTF-8: every byte from $80 on is part of a well-formed sequence
+  IsUtf8 := True;
+  I := 0;
+  while I < N do
+  begin
+    if AData[I] < $80 then
+      Tail := 0
+    else if (AData[I] and $E0) = $C0 then
+      Tail := 1
+    else if (AData[I] and $F0) = $E0 then
+      Tail := 2
+    else if (AData[I] and $F8) = $F0 then
+      Tail := 3
+    else
+    begin
+      IsUtf8 := False;
+      Break;
+    end;
+    Inc(I);
+    while Tail > 0 do
+    begin
+      if (I >= N) or ((AData[I] and $C0) <> $80) then
+      begin
+        IsUtf8 := False;
+        Break;
+      end;
+      Inc(I);
+      Dec(Tail);
+    end;
+    if not IsUtf8 then
+      Break;
+  end;
+  if IsUtf8 then
+  begin
+    SetString(Result, PAnsiChar(@AData[0]), N);
+    Exit;
+  end;
+
+  W := '';
+  SetLength(W, N);
+  I := MultiByteToWideChar(CP_ACP, 0, PAnsiChar(@AData[0]), N, PWideChar(W), N);
+  if I < 0 then
+    I := 0;
+  SetLength(W, I);
+  Result := UTF8Encode(W);
+end;
+
+// "text" without its quotes; an unquoted value as it stands
+function Unquoted(const S: string): string;
+var
+  A, B: Integer;
+begin
+  Result := Trim(S);
+  A := Pos('"', Result);
+  if A = 0 then
+    Exit;
+  B := Length(Result);
+  while (B > A) and (Result[B] <> '"') do
+    Dec(B);
+  if B > A then
+    Result := Copy(Result, A + 1, B - A - 1)
+  else
+    Result := Copy(Result, A + 1, MaxInt);
+end;
+
+// The file name of a FILE line: between its quotes, else all but the last
+// word (the kind of file)
+function FileNameOf(const S: string): string;
+var
+  T: string;
+  P: Integer;
+begin
+  T := Trim(S);
+  if Pos('"', T) > 0 then
+    Exit(Unquoted(T));
+  P := Length(T);
+  while (P > 0) and (T[P] <> ' ') do
+    Dec(P);
+  if P > 0 then
+    Result := Trim(Copy(T, 1, P - 1))
+  else
+    Result := T;
+end;
+
+// "mm:ss:ff" in CD frames; -1 when it is no time
+function FramesOf(const S: string): Int64;
+var
+  Parts: TStringArray;
+  M, Sec, F: Integer;
+begin
+  Result := -1;
+  Parts := Trim(S).Split([':']);
+  if Length(Parts) <> 3 then
+    Exit;
+  M   := StrToIntDef(Parts[0], -1);
+  Sec := StrToIntDef(Parts[1], -1);
+  F   := StrToIntDef(Parts[2], -1);
+  if (M < 0) or (Sec < 0) or (Sec > 59) or (F < 0) or (F >= CUE_FRAMES_PER_SECOND) then
+    Exit;
+  Result := (Int64(M) * 60 + Sec) * CUE_FRAMES_PER_SECOND + F;
+end;
+
+function ParseCueText(const AText: string): TCueSheet;
+var
+  Lines: TStringList;
+  I, P, FileIdx, TrackIdx, Nr, T, Kept: Integer;
+  L, Cmd, Rest, Sub, Tmp: string;
+  Pregap, Frames: Int64;
+  Ok: Boolean;
+
+  // S must not be the variable handed in as ARest: an out parameter is
+  // cleared before the routine reads anything
+  procedure SplitWord(const S: string; out AWord, ARest: string);
+  var
+    K: Integer;
+  begin
+    K := 1;
+    while (K <= Length(S)) and not (S[K] in [' ', #9]) do
+      Inc(K);
+    AWord := UpperCase(Copy(S, 1, K - 1));
+    ARest := Trim(Copy(S, K, MaxInt));
+  end;
+
+begin
+  Result := Default(TCueSheet);
+  FileIdx  := -1;
+  TrackIdx := -1;
+  Pregap   := -1;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AText;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      L := Trim(Lines[I]);
+      if L = '' then
+        Continue;
+      SplitWord(L, Cmd, Rest);
+      if Cmd = 'REM' then
+      begin
+        Tmp := Rest; SplitWord(Tmp, Sub, Rest);
+        // ReplayGain values, as a ripping program writes them: the album's
+        // in front of the tracks, a track's inside it
+        if Copy(Sub, 1, 11) = 'REPLAYGAIN_' then
+        begin
+          if TrackIdx >= 0 then
+            Result.Files[FileIdx].Tracks[TrackIdx].ReplayGain :=
+              Result.Files[FileIdx].Tracks[TrackIdx].ReplayGain + Sub + ': ' + Unquoted(Rest) + #13#10
+          else
+            Result.ReplayGain := Result.ReplayGain + Sub + ': ' + Unquoted(Rest) + #13#10;
+        end
+        else if TrackIdx >= 0 then
+        begin
+          if Sub = 'COMPOSER' then
+            Result.Files[FileIdx].Tracks[TrackIdx].Composer := Unquoted(Rest);
+        end
+        else if Sub = 'GENRE' then
+          Result.Genre := Unquoted(Rest)
+        else if Sub = 'DATE' then
+          Result.Date := Unquoted(Rest)
+        else if Sub = 'COMPOSER' then
+          Result.Composer := Unquoted(Rest)
+        else if (Sub = 'DISCNUMBER') or (Sub = 'DISC') then
+          Result.DiscNumber := StrToIntDef(Unquoted(Rest), 0);
+      end
+      else if Cmd = 'FILE' then
+      begin
+        SetLength(Result.Files, Length(Result.Files) + 1);
+        FileIdx := High(Result.Files);
+        Result.Files[FileIdx].Name := FileNameOf(Rest);
+        Result.Files[FileIdx].Tracks := nil;
+        // a track does not reach over into the next file
+        TrackIdx := -1;
+      end
+      else if Cmd = 'TRACK' then
+      begin
+        TrackIdx := -1;
+        Pregap   := -1;
+        if FileIdx < 0 then
+          Continue;
+        Tmp := Rest; SplitWord(Tmp, Sub, Rest);
+        Nr := StrToIntDef(Sub, 0);
+        // only sound; a data track is passed over. A CD has the tracks 1 to
+        // 99, and the path of a cue track holds no larger number.
+        if (Nr <= 0) or (Nr > 99) or (UpperCase(Trim(Rest)) <> 'AUDIO') then
+          Continue;
+        SetLength(Result.Files[FileIdx].Tracks, Length(Result.Files[FileIdx].Tracks) + 1);
+        TrackIdx := High(Result.Files[FileIdx].Tracks);
+        Result.Files[FileIdx].Tracks[TrackIdx] := Default(TCueTrack);
+        Result.Files[FileIdx].Tracks[TrackIdx].Number := Nr;
+        Result.Files[FileIdx].Tracks[TrackIdx].StartFrames := -1;
+        Result.Files[FileIdx].Tracks[TrackIdx].EndFrames := -1;
+      end
+      else if Cmd = 'INDEX' then
+      begin
+        if TrackIdx < 0 then
+          Continue;
+        Tmp := Rest; SplitWord(Tmp, Sub, Rest);
+        Frames := FramesOf(Rest);
+        if Frames < 0 then
+          Continue;
+        P := StrToIntDef(Sub, -1);
+        if P = 1 then
+          Result.Files[FileIdx].Tracks[TrackIdx].StartFrames := Frames
+        else if P = 0 then
+          Pregap := Frames;
+      end
+      else if (Cmd = 'TITLE') or (Cmd = 'PERFORMER') or (Cmd = 'SONGWRITER') then
+      begin
+        if TrackIdx >= 0 then
+        begin
+          if Cmd = 'TITLE' then
+            Result.Files[FileIdx].Tracks[TrackIdx].Title := Unquoted(Rest)
+          else if Cmd = 'PERFORMER' then
+            Result.Files[FileIdx].Tracks[TrackIdx].Performer := Unquoted(Rest)
+          else if Result.Files[FileIdx].Tracks[TrackIdx].Composer = '' then
+            Result.Files[FileIdx].Tracks[TrackIdx].Composer := Unquoted(Rest);
+        end
+        // in front of the first track: the album's
+        else if (FileIdx < 0) or (Length(Result.Files[FileIdx].Tracks) = 0) then
+        begin
+          if Cmd = 'TITLE' then
+          begin
+            if Result.Title = '' then Result.Title := Unquoted(Rest);
+          end
+          else if Cmd = 'PERFORMER' then
+          begin
+            if Result.Performer = '' then Result.Performer := Unquoted(Rest);
+          end
+          else if Result.Composer = '' then
+            Result.Composer := Unquoted(Rest);
+        end;
+      end;
+      // a track with a pause in front of it but no index 01 begins at the pause
+      if (TrackIdx >= 0) and (Pregap >= 0) and (Cmd <> 'INDEX') and
+         (Result.Files[FileIdx].Tracks[TrackIdx].StartFrames < 0) then
+        Result.Files[FileIdx].Tracks[TrackIdx].StartFrames := Pregap;
+    end;
+    if (TrackIdx >= 0) and (Pregap >= 0) and (Result.Files[FileIdx].Tracks[TrackIdx].StartFrames < 0) then
+      Result.Files[FileIdx].Tracks[TrackIdx].StartFrames := Pregap;
+  finally
+    Lines.Free;
+  end;
+
+  // Per file: only tracks with a start, in rising order; each ends where the
+  // next one begins. A file whose tracks are out of order has none.
+  for I := 0 to High(Result.Files) do
+  begin
+    Kept := 0;
+    for T := 0 to High(Result.Files[I].Tracks) do
+      if Result.Files[I].Tracks[T].StartFrames >= 0 then
+      begin
+        Result.Files[I].Tracks[Kept] := Result.Files[I].Tracks[T];
+        Inc(Kept);
+      end;
+    SetLength(Result.Files[I].Tracks, Kept);
+    Ok := True;
+    for T := 1 to Kept - 1 do
+    begin
+      if Result.Files[I].Tracks[T].StartFrames <= Result.Files[I].Tracks[T - 1].StartFrames then
+        Ok := False;
+      // a number that comes twice would be one track twice in the library
+      for P := 0 to T - 1 do
+        if Result.Files[I].Tracks[P].Number = Result.Files[I].Tracks[T].Number then
+          Ok := False;
+    end;
+    if not Ok then
+    begin
+      Result.Files[I].Tracks := nil;
+      Continue;
+    end;
+    for T := 0 to Kept - 2 do
+      Result.Files[I].Tracks[T].EndFrames := Result.Files[I].Tracks[T + 1].StartFrames;
+  end;
+end;
+
+function LoadCueFile(const AFileName: string; out ASheet: TCueSheet): Boolean;
+var
+  S: TStream;
+  Data: TBytes;
+begin
+  Result := False;
+  ASheet := Default(TCueSheet);
+  Data := nil;
+  try
+    S := AuOpenFile(AFileName, fmOpenRead or fmShareDenyNone);
+    try
+      if (S.Size <= 0) or (S.Size > MAX_CUE_BYTES) then
+        Exit;
+      SetLength(Data, S.Size);
+      S.ReadBuffer(Data[0], Length(Data));
+    finally
+      S.Free;
+    end;
+    ASheet := ParseCueText(DecodeCueBytes(Data));
+    Result := Length(ASheet.Files) > 0;
+  except
+    ASheet := Default(TCueSheet);
+    Result := False;
+  end;
+end;
+
+function CueImageCount(const ASheet: TCueSheet): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to High(ASheet.Files) do
+    if Length(ASheet.Files[I].Tracks) >= 2 then
+      Inc(Result);
+end;
+
+function CueImageOrdinal(const ASheet: TCueSheet; AFileIndex: Integer): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to AFileIndex do
+    if (I <= High(ASheet.Files)) and (Length(ASheet.Files[I].Tracks) >= 2) then
+      Inc(Result);
+end;
+
+{ TCueFolder }
+
+constructor TCueFolder.Create(const ADir: string);
+var
+  SR: TSearchRec;
+  I: Integer;
+  Times: TStringList;
+begin
+  inherited Create;
+  FDir := IncludeTrailingPathDelimiter(ADir);
+  FNames := TStringList.Create;
+  Times := TStringList.Create;
+  try
+    if FindFirst(LongPath(FDir + '*.cue'), faAnyFile and not faDirectory, SR) = 0 then
+    begin
+      try
+        repeat
+          // the pattern also finds "x.cue2" through its short name
+          if SameText(ExtractFileExt(SR.Name), '.cue') then
+            Times.AddObject(SR.Name, TObject(PtrInt(SR.Time)));
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+    Times.Sort;
+    SetLength(FSheets, Times.Count);
+    SetLength(FTimes, Times.Count);
+    for I := 0 to Times.Count - 1 do
+    begin
+      FNames.Add(Times[I]);
+      FTimes[I] := PtrInt(Times.Objects[I]);
+      LoadCueFile(FDir + Times[I], FSheets[I]);
+    end;
+  finally
+    Times.Free;
+  end;
+end;
+
+destructor TCueFolder.Destroy;
+begin
+  FNames.Free;
+  inherited Destroy;
+end;
+
+function TCueFolder.Count: Integer;
+begin
+  Result := FNames.Count;
+end;
+
+// Which file of ASheet is AMusicFile (-1: none): by its name, or by the same
+// name with another extension when the file the sheet names is not there
+function TCueFolder.Names(const ASheet: TCueSheet; const AMusicFile: string): Integer;
+var
+  I: Integer;
+  Named, Music: string;
+begin
+  Result := -1;
+  Music := ExtractFileName(AMusicFile);
+  for I := 0 to High(ASheet.Files) do
+  begin
+    if Length(ASheet.Files[I].Tracks) < 2 then
+      Continue;
+    Named := ExtractFileName(StringReplace(ASheet.Files[I].Name, '/', '\', [rfReplaceAll]));
+    if SameText(Named, Music) then
+      Exit(I);
+    if SameText(ChangeFileExt(Named, ''), ChangeFileExt(Music, '')) and
+       not AuFileExists(FDir + Named) then
+      Exit(I);
+  end;
+end;
+
+function TCueFolder.SheetFor(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
+  out ACueTime: Int64): Boolean;
+var
+  Order: array of Integer;
+  I, K, N: Integer;
+  Music: string;
+
+  procedure Put(AIndex: Integer);
+  var
+    J: Integer;
+  begin
+    if AIndex < 0 then
+      Exit;
+    for J := 0 to N - 1 do
+      if Order[J] = AIndex then
+        Exit;
+    Order[N] := AIndex;
+    Inc(N);
+  end;
+
+begin
+  Result := False;
+  ASheet := Default(TCueSheet);
+  AFileIndex := -1;
+  ACueTime := 0;
+  if (FNames.Count = 0) or not CueFilesEnabled then
+    Exit;
+  // only PCM files are split
+  if SameText(ExtractFileExt(AMusicFile), '.dsf') or SameText(ExtractFileExt(AMusicFile), '.dff') then
+    Exit;
+  Music := ExtractFileName(AMusicFile);
+  // the sheet named like the file first, then the others by name
+  Order := nil;
+  SetLength(Order, FNames.Count);
+  N := 0;
+  for I := 0 to FNames.Count - 1 do
+    if SameText(FNames[I], ChangeFileExt(Music, '.cue')) then
+      Put(I);
+  for I := 0 to FNames.Count - 1 do
+    if SameText(FNames[I], Music + '.cue') then
+      Put(I);
+  for I := 0 to FNames.Count - 1 do
+    Put(I);
+  for K := 0 to N - 1 do
+  begin
+    I := Names(FSheets[Order[K]], AMusicFile);
+    if I >= 0 then
+    begin
+      ASheet := FSheets[Order[K]];
+      AFileIndex := I;
+      ACueTime := FTimes[Order[K]];
+      Exit(True);
+    end;
+  end;
+end;
+
+function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+var
+  Dir: string;
+  T: Int64;
+begin
+  Dir := IncludeTrailingPathDelimiter(ExtractFilePath(AMusicFile));
+  EnterCriticalSection(CacheLock);
+  try
+    if (CacheFolder = nil) or (not SameText(CacheFolder.FDir, Dir)) or
+       (GetTickCount64 - CacheTick > CACHE_KEEP_MS) then
+    begin
+      FreeAndNil(CacheFolder);
+      CacheFolder := TCueFolder.Create(Dir);
+      CacheTick := GetTickCount64;
+    end;
+    Result := CacheFolder.SheetFor(AMusicFile, ASheet, AFileIndex, T);
+  finally
+    LeaveCriticalSection(CacheLock);
+  end;
+end;
+
+function CueTrackOf(const ATrackPath: string; out ASheet: TCueSheet;
+  out AFileIndex, ATrackIndex: Integer): Boolean;
+var
+  Nr, I: Integer;
+begin
+  Result := False;
+  ATrackIndex := -1;
+  ASheet := Default(TCueSheet);
+  AFileIndex := -1;
+  Nr := CueTrackNumber(ATrackPath);
+  if Nr <= 0 then
+    Exit;
+  if not CueSheetOf(CueRealFile(ATrackPath), ASheet, AFileIndex) then
+    Exit;
+  for I := 0 to High(ASheet.Files[AFileIndex].Tracks) do
+    if ASheet.Files[AFileIndex].Tracks[I].Number = Nr then
+    begin
+      ATrackIndex := I;
+      Exit(True);
+    end;
+end;
+
+procedure ForgetCueSheets;
+begin
+  EnterCriticalSection(CacheLock);
+  try
+    FreeAndNil(CacheFolder);
+  finally
+    LeaveCriticalSection(CacheLock);
+  end;
+end;
+
+initialization
+  InitCriticalSection(CacheLock);
+
+finalization
+  FreeAndNil(CacheFolder);
+  DoneCriticalSection(CacheLock);
+
+end.

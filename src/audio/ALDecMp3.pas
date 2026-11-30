@@ -1,7 +1,6 @@
 unit ALDecMp3;
 
 {$mode ObjFPC}{$H+}
-{$R-}{$Q-}
 {$POINTERMATH ON}
 
 { ==============================================================================
@@ -19,8 +18,11 @@ unit ALDecMp3;
   double precision and hands out the samples unrounded, in the scale of
   16-bit samples (full scale = 32768), so the caller chooses the bit depth.
 
-  Range and overflow checks are off on purpose: the bit reader and the
-  Huffman decoder work with wrapping 32-bit arithmetic.
+  Range and overflow checks are off only around the routines that work with
+  wrapping 32-bit arithmetic (the bit reader, the side information, the
+  scale factors and the Huffman decoder); everywhere else a build with
+  checks reports a wrong index. The buffers are walked by pointer, which no
+  compiler check covers: there the limits below hold.
 
   A damaged frame cannot make the decoder read or write outside its own
   buffers: the number of values per granule is limited by the side
@@ -31,7 +33,7 @@ unit ALDecMp3;
 interface
 
 uses
-  SysUtils;
+  SysUtils, AuAudioTypes;
 
 const
   MP3_HDR_SIZE          = 4;
@@ -68,19 +70,30 @@ type
   TMp3Decoder = class
   private
     // what lasts from frame to frame
+    // (the FGuard fields between the buffers hold AU_GUARD: see CheckGuards)
     FOverlap: array[0..1, 0..9 * 32 - 1] of double;
+    FGuard0: QWord;
     FQmf: array[0..15 * 2 * 32 - 1] of double;
+    FGuard1: QWord;
     FReserv: integer;
     FReservBuf: array[0..510] of byte;
+    FGuard2: QWord;
     FHeader: array[0..3] of byte;
     // the work space of one frame
     FBs: TMp3Bits;
     FMainData: array[0..511 + MP3_MAX_FRAME_BYTES + 4096] of byte;
+    FGuard3: QWord;
     FGr: array[0..3] of TMp3GrInfo;
     FGrBuf: array[0..1, 0..575] of double;
+    FGuard4: QWord;
     FScf: array[0..47] of double;
+    FGuard5: QWord;
     FSyn: array[0..(18 + 15) * 64 - 1] of double;
+    FGuard6: QWord;
     FIstPos: array[0..1, 0..47] of byte;
+    FGuard7: QWord;
+    procedure CheckGuards;
+    function DecodeOne(AFrame: PByte; ASize: integer; APcm: PDouble): integer;
     function RestoreReservoir(const AFrame: TMp3Bits; AMainDataBegin: integer): boolean;
     procedure SaveReservoir;
     procedure DecodeGranule(AGr: PMp3GrInfo; ANch: integer);
@@ -386,6 +399,7 @@ begin
   ABs.Limit := ABytes * 8;
 end;
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 function GetBits(var ABs: TMp3Bits; N: integer): cardinal;
 var
   Next, Cache, S: cardinal;
@@ -411,11 +425,13 @@ begin
   end;
   Result := Cache or (Next shr (-Sh));
 end;
+{$pop}
 
 { --- Layer III: side information and scale factors --------------------------- }
 
 // Returns where the main data begins (bytes back into the frames before),
 // or -1 when the side information cannot be right
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 function L3ReadSideInfo(var ABs: TMp3Bits; AGr: PMp3GrInfo; H: PByte): integer;
 var
   Tables, Scfsi: cardinal;
@@ -524,7 +540,9 @@ begin
     Exit(-1);
   Result := MainDataBegin;
 end;
+{$pop}
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 procedure L3ReadScalefactors(AScf, AIstPos, AScfSize, AScfCount: PByte;
   var ABs: TMp3Bits; AScfsi: integer);
 var
@@ -570,6 +588,7 @@ begin
   AScf[1] := 0;
   AScf[2] := 0;
 end;
+{$pop}
 
 // Y * 2^(-AExpQ2 / 4)
 function L3LdexpQ2(Y: double; AExpQ2: integer): double;
@@ -584,6 +603,7 @@ begin
   Result := Y;
 end;
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 procedure L3DecodeScalefactors(H: PByte; AIstPos: PByte; var ABs: TMp3Bits;
   AGr: PMp3GrInfo; AScf: PDouble; ACh: integer);
 const
@@ -655,6 +675,7 @@ begin
   for I := 0 to AGr^.NLongSfb + AGr^.NShortSfb - 1 do
     AScf[I] := L3LdexpQ2(Gain, IScf[I] shl ScfShift);
 end;
+{$pop}
 
 { --- Layer III: the Huffman coded values -------------------------------------- }
 
@@ -666,6 +687,7 @@ begin
     Result := Power(X, 4.0 / 3.0);
 end;
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 procedure L3Huffman(ADst: PDouble; var ABs: TMp3Bits; AGr: PMp3GrInfo; AScf: PDouble;
   ALimit: integer);
 var
@@ -846,6 +868,7 @@ begin
 
   ABs.Pos := ALimit;
 end;
+{$pop}
 
 { --- Layer III: stereo --------------------------------------------------------- }
 
@@ -1516,7 +1539,44 @@ end;
 constructor TMp3Decoder.Create;
 begin
   inherited Create;
+  FGuard0 := AU_GUARD;
+  FGuard1 := AU_GUARD;
+  FGuard2 := AU_GUARD;
+  FGuard3 := AU_GUARD;
+  FGuard4 := AU_GUARD;
+  FGuard5 := AU_GUARD;
+  FGuard6 := AU_GUARD;
+  FGuard7 := AU_GUARD;
   Reset;
+end;
+
+// A buffer written past its end has changed the value behind it. The values
+// are put back, so one fault is reported once.
+procedure TMp3Decoder.CheckGuards;
+var
+  Which: integer;
+begin
+  Which := -1;
+  if FGuard7 <> AU_GUARD then Which := 7;
+  if FGuard6 <> AU_GUARD then Which := 6;
+  if FGuard5 <> AU_GUARD then Which := 5;
+  if FGuard4 <> AU_GUARD then Which := 4;
+  if FGuard3 <> AU_GUARD then Which := 3;
+  if FGuard2 <> AU_GUARD then Which := 2;
+  if FGuard1 <> AU_GUARD then Which := 1;
+  if FGuard0 <> AU_GUARD then Which := 0;
+  if Which < 0 then
+    Exit;
+  FGuard0 := AU_GUARD;
+  FGuard1 := AU_GUARD;
+  FGuard2 := AU_GUARD;
+  FGuard3 := AU_GUARD;
+  FGuard4 := AU_GUARD;
+  FGuard5 := AU_GUARD;
+  FGuard6 := AU_GUARD;
+  FGuard7 := AU_GUARD;
+  Reset;
+  raise EAuGuard.CreateFmt('MP3 decoder: buffer %d was written past its end', [Which]);
 end;
 
 procedure TMp3Decoder.Reset;
@@ -1605,6 +1665,12 @@ begin
 end;
 
 function TMp3Decoder.DecodeFrame(AFrame: PByte; ASize: integer; APcm: PDouble): integer;
+begin
+  Result := DecodeOne(AFrame, ASize, APcm);
+  CheckGuards;
+end;
+
+function TMp3Decoder.DecodeOne(AFrame: PByte; ASize: integer; APcm: PDouble): integer;
 var
   BsFrame: TMp3Bits;
   MainDataBegin, Nch, IGr, Granules: integer;

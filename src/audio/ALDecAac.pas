@@ -1,7 +1,6 @@
 unit ALDecAac;
 
 {$mode ObjFPC}{$H+}
-{$R-}{$Q-}
 {$POINTERMATH ON}
 
 { ==============================================================================
@@ -30,17 +29,19 @@ unit ALDecAac;
   window does): "Code from FAAD2 is copyright (c) Nero AG, www.nero.com". The transform is written anew, in double precision. The samples come
   out unrounded, in the scale of 16-bit samples (full scale = 32768).
 
-  Range and overflow checks are off on purpose (the noise generator and the
-  bit reader work with wrapping 32-bit arithmetic). A damaged frame cannot
-  make the decoder read or write outside its buffers: every index that comes
-  from the frame is checked, and a frame that asks for something impossible
-  is given up.
+  Range and overflow checks are off only around the routines that work with
+  wrapping 32-bit arithmetic (the bit reader, the noise generator); everywhere
+  else a build with checks reports a wrong index. A damaged frame cannot make
+  the decoder read or write outside its buffers: every index that comes from
+  the frame is checked, also where the decoder walks its buffers by pointer,
+  which no compiler check covers, and a frame that asks for something
+  impossible is given up.
 ==============================================================================}
 
 interface
 
 uses
-  SysUtils;
+  SysUtils, AuAudioTypes;
 
 const
   AAC_FRAME_LEN    = 1024;   // samples per channel in a frame
@@ -88,6 +89,14 @@ type
   end;
 
   // One channel of a frame as it was read
+  // The lines of one channel, and its quantized numbers (with room behind
+  // them for the last group of four); indexed through these types, a build
+  // with range checks reports a position that a frame got wrong
+  TAacSpec  = array[0..AAC_FRAME_LEN - 1] of double;
+  PAacSpec  = ^TAacSpec;
+  TAacQuant = array[0..AAC_FRAME_LEN + 7] of smallint;
+  PAacQuant = ^TAacQuant;
+
   TAacIcs = record
     GlobalGain: integer;
     WindowSequence, WindowShape: integer;
@@ -116,39 +125,49 @@ type
     FCfg: TAacConfig;
     FBits: TAacBits;
     // what lasts from frame to frame, per channel
+    // (the FGuard fields between the buffers hold AU_GUARD: see CheckGuards)
     FOverlap: array[0..AAC_MAX_CHANNELS - 1, 0..AAC_FRAME_LEN - 1] of double;
+    FGuard0: QWord;
     FPrevShape: array[0..AAC_MAX_CHANNELS - 1] of integer;
     FRng1, FRng2: cardinal;
     // the work space of one frame
     FIcs: array[0..AAC_MAX_CHANNELS - 1] of TAacIcs;
-    FQuant: array[0..AAC_MAX_CHANNELS - 1, 0..AAC_FRAME_LEN + 7] of smallint;
-    FSpec: array[0..AAC_MAX_CHANNELS - 1, 0..AAC_FRAME_LEN - 1] of double;
+    FGuard1: QWord;
+    FQuant: array[0..AAC_MAX_CHANNELS - 1] of TAacQuant;
+    FGuard2: QWord;
+    FSpec: array[0..AAC_MAX_CHANNELS - 1] of TAacSpec;
+    FGuard3: QWord;
     FTime: array[0..AAC_MAX_CHANNELS - 1, 0..AAC_FRAME_LEN - 1] of double;
+    FGuard4: QWord;
     FTransf: array[0..2 * AAC_FRAME_LEN - 1] of double;
+    FGuard5: QWord;
     // the work space of the transform: pairs of numbers
     FWork: array[0..4 * AAC_FRAME_LEN - 1] of double;
+    FGuard6: QWord;
     FChannels: integer;          // channels found in the frame so far
     FHasSbr: boolean;
+    procedure CheckGuards;
+    function DecodeOne(AData: PByte; ASize: integer; AFrameIndex: integer): boolean;
     function IcsInfo(AIcs: PAacIcs): boolean;
     function WindowGroupingInfo(AIcs: PAacIcs): boolean;
     function SectionData(AIcs: PAacIcs): boolean;
     function ScaleFactorData(AIcs: PAacIcs): boolean;
     function PulseData(AIcs: PAacIcs): boolean;
     procedure TnsData(AIcs: PAacIcs);
-    function SpectralData(AIcs: PAacIcs; AQuant: PSmallInt): boolean;
-    function IndividualChannelStream(AIcs: PAacIcs; ACommonWindow: boolean; AQuant: PSmallInt): boolean;
+    function SpectralData(AIcs: PAacIcs; AQuant: PAacQuant): boolean;
+    function IndividualChannelStream(AIcs: PAacIcs; ACommonWindow: boolean; AQuant: PAacQuant): boolean;
     function SingleChannelElement: boolean;
     function ChannelPairElement: boolean;
     function FillElement: boolean;
     function DataStreamElement: boolean;
     function ProgramConfigElement: boolean;
-    function QuantToSpec(AIcs: PAacIcs; AQuant: PSmallInt; ASpec: PDouble): boolean;
-    procedure PnsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
-    procedure MsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
-    procedure IsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
-    procedure TnsDecodeFrame(AIcs: PAacIcs; ASpec: PDouble);
+    function QuantToSpec(AIcs: PAacIcs; AQuant: PAacQuant; ASpec: PAacSpec): boolean;
+    procedure PnsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
+    procedure MsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
+    procedure IsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
+    procedure TnsDecodeFrame(AIcs: PAacIcs; ASpec: PAacSpec);
     procedure FilterBank(ACh: integer; AIcs: PAacIcs);
-    procedure GenRandVector(ASpec: PDouble; AScaleFactor, ASize: integer; var R1, R2: cardinal);
+    procedure GenRandVector(ASpec: PAacSpec; AFirst, AScaleFactor, ASize: integer; var R1, R2: cardinal);
   public
     constructor Create(const ACfg: TAacConfig);
     // Forgets everything of the frames before (after a seek)
@@ -440,6 +459,7 @@ begin
 end;
 
 // The next N bits (N <= 25) without taking them; 0 for what lies past the end
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 function ShowBits(var B: TAacBits; N: integer): cardinal;
 var
   P, Sh, I: integer;
@@ -459,6 +479,7 @@ begin
   V := cardinal(V shl Sh);
   Result := V shr (32 - N);
 end;
+{$pop}
 
 procedure FlushBits(var B: TAacBits; N: integer); inline;
 begin
@@ -467,6 +488,7 @@ begin
     B.Error := True;
 end;
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 function GetBits(var B: TAacBits; N: integer): cardinal;
 begin
   if N <= 0 then
@@ -480,6 +502,7 @@ begin
   Result := ShowBits(B, N);
   FlushBits(B, N);
 end;
+{$pop}
 
 function Get1Bit(var B: TAacBits): cardinal; inline;
 begin
@@ -791,7 +814,41 @@ constructor TAacDecoder.Create(const ACfg: TAacConfig);
 begin
   inherited Create;
   FCfg := ACfg;
+  FGuard0 := AU_GUARD;
+  FGuard1 := AU_GUARD;
+  FGuard2 := AU_GUARD;
+  FGuard3 := AU_GUARD;
+  FGuard4 := AU_GUARD;
+  FGuard5 := AU_GUARD;
+  FGuard6 := AU_GUARD;
   Reset;
+end;
+
+// A buffer written past its end has changed the value behind it. The values
+// are put back, so one fault is reported once.
+procedure TAacDecoder.CheckGuards;
+var
+  Which: integer;
+begin
+  Which := -1;
+  if FGuard6 <> AU_GUARD then Which := 6;
+  if FGuard5 <> AU_GUARD then Which := 5;
+  if FGuard4 <> AU_GUARD then Which := 4;
+  if FGuard3 <> AU_GUARD then Which := 3;
+  if FGuard2 <> AU_GUARD then Which := 2;
+  if FGuard1 <> AU_GUARD then Which := 1;
+  if FGuard0 <> AU_GUARD then Which := 0;
+  if Which < 0 then
+    Exit;
+  FGuard0 := AU_GUARD;
+  FGuard1 := AU_GUARD;
+  FGuard2 := AU_GUARD;
+  FGuard3 := AU_GUARD;
+  FGuard4 := AU_GUARD;
+  FGuard5 := AU_GUARD;
+  FGuard6 := AU_GUARD;
+  Reset;
+  raise EAuGuard.CreateFmt('AAC decoder: buffer %d was written past its end', [Which]);
 end;
 
 procedure TAacDecoder.Reset;
@@ -1080,7 +1137,7 @@ begin
   end;
 end;
 
-function TAacDecoder.SpectralData(AIcs: PAacIcs; AQuant: PSmallInt): boolean;
+function TAacDecoder.SpectralData(AIcs: PAacIcs; AQuant: PAacQuant): boolean;
 var
   G, I, K, P, Groups, Cb, Incr, KEnd: integer;
 begin
@@ -1103,7 +1160,7 @@ begin
         begin
           if (P < 0) or (P + Incr > AAC_FRAME_LEN) or FBits.Error then
             Exit;
-          if not HuffmanSpectralData(Cb, FBits, AQuant + P) then
+          if not HuffmanSpectralData(Cb, FBits, @AQuant^[P]) then
             Exit;
           Inc(P, Incr);
           Inc(K, Incr);
@@ -1116,7 +1173,7 @@ begin
 end;
 
 function TAacDecoder.IndividualChannelStream(AIcs: PAacIcs; ACommonWindow: boolean;
-  AQuant: PSmallInt): boolean;
+  AQuant: PAacQuant): boolean;
 var
   I, K: integer;
 begin
@@ -1157,10 +1214,10 @@ begin
       Inc(K, AIcs^.PulseOffset[I]);
       if K >= AAC_FRAME_LEN then
         Exit;
-      if AQuant[K] > 0 then
-        Inc(AQuant[K], AIcs^.PulseAmp[I])
+      if AQuant^[K] > 0 then
+        Inc(AQuant^[K], AIcs^.PulseAmp[I])
       else
-        Dec(AQuant[K], AIcs^.PulseAmp[I]);
+        Dec(AQuant^[K], AIcs^.PulseAmp[I]);
     end;
   end;
   Result := True;
@@ -1186,13 +1243,13 @@ end;
 // The quantized numbers, which stand band by band with the windows of a
 // group one behind the other, to lines window by window, each with the
 // scale of its band
-function TAacDecoder.QuantToSpec(AIcs: PAacIcs; AQuant: PSmallInt; ASpec: PDouble): boolean;
+function TAacDecoder.QuantToSpec(AIcs: PAacIcs; AQuant: PAacQuant; ASpec: PAacSpec): boolean;
 var
   G, Sfb, Win, Bin, Width, K, GIndex, J, GIncrease, WinInc, Wa, Q, Sf: integer;
   Scf, V: double;
 begin
   Result := True;
-  FillChar(ASpec^, AAC_FRAME_LEN * SizeOf(double), 0);
+  FillChar(ASpec^, SizeOf(TAacSpec), 0);
   K      := 0;
   GIndex := 0;
   for G := 0 to AIcs^.NumWindowGroups - 1 do
@@ -1218,7 +1275,7 @@ begin
         begin
           if (K >= AAC_FRAME_LEN) or (Wa + Bin >= AAC_FRAME_LEN) then
             Exit(False);
-          Q := AQuant[K];
+          Q := AQuant^[K];
           if Q <> 0 then
           begin
             if Abs(Q) >= IQ_TABLE_SIZE then
@@ -1226,7 +1283,7 @@ begin
             V := IqTable[Abs(Q)] * Scf;
             if Q < 0 then
               V := -V;
-            ASpec[Wa + Bin] := V;
+            ASpec^[Wa + Bin] := V;
           end;
           Inc(K);
         end;
@@ -1239,6 +1296,7 @@ begin
   end;
 end;
 
+{$push}{$R-}{$Q-}   // wrapping 32-bit arithmetic
 function NeRng(var R1, R2: cardinal): cardinal;
 var
   T1, T2, T3, T4: cardinal;
@@ -1257,9 +1315,10 @@ begin
   R2 := cardinal(T4 + T4) or T2;
   Result := R1 xor R2;
 end;
+{$pop}
 
 // ASize random lines whose energy is that of the band's scale
-procedure TAacDecoder.GenRandVector(ASpec: PDouble; AScaleFactor, ASize: integer; var R1, R2: cardinal);
+procedure TAacDecoder.GenRandVector(ASpec: PAacSpec; AFirst, AScaleFactor, ASize: integer; var R1, R2: cardinal);
 var
   I: integer;
   Energy, Tmp, Scale: double;
@@ -1269,18 +1328,18 @@ begin
   for I := 0 to ASize - 1 do
   begin
     Tmp := integer(NeRng(R1, R2));
-    ASpec[I] := Tmp;
+    ASpec^[AFirst + I] := Tmp;
     Energy := Energy + Tmp * Tmp;
   end;
   if Energy > 0 then
   begin
     Scale := 1.0 / Sqrt(Energy) * Power(2.0, 0.25 * AScaleFactor);
     for I := 0 to ASize - 1 do
-      ASpec[I] := ASpec[I] * Scale;
+      ASpec^[AFirst + I] := ASpec^[AFirst + I] * Scale;
   end;
 end;
 
-procedure TAacDecoder.PnsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
+procedure TAacDecoder.PnsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
 var
   G, B, Sfb, Group, Base, First, Last: integer;
   R1Dep, R2Dep: cardinal;
@@ -1300,7 +1359,7 @@ begin
           Last  := Min(Base + ALeft^.SwbOffset[Sfb + 1], AAC_FRAME_LEN);
           R1Dep := FRng1;
           R2Dep := FRng2;
-          GenRandVector(ASpecL + First, ALeft^.ScaleFactors[G, Sfb], Last - First, FRng1, FRng2);
+          GenRandVector(ASpecL, First, ALeft^.ScaleFactors[G, Sfb], Last - First, FRng1, FRng2);
         end;
         // the same noise in both channels where the pair says so
         if (ARight <> nil) and (Sfb < ARight^.MaxSfb) and IsNoise(ARight, G, Sfb) then
@@ -1309,16 +1368,16 @@ begin
           Last  := Min(Base + ARight^.SwbOffset[Sfb + 1], AAC_FRAME_LEN);
           if IsNoise(ALeft, G, Sfb) and
              (((ALeft^.MsMaskPresent = 1) and (ALeft^.MsUsed[G, Sfb] <> 0)) or (ALeft^.MsMaskPresent = 2)) then
-            GenRandVector(ASpecR + First, ARight^.ScaleFactors[G, Sfb], Last - First, R1Dep, R2Dep)
+            GenRandVector(ASpecR, First, ARight^.ScaleFactors[G, Sfb], Last - First, R1Dep, R2Dep)
           else
-            GenRandVector(ASpecR + First, ARight^.ScaleFactors[G, Sfb], Last - First, FRng1, FRng2);
+            GenRandVector(ASpecR, First, ARight^.ScaleFactors[G, Sfb], Last - First, FRng1, FRng2);
         end;
       end;
       Inc(Group);
     end;
 end;
 
-procedure TAacDecoder.MsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
+procedure TAacDecoder.MsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
 var
   G, B, Sfb, Group, I, K: integer;
   Tmp: double;
@@ -1335,15 +1394,15 @@ begin
           for I := ALeft^.SwbOffset[Sfb] to Min(ALeft^.SwbOffset[Sfb + 1], ALeft^.SwbOffsetMax) - 1 do
           begin
             K := Group * N_SHORT + I;
-            Tmp := ASpecL[K] - ASpecR[K];
-            ASpecL[K] := ASpecL[K] + ASpecR[K];
-            ASpecR[K] := Tmp;
+            Tmp := ASpecL^[K] - ASpecR^[K];
+            ASpecL^[K] := ASpecL^[K] + ASpecR^[K];
+            ASpecR^[K] := Tmp;
           end;
       Inc(Group);
     end;
 end;
 
-procedure TAacDecoder.IsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PDouble);
+procedure TAacDecoder.IsDecode(ALeft, ARight: PAacIcs; ASpecL, ASpecR: PAacSpec);
 var
   G, B, Sfb, Group, I, K, Sf, Invert: integer;
   Scale: double;
@@ -1366,7 +1425,7 @@ begin
           for I := ARight^.SwbOffset[Sfb] to Min(ARight^.SwbOffset[Sfb + 1], ALeft^.SwbOffsetMax) - 1 do
           begin
             K := Group * N_SHORT + I;
-            ASpecR[K] := ASpecL[K] * Scale;
+            ASpecR^[K] := ASpecL^[K] * Scale;
           end;
         end;
       Inc(Group);
@@ -1404,31 +1463,32 @@ begin
 end;
 
 // y(n) = x(n) - lpc[1] y(n-1) - ... - lpc[order] y(n-order), in place
-procedure TnsArFilter(ASpectrum: PDouble; ASize, AInc: integer; ALpc: PDouble; AOrder: integer);
+procedure TnsArFilter(ASpec: PAacSpec; AStart, ASize, AInc: integer; ALpc: PDouble; AOrder: integer);
 var
-  I, J, StateIndex: integer;
+  I, J, StateIndex, Pos: integer;
   State: array[0..2 * TNS_MAX_ORDER - 1] of double;
   Y: double;
 begin
   FillChar(State, SizeOf(State), 0);
   StateIndex := 0;
+  Pos := AStart;
   for I := 0 to ASize - 1 do
   begin
     Y := 0.0;
     for J := 0 to AOrder - 1 do
       Y := Y + State[StateIndex + J] * ALpc[J + 1];
-    Y := ASpectrum^ - Y;
+    Y := ASpec^[Pos] - Y;
     Dec(StateIndex);
     if StateIndex < 0 then
       StateIndex := AOrder - 1;
     State[StateIndex]          := Y;
     State[StateIndex + AOrder] := Y;
-    ASpectrum^ := Y;
-    Inc(ASpectrum, AInc);
+    ASpec^[Pos] := Y;
+    Inc(Pos, AInc);
   end;
 end;
 
-procedure TAacDecoder.TnsDecodeFrame(AIcs: PAacIcs; ASpec: PDouble);
+procedure TAacDecoder.TnsDecodeFrame(AIcs: PAacIcs; ASpec: PAacSpec);
 var
   W, F, TnsOrder, Size, Bottom, Top, First, Last, Incr, MaxTns: integer;
   Lpc: array[0..TNS_MAX_ORDER] of double;
@@ -1465,7 +1525,7 @@ begin
       end
       else
         Incr := 1;
-      TnsArFilter(ASpec + W * N_SHORT + First, Size, Incr, @Lpc[0], TnsOrder);
+      TnsArFilter(ASpec, W * N_SHORT + First, Size, Incr, @Lpc[0], TnsOrder);
     end;
   end;
 end;
@@ -1579,13 +1639,13 @@ begin
   GetBits(FBits, 4);   // the tag of the element
   FillChar(FQuant[Ch], SizeOf(FQuant[Ch]), 0);
   Ics^.MsMaskPresent := 0;
-  if not IndividualChannelStream(Ics, False, @FQuant[Ch, 0]) then
+  if not IndividualChannelStream(Ics, False, @FQuant[Ch]) then
     Exit;
 
-  if not QuantToSpec(Ics, @FQuant[Ch, 0], @FSpec[Ch, 0]) then
+  if not QuantToSpec(Ics, @FQuant[Ch], @FSpec[Ch]) then
     Exit;
-  PnsDecode(Ics, nil, @FSpec[Ch, 0], nil);
-  TnsDecodeFrame(Ics, @FSpec[Ch, 0]);
+  PnsDecode(Ics, nil, @FSpec[Ch], nil);
+  TnsDecodeFrame(Ics, @FSpec[Ch]);
   FilterBank(Ch, Ics);
   Inc(FChannels);
   Result := True;
@@ -1628,34 +1688,34 @@ begin
     Ics2^.MsMaskPresent := 0;
   end;
 
-  if not IndividualChannelStream(Ics1, Common, @FQuant[Ch, 0]) then
+  if not IndividualChannelStream(Ics1, Common, @FQuant[Ch]) then
     Exit;
-  if not IndividualChannelStream(Ics2, Common, @FQuant[Ch + 1, 0]) then
+  if not IndividualChannelStream(Ics2, Common, @FQuant[Ch + 1]) then
     Exit;
 
-  if not QuantToSpec(Ics1, @FQuant[Ch, 0], @FSpec[Ch, 0]) then
+  if not QuantToSpec(Ics1, @FQuant[Ch], @FSpec[Ch]) then
     Exit;
-  if not QuantToSpec(Ics2, @FQuant[Ch + 1, 0], @FSpec[Ch + 1, 0]) then
+  if not QuantToSpec(Ics2, @FQuant[Ch + 1], @FSpec[Ch + 1]) then
     Exit;
   // the stereo tools work on a pair with the same windows only
   if Common then
   begin
-    PnsDecode(Ics1, Ics2, @FSpec[Ch, 0], @FSpec[Ch + 1, 0]);
-    MsDecode(Ics1, Ics2, @FSpec[Ch, 0], @FSpec[Ch + 1, 0]);
-    IsDecode(Ics1, Ics2, @FSpec[Ch, 0], @FSpec[Ch + 1, 0]);
+    PnsDecode(Ics1, Ics2, @FSpec[Ch], @FSpec[Ch + 1]);
+    MsDecode(Ics1, Ics2, @FSpec[Ch], @FSpec[Ch + 1]);
+    IsDecode(Ics1, Ics2, @FSpec[Ch], @FSpec[Ch + 1]);
   end
   else
   begin
-    PnsDecode(Ics1, nil, @FSpec[Ch, 0], nil);
-    PnsDecode(Ics2, nil, @FSpec[Ch + 1, 0], nil);
+    PnsDecode(Ics1, nil, @FSpec[Ch], nil);
+    PnsDecode(Ics2, nil, @FSpec[Ch + 1], nil);
     // intensity stereo is also allowed without common windows when the two
     // channels happen to have the same ones
     if (Ics1^.WindowSequence = Ics2^.WindowSequence) and (Ics1^.NumWindowGroups = Ics2^.NumWindowGroups) and
        (Ics1^.ScaleFactorGrouping = Ics2^.ScaleFactorGrouping) then
-      IsDecode(Ics1, Ics2, @FSpec[Ch, 0], @FSpec[Ch + 1, 0]);
+      IsDecode(Ics1, Ics2, @FSpec[Ch], @FSpec[Ch + 1]);
   end;
-  TnsDecodeFrame(Ics1, @FSpec[Ch, 0]);
-  TnsDecodeFrame(Ics2, @FSpec[Ch + 1, 0]);
+  TnsDecodeFrame(Ics1, @FSpec[Ch]);
+  TnsDecodeFrame(Ics2, @FSpec[Ch + 1]);
   FilterBank(Ch, Ics1);
   FilterBank(Ch + 1, Ics2);
   Inc(FChannels, 2);
@@ -1729,6 +1789,12 @@ begin
 end;
 
 function TAacDecoder.DecodeFrame(AData: PByte; ASize: integer; AFrameIndex: integer): boolean;
+begin
+  Result := DecodeOne(AData, ASize, AFrameIndex);
+  CheckGuards;
+end;
+
+function TAacDecoder.DecodeOne(AData: PByte; ASize: integer; AFrameIndex: integer): boolean;
 var
   Id: integer;
   Ok: boolean;
@@ -1736,8 +1802,10 @@ begin
   Result    := False;
   FChannels := 0;
   FHasSbr   := False;
+  {$push}{$R-}{$Q-}   // the seeds wrap
   FRng1 := $2BB431EA xor cardinal(cardinal(AFrameIndex) * $9E3779B1);
   FRng2 := $206155B7 xor cardinal(cardinal(AFrameIndex) * $85EBCA6B);
+  {$pop}
   if (AData = nil) or (ASize <= 0) then
     Exit;
   BitsInit(FBits, AData, ASize);

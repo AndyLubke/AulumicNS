@@ -379,6 +379,7 @@ begin
   Sub.Add(NODE_COMPOSERS, @MnLibShowGroup, icComposer, '', 1).Checked := AppSettings.Data.ShowLibComposer;
   Sub.Add(NODE_ALBUMS, @MnLibShowGroup, icAlbum, '', 2).Checked := AppSettings.Data.ShowLibAlbum;
   Sub.Add(NODE_GENRES, @MnLibShowGroup, icGenre, '', 3).Checked := AppSettings.Data.ShowLibGenre;
+  AddSizeLine(FCtxMenu, False);
   FCtxMenu.AddSeparator;
   if (Node <> nil) and FLib.IsVirtualLink(Node) then
   begin
@@ -454,6 +455,8 @@ begin
   Sub := FCtxMenu.AddSub('Tools', icSliders);
   Sub.Add('Calculate ReplayGain...', @MnLibReplayGain, icWave);
   Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);
+  FCtxMenu.AddSeparator;
+  AddSizeLine(FCtxMenu, False);
   FCtxMenu.AddSeparator;
   FCtxMenu.Add('Properties...', @MnLibProperties, icTag, 'Alt+Enter');
   FCtxMenu.Popup(ScreenPt.X, ScreenPt.Y);

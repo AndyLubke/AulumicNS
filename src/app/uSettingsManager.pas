@@ -123,6 +123,7 @@ type
     WasapiDeviceID      : string;    // the device of each interface; Audio.DeviceID
     AsioDriverID        : string;    // is the one of the chosen interface
     WatchFolders        : boolean;
+    ReadCueFiles        : boolean;   // a music file with a cue sheet shows as the sheet's tracks
     // Where Preferences was left, until the program closes (not stored): the
     // page, and the cards that are open (ids, comma separated)
     PrefsPage           : integer;
@@ -300,6 +301,7 @@ const
   KEY_OUTPUT_API          = 'OutputApi';
   KEY_ASIO_DRIVER         = 'AsioDriverID';
   KEY_WATCH_FOLDERS       = 'WatchFolders';
+  KEY_READ_CUE_FILES      = 'ReadCueFiles';
   KEY_RG_SCAN_THREADS     = 'ReplayGainScanThreads';
   KEY_ALWAYS_SAVE_LOG     = 'AlwaysSaveLog';
   KEY_DETAILED_LOG        = 'DetailedLog';
@@ -841,6 +843,7 @@ begin
   Data.AsioDriverID := FIniFile.ReadString(SEC_AUDIO, KEY_ASIO_DRIVER, '');
   // on by default (network folders are never watched)
   Data.WatchFolders := FIniFile.ReadBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, True);
+  Data.ReadCueFiles := FIniFile.ReadBool(SEC_LIBRARY, KEY_READ_CUE_FILES, True);
   Data.RGScanThreads := FIniFile.ReadInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, 1);
   Data.AlwaysSaveLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, False);
   Data.DetailedLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_DETAILED_LOG, False);
@@ -1223,6 +1226,7 @@ begin
   FIniFile.WriteInteger(SEC_AUDIO, KEY_OUTPUT_API,  Data.OutputApi);
   FIniFile.WriteString(SEC_AUDIO, KEY_ASIO_DRIVER,  Data.AsioDriverID);
   FIniFile.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
+  FIniFile.WriteBool(SEC_LIBRARY, KEY_READ_CUE_FILES, Data.ReadCueFiles);
   FIniFile.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);

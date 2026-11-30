@@ -126,7 +126,7 @@ type
 implementation
 
 uses
-  AuAudioTypes, StrUtils, DateUtils, uAppStrings, uAppConsts, uEngineStateManager,
+  AuAudioTypes, ALCueSheet, StrUtils, DateUtils, uAppStrings, uAppConsts, uEngineStateManager,
   uAudioUtils, uMetaUtils, uOSUtils, AuLog, uUserStatsManager;
 
 { TLibraryScannerThread }
@@ -309,6 +309,11 @@ begin
   HasRG := (Pos(TAG_RG_TRACK_GAIN, UpperAllTags) > 0) and
            ((Pos(TAG_RG_ALBUM_GAIN, UpperAllTags) > 0) or (Trim(AMeta.Album) = '')) and
            (Pos('DB', UpperAllTags) > 0);
+  // A track of a cue sheet has the values its sheet gives it or none: the
+  // scanner cannot store any for it, so it is never among the tracks that
+  // still want a scan
+  if IsCuePath(AFilePath) then
+    HasRG := True;
   UpperAllTags := '';
 
   // 2. Sanitize values into temporary locals and IMMEDIATELY wipe AMeta
@@ -694,6 +699,10 @@ var
   FindRes          : integer;
   DirFailed        : Boolean;
   CountedAsAdded   : Boolean;
+  CueDir           : TCueFolder;
+  CueSheet         : TCueSheet;
+  CueFileIdx       : Integer;
+  CueTime          : Int64;
 
   // Records the FindNext result so a listing that stops on an I/O error
   // (rather than ERROR_NO_MORE_FILES) can be detected after the loop
@@ -737,10 +746,119 @@ var
     end;
   end;
 
+  // The tracks of the cue sheet that splits AFile, in place of the file
+  // itself. ATime: the later of the file's and the sheet's time, so a changed
+  // sheet is read again.
+  procedure ScanCueTracks(const AFile: string; const ASheet: TCueSheet; ASheetFile: Integer;
+    ATime, ASize: Int64);
+  var
+    T, DictIdx, TIdx: Integer;
+    VPath, Hash: string;
+    Existing, Clone, Added: PTrackInfo;
+    Force, IsNew, HadCover, Kept: Boolean;
+  begin
+    for T := 0 to High(ASheet.Files[ASheetFile].Tracks) do
+    begin
+      if Terminated then
+        Exit;
+      VPath := CueTrackPath(AFile, ASheet.Files[ASheetFile].Tracks[T].Number);
+      Clone := nil;
+      IsNew := True;
+      Kept  := False;
+      HadCover := True;
+      try
+        if FIsRefresh then
+        begin
+          DictIdx := FExistingDict.IndexOf(VPath);
+          if DictIdx >= 0 then
+          begin
+            IsNew := False;
+            Existing := PTrackInfo(FExistingDict.Objects[DictIdx]);
+            FLock.Enter;
+            try
+              if ATime <= Existing^.LastModified then
+              begin
+                New(Clone);
+                Clone^ := Existing^;
+              end;
+            finally
+              FLock.Leave;
+            end;
+            if Clone <> nil then
+            begin
+              FScannedTracks.Add(Clone);
+              Clone := nil;
+              if DictIdx <= High(FExistingTaken) then
+                FExistingTaken[DictIdx] := True;
+              Inc(FProgressCounter);
+              Kept := True;
+            end;
+          end;
+        end;
+
+        if not Kept then
+        begin
+          FTempMeta := ReadTrackMetadata(VPath, False);
+          HadCover  := FTempMeta.HasCover;
+          // The file vanished: its record is kept only when the whole root
+          // is gone (a drive that was unplugged)
+          if not FileExists(LongPath(VPath)) then
+          begin
+            FTempMeta := Default(TAudioMetadata);
+            if ScanRootGone(CleanDir) then
+              CarryOverSingle(VPath);
+            Continue;
+          end;
+          // The file is there but could not be read this time (in use by
+          // another program): a track the library knows stays as it is
+          if not FTempMeta.ReadOk then
+          begin
+            FTempMeta := Default(TAudioMetadata);
+            if not IsNew then
+              CarryOverSingle(VPath);
+            Continue;
+          end;
+          if IsNew then
+            Inc(FTracksAdded)
+          else
+            Inc(FTracksModified);
+          FHasChanges := True;
+          AddTrackLocal(VPath, CleanDir, FTempMeta, ATime, ASize);
+          MarkExistingTaken(VPath);
+        end;
+
+        // the album's thumbnail, once, from the first of its tracks
+        if (T = 0) and (not Terminated) and (FScannedTracks.Count > 0) then
+        begin
+          Added := PTrackInfo(FScannedTracks[FScannedTracks.Count - 1]);
+          Hash := GenerateAlbumHash(Added^.AlbumArtist, Added^.Album, Added^.FolderDir);
+          if (Hash <> '') and (not FCheckedThumbs.Find(Hash, TIdx)) then
+          begin
+            FCheckedThumbs.Add(Hash);
+            if (not Kept) and (not IsNew) then
+              GenerateThumbIsolated(VPath, Hash, HadCover, True)
+            else if ThumbNeeded(Hash, Force) then
+              GenerateThumbIsolated(VPath, Hash, HadCover, Force);
+          end;
+        end;
+      except
+        if Assigned(Clone) then
+          Dispose(Clone);
+        FTempMeta := Default(TAudioMetadata);
+        try
+          CarryOverSingle(VPath);
+        except
+          // Never let recovery abort the scan
+        end;
+      end;
+    end;
+  end;
+
 begin
   if Terminated then
     Exit;
 
+  CueDir := nil;
   Inc(FScannedFolderCount);
   CleanDir := ExcludeTrailingPathDelimiter(Dir);
 
@@ -768,6 +886,14 @@ begin
     end
     else if FindRes = 0 then
     begin
+      // the cue sheets of this folder, read once
+      if CueFilesEnabled then
+      try
+        CueDir := TCueFolder.Create(CleanDir);
+      except
+        // without its sheets the folder is read as plain files
+        CueDir := nil;
+      end;
       try
         repeat
           if Terminated then
@@ -806,6 +932,19 @@ begin
               begin
                 FileTime := SR.Time;
                 FileSize := SR.Size;
+
+                // a file that a cue sheet splits appears as the sheet's
+                // tracks, never as itself
+                if Assigned(CueDir) and CueDir.SheetFor(FullPath, CueSheet, CueFileIdx, CueTime) then
+                begin
+                  if CueTime > FileTime then
+                    FileTime := CueTime;
+                  // the tracks are read with the sheet as it is now
+                  ForgetCueSheets;
+                  ScanCueTracks(FullPath, CueSheet, CueFileIdx, FileTime, FileSize);
+                  RateLimitThreadUI(Self, FLastUITick, @SyncProgress);
+                  Continue;
+                end;
 
                 if FIsRefresh then
                 begin
@@ -971,6 +1110,7 @@ begin
     end;
   end;
   finally
+    CueDir.Free;
   end;
 end;
 
