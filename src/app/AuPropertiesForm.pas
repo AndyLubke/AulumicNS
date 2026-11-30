@@ -747,6 +747,7 @@ var
   First, D: PTagEditNodeData;
   F: TTagField;
   I: Integer;
+  AnyCue: Boolean;
   Meta: TAudioMetadata;
 
   function Value(AD: PTagEditNodeData; AF: TTagField): string;
@@ -782,10 +783,14 @@ begin
     FMixed := [];
     if Length(Sel) = 1 then
     begin
-      FStatus.Caption := First^.FilePath;
+      { a track of a cue file: its music file, and that nothing can be edited }
+      if IsCuePath(First^.FilePath) then
+        FStatus.Caption := Format(LBL_CUE_TRACK_READ_ONLY, [CueRealFile(First^.FilePath), CueTrackNumber(First^.FilePath)])
+      else
+        FStatus.Caption := First^.FilePath;
       for F := Low(TTagField) to High(TTagField) do
       begin
-        FEdits[F].Enabled := not (First^.ReadFailed or First^.UndoRepair or
+        FEdits[F].Enabled := not (First^.ReadFailed or First^.UndoRepair or IsCuePath(First^.FilePath) or
           (First^.TagDamaged and not First^.RepairTag));
         FEdits[F].Placeholder := '';
         SetFieldText(F, Value(First, F));
@@ -795,6 +800,11 @@ begin
     else
     begin
       FStatus.Caption := Format('%d of %d files selected.', [Length(Sel), FItems.Count]);
+      { with a track of a cue file among them nothing is edited }
+      AnyCue := False;
+      for I := 0 to High(Sel) do
+        if (Item(Sel[I]) <> nil) and IsCuePath(Item(Sel[I])^.FilePath) then AnyCue := True;
+      if AnyCue then FStatus.Caption := FStatus.Caption + '  ' + LBL_CUE_TRACKS_READ_ONLY;
       for F := Low(TTagField) to High(TTagField) do
       begin
         if F in [tfTitle, tfTrack] then
@@ -805,7 +815,7 @@ begin
           SetFieldText(F, '');
           Continue;
         end;
-        FEdits[F].Enabled := True;
+        FEdits[F].Enabled := not AnyCue;
         for I := 1 to High(Sel) do
         begin
           D := Item(Sel[I]);
@@ -1514,6 +1524,8 @@ begin
         Inc(Skipped);
         Continue;
       end;
+      { a track of a cue file has no tags of its own to write }
+      if IsCuePath(D^.FilePath) then Continue;
       { a damaged tag is only written when its repair was chosen }
       if D^.TagDamaged and not D^.RepairTag then
       begin

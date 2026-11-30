@@ -756,7 +756,8 @@ begin
   {$IFDEF WINDOWS}
   // Direct ShellExecuteW avoids TProcess allocation and keeps
   // '/select,"Path"' attached without an intermediate space.
-  Params := UTF8Decode('/select,"' + FilePath + '"');
+  // a track of a cue sheet: its music file
+  Params := UTF8Decode('/select,"' + CueRealFile(FilePath) + '"');
   ShellExecuteW(0, 'open', 'explorer.exe', PWideChar(Params), nil, SW_SHOWNORMAL);
   {$ELSE}
   OpenDocument(ExtractFileDir(FilePath));

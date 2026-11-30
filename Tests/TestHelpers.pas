@@ -135,8 +135,10 @@ begin
   Inc(DirCounter);
   Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'AulumicTests' + PathDelim +
             Format('%d_%d', [GetProcessID, DirCounter]) + PathDelim;
+  // a folder of that name left by an earlier run (the process number comes
+  // round again): gone with everything in it, sub folders too
   if DirectoryExists(Result) then
-    RemoveTestDir(Result);
+    RemoveTestTree(Result);
   if not ForceDirectories(Result) then
     raise Exception.CreateFmt('Cannot create the test folder %s', [Result]);
 end;

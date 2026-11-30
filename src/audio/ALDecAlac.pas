@@ -1,7 +1,7 @@
 unit ALDecAlac;
 
 {$mode ObjFPC}{$H+}
-{$R-}{$Q-}
+{$Q-}
 
 { ==============================================================================
   AulumicNS - ALDecAlac
@@ -19,13 +19,16 @@ unit ALDecAlac;
 
   Every packet stands for itself (the filter starts anew), so any packet can
   be decoded without the ones before it. The arithmetic wraps at 32 bit as
-  the format defines it: range and overflow checks are off in this unit.
+  the format defines it: overflow checks are off in this unit, and range
+  checks in the three routines that calculate (a range check would take a
+  sum that wraps for a fault). Those routines test at their start that every
+  position they will use lies inside its array.
 ==============================================================================}
 
 interface
 
 uses
-  SysUtils;
+  SysUtils, AuAudioTypes;
 
 const
   ALAC_MAX_CHANNELS = 8;
@@ -49,9 +52,14 @@ type
     FData: array of Byte;
     FBits: Int64;            // bits of the packet
     FPos: Int64;             // the bit to read next
+    // each of these has one element more than it needs, which holds a guard
+    // value: see CheckGuards
     FPredictor: array of Integer;
     FShift: array of Word;
     FMixU, FMixV: array of Integer;
+    procedure SetGuards;
+    procedure CheckGuards;
+    function DecodeOne(APacket: PByte; ASize: Integer; var AOut: array of TAlacChannel): Integer;
     function Peek32(APos: Int64): Cardinal;
     function Read(ABits: Integer): Cardinal;
     procedure Skip(ABits: Int64);
@@ -99,6 +107,9 @@ const
   N_MEAN_CLAMP_VAL = $FFFF;
 
   PAD_BYTES = 16;
+
+  GUARD_INT  = Integer(AU_GUARD and $7FFFFFFF);
+  GUARD_WORD = Word(AU_GUARD and $FFFF);
 
 // The number of zero bits in front of the first one (32 for 0)
 function Lead(AValue: Cardinal): Integer; inline;
@@ -163,10 +174,30 @@ begin
      (not (FBitDepth in [16, 20, 24, 32])) or (FSampleRate = 0) or (FKb < 1) or (FKb > 24) then
     raise EAlacError.Create('ALAC: the decoder settings are not usable');
 
-  SetLength(FPredictor, FFrameLength);
-  SetLength(FShift, FFrameLength * 2);
-  SetLength(FMixU, FFrameLength);
-  SetLength(FMixV, FFrameLength);
+  SetLength(FPredictor, FFrameLength + 1);
+  SetLength(FShift, FFrameLength * 2 + 1);
+  SetLength(FMixU, FFrameLength + 1);
+  SetLength(FMixV, FFrameLength + 1);
+  SetGuards;
+end;
+
+procedure TAlacDecoder.SetGuards;
+begin
+  FPredictor[FFrameLength] := GUARD_INT;
+  FShift[FFrameLength * 2] := GUARD_WORD;
+  FMixU[FFrameLength]      := GUARD_INT;
+  FMixV[FFrameLength]      := GUARD_INT;
+end;
+
+// A buffer written past its end has changed the value behind it. The values
+// are put back, so one fault is reported once.
+procedure TAlacDecoder.CheckGuards;
+begin
+  if (FPredictor[FFrameLength] = GUARD_INT) and (FShift[FFrameLength * 2] = GUARD_WORD) and
+     (FMixU[FFrameLength] = GUARD_INT) and (FMixV[FFrameLength] = GUARD_INT) then
+    Exit;
+  SetGuards;
+  raise EAuGuard.Create('Apple Lossless decoder: a buffer was written past its end');
 end;
 
 // The 32 bits from bit APos on; bits behind the packet read as zero
@@ -203,12 +234,15 @@ end;
 // The coded differences of one channel into FPredictor. APb: how fast the
 // mean of the code follows the data; AMaxSize: the bits of a value that is
 // stored uncoded.
+{$push}{$R-}   // wrapping 32-bit arithmetic
 procedure TAlacDecoder.Entropy(APb: Integer; ACount: Integer; AMaxSize: Integer);
 var
   C, J: Integer;
   Mb, M, K, N, V, Pre, Stream, ZMode, NDecode, Mz, Wb: Cardinal;
   Multiplier: Integer;
 begin
+  if (ACount < 0) or (Cardinal(ACount) > FFrameLength) then
+    raise EAlacError.Create('ALAC: a packet is longer than the file allows');
   if AMaxSize > 32 then
     AMaxSize := 32;
   Mb    := Cardinal(FMb);
@@ -311,11 +345,13 @@ begin
   if FPos > FBits then
     raise EAlacError.Create('ALAC: a packet ends before its data');
 end;
+{$pop}
 
 // The samples of one channel from the differences in FPredictor: each one is
 // the difference plus what the filter foretells from the samples before it,
 // and the filter follows the sign of every difference.
 // ANumActive 31: every sample is the one before plus its difference.
+{$push}{$R-}   // wrapping 32-bit arithmetic
 procedure TAlacDecoder.Unpredict(var AOut: array of Integer; ACount: Integer; var ACoefs: array of SmallInt;
   ANumActive, AChanBits, ADenShift: Integer);
 var
@@ -323,6 +359,9 @@ var
 begin
   if ACount <= 0 then
     Exit;
+  if (ACount > Length(AOut)) or (Cardinal(ACount) > FFrameLength) or (ANumActive < 0) or
+     ((ANumActive <> 31) and (ANumActive > Length(ACoefs))) then
+    raise EAlacError.Create('ALAC: a packet is damaged');
   AOut[0] := FPredictor[0];
   if ANumActive = 0 then
   begin
@@ -394,8 +433,10 @@ begin
     end;
   end;
 end;
+{$pop}
 
 // One element: a single channel into ALeft, or a pair into ALeft and ARight
+{$push}{$R-}   // wrapping 32-bit arithmetic
 procedure TAlacDecoder.Element(APair: Boolean; var ALeft, ARight: TAlacChannel; var ACount: Integer);
 var
   Header, BytesShifted, ChanBits, Shift, MixBits, MixRes, I, N, ExtraBits: Integer;
@@ -434,6 +475,8 @@ begin
       raise EAlacError.Create('ALAC: a packet is longer than the file allows');
   end;
   ACount := N;
+  if (N < 0) or (Cardinal(N) > FFrameLength) or (N > Length(ALeft)) or (APair and (N > Length(ARight))) then
+    raise EAlacError.Create('ALAC: not enough room for a packet');
 
   if not Escape then
   begin
@@ -542,8 +585,18 @@ begin
       ALeft[I] := L;
     end;
 end;
+{$pop}
 
 function TAlacDecoder.Decode(APacket: PByte; ASize: Integer; var AOut: array of TAlacChannel): Integer;
+begin
+  try
+    Result := DecodeOne(APacket, ASize, AOut);
+  finally
+    CheckGuards;
+  end;
+end;
+
+function TAlacDecoder.DecodeOne(APacket: PByte; ASize: Integer; var AOut: array of TAlacChannel): Integer;
 var
   Tag, Channel, Count, N, Bytes: Integer;
   Dummy: TAlacChannel;

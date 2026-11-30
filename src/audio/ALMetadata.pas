@@ -31,6 +31,8 @@ type
     DurationStr : string;
     SampleRate  : integer;
     BitDepth    : integer;
+    // MP3 and AAC only, in kbit/s (the average of a variable bit rate); else 0
+    BitrateKbps : integer;
     Channels    : integer;
     Year        : integer;
     DateStr     : string;
@@ -88,7 +90,7 @@ function ExtractTagNumber(const TagStr: string): Integer;
 implementation
 
 uses
-  uAppConsts, uAppStrings, tag_id3v2,
+  uAppConsts, uAppStrings, tag_id3v2, ALCueSheet,
   AuAudioTypes,   // LongPath (paths of 260 characters and more)
   // Links the AulumicTag file readers (FLAC,
   // WAV, DSF, ...). Each registers itself with AudioTag in its initialization;
@@ -389,6 +391,70 @@ begin
   Result := AMeta.ReadOk;
 end;
 
+// What the tags of the music file said becomes what the cue sheet says about
+// the track APath: title, artist, number and length are the track's; album,
+// album artist, year and genre the sheet's where it names them. ATotalMs:
+// the length of the music file (the last track ends there). False when the
+// sheet or the track is not there.
+function ApplyCueTrack(var AMeta: TAudioMetadata; const APath: string; ATotalMs: Int64): Boolean;
+var
+  Sheet: TCueSheet;
+  Fi, Ti: Integer;
+  Tr: TCueTrack;
+  StartMs, EndMs, Secs: Int64;
+begin
+  Result := CueTrackOf(APath, Sheet, Fi, Ti);
+  if not Result then
+    Exit;
+  Tr := Sheet.Files[Fi].Tracks[Ti];
+  AMeta.Title := SanitizeAndCompactTag(Tr.Title, 512);
+  if AMeta.Title = '' then
+    AMeta.Title := Format('Track %d', [Tr.Number]);
+  if Sheet.Title <> '' then
+    AMeta.Album := SanitizeAndCompactTag(Sheet.Title, 512);
+  if Sheet.Performer <> '' then
+    AMeta.AlbumArtist := SanitizeAndCompactTag(Sheet.Performer, 512);
+  if Tr.Performer <> '' then
+    AMeta.Artist := SanitizeAndCompactTag(Tr.Performer, 512)
+  else if Sheet.Performer <> '' then
+    AMeta.Artist := SanitizeAndCompactTag(Sheet.Performer, 512);
+  if Tr.Composer <> '' then
+    AMeta.Composer := SanitizeAndCompactTag(Tr.Composer, 512)
+  else if Sheet.Composer <> '' then
+    AMeta.Composer := SanitizeAndCompactTag(Sheet.Composer, 512);
+  if Sheet.Genre <> '' then
+    AMeta.Genre := SanitizeAndCompactTag(Sheet.Genre, 512);
+  if Sheet.Date <> '' then
+  begin
+    AMeta.DateStr := SanitizeAndCompactTag(Sheet.Date, 32);
+    AMeta.Year := StrToIntDef(Copy(AMeta.DateStr, 1, 4), 0);
+  end;
+  AMeta.TrackNumber := Tr.Number;
+  if Sheet.DiscNumber > 0 then
+    AMeta.DiscNumber := Sheet.DiscNumber
+  else if CueImageCount(Sheet) > 1 then
+    AMeta.DiscNumber := CueImageOrdinal(Sheet, Fi);
+  // these belong to the file as a whole, not to one of its tracks; the
+  // ReplayGain values are those the sheet gives for the track and the album
+  AMeta.Work := '';
+  AMeta.AllTags := Tr.ReplayGain + Sheet.ReplayGain;
+
+  StartMs := Tr.StartFrames * 1000 div CUE_FRAMES_PER_SECOND;
+  if Tr.EndFrames >= 0 then
+    EndMs := Tr.EndFrames * 1000 div CUE_FRAMES_PER_SECOND
+  else
+    EndMs := ATotalMs;
+  AMeta.DurationStr := '';
+  if EndMs > StartMs then
+  begin
+    Secs := (EndMs - StartMs) div 1000;
+    if Secs > 359999 then
+      Secs := 359999;
+    AMeta.DurationStr := Format('%d:%.2d', [Secs div 60, Secs mod 60]);
+  end;
+  AMeta.IsValid := True;
+end;
+
 function ReadMetadataInternal(const FileName: string; ExtractPicture,
   IncludeAllTags, KeepCommentLineBreaks, ACheckExists: boolean;
   ATextOnly: boolean = False; ARepair: boolean = False): TAudioMetadata;
@@ -396,6 +462,7 @@ var
   TagReader  : TTagReader;
   CommonTags : TCommonTags;
   MediaProps : TMediaProperty;
+  LowExt     : string;
   I, MaxTags : Integer;
   Secs       : Int64;
   Frame      : TFrameElement;
@@ -465,6 +532,11 @@ begin
       Result.TrackNumber := CommonTags.Track;
       Result.SampleRate  := MediaProps.Sampling;
       Result.BitDepth    := MediaProps.BitDepth;
+      // a lossy file has a bit rate in place of a bit depth
+      LowExt := LowerCase(ExtractFileExt(FileName));
+      if (MediaProps.BitDepth = 0) and (MediaProps.BitRate > 0) and
+         ((LowExt = '.mp3') or (LowExt = '.aac') or (LowExt = '.m4a')) then
+        Result.BitrateKbps := MediaProps.BitRate;
       Result.Channels    := MediaProps.Channels;
 
       Result.DateStr := SanitizeAndCompactTag(CommonTags.Year, 32);
@@ -602,7 +674,12 @@ begin
       end;
 
       Result.ReadOk := not TagReader.LoadFailed;
-      if TagReader.Tags is TID3Tags then
+      // a track of a cue sheet: the sheet says what it is. Without its sheet
+      // (taken away since) it is not a track that can be read.
+      if IsCuePath(FileName) and not ApplyCueTrack(Result, FileName, CommonTags.Duration) then
+        Result.ReadOk := False;
+      // (a track of a cue sheet has no tag of its own that could be repaired)
+      if (TagReader.Tags is TID3Tags) and not IsCuePath(FileName) then
         Result.TagDamaged := TID3Tags(TagReader.Tags).HasUnreadableData or
           TID3Tags(TagReader.Tags).Recovered;
 

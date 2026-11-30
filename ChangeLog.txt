@@ -6,6 +6,44 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.24 (30 November 2026)
+-------------------------------------------------------------------------------
+
+File formats
+  - Cue files are now supported: an album stored as one music file with a
+    cue file beside it now shows and plays as separate tracks, without gaps
+    between them. Each music file appears once, as itself or as its tracks;
+    a cue file that lists one file per track is ignored. The tags of these
+    tracks come from the cue file and can't be edited. Read cue files in
+    Preferences > Library switches it off.
+  - For MP3 and AAC files the banner and the Signal Path now show the bit
+    rate (the average of a variable bit rate) where other files show a bit
+    depth.
+  - The tags of raw .aac files can now be edited and saved, as those of MP3
+    files.
+
+Library and playlist
+  - The text size of a pane is now set with a new line in its menu: Text
+    size in the right-click menus of the library and the playlist and in
+    the playlist's View menu, with a minus and a plus button and one for
+    the standard size. The menu stays open while the size is tried out. In
+    tile view the line is Tile size. Ctrl+Plus and Ctrl+Minus now do the
+    same for the pane that has the focus.
+  - Ctrl with the mouse wheel no longer changes the size: it now scrolls,
+    so a list can be scrolled while Ctrl is held to select several rows.
+
+General
+  - The folder dialog now has two buttons in front of its path: one folder
+    up, and back to the list of drives. While a folder is being read it
+    shows the busy pointer.
+  - Ctrl+Plus and Ctrl+Minus now also zoom in the Booklet Viewer and change
+    the text size of the help; Ctrl+0 goes back to the standard size there.
+    Ctrl with the mouse wheel still works in both.
+  - The help text is now easier to read: shorter paragraphs, plainer
+    wording, and a new topic Supported files.
+  - Some reliability improvements in the MP3, AAC and Apple Lossless
+    decoders.
+
 Version 1.1.0.23 (29 November 2026)
 -------------------------------------------------------------------------------
 

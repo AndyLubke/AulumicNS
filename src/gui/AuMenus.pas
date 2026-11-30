@@ -11,6 +11,11 @@ unit AuMenus;
   for is as high as fits and scrolls (scroll bar, mouse wheel, touch, the
   arrow keys, Home / End, Page Up / Down), so that with many playlists the
   lower ones can be reached.
+
+  A stepper line (AddStepper) changes a value in steps without closing the
+  menu: a minus and a plus button with the value between them, and a button
+  that puts the standard value back. With the keys: Left / Right or - / +,
+  and 0 for the standard value.
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -24,6 +29,11 @@ uses
 type
   TAuMenu = class;
 
+  { a step of a stepper line: Sender is the TAuMenuItem; ADelta -1 / +1, or 0
+    for the standard value. The handler changes the value and sets the
+    item's StepText, StepLow and StepHigh. }
+  TAuMenuStep = procedure(Sender: TObject; ADelta: Integer) of object;
+
   TAuMenuItem = class
   public
     Caption, ShortCut: string;
@@ -32,6 +42,15 @@ type
     Enabled, Checked, Separator: Boolean;
     Tag: PtrInt;
     SubMenu: TAuMenu;
+    { a stepper line: the value as shown, and whether it is at its lowest /
+      highest (that button is dimmed) }
+    Stepper: Boolean;
+    StepText: string;
+    StepLow, StepHigh: Boolean;
+    { the room for the value between the buttons (unscaled): as wide as its
+      longest text needs, so the buttons stay where they are }
+    StepWidth: Integer;
+    OnStep: TAuMenuStep;
     constructor Create;
     destructor Destroy; override;
   end;
@@ -51,6 +70,9 @@ type
     function Add(const ACaption: string; AClick: TNotifyEvent; AIcon: TAuIcon = icNone;
       const AShortCut: string = ''; ATag: PtrInt = 0): TAuMenuItem;
     function AddSub(const ACaption: string; AIcon: TAuIcon = icNone): TAuMenu;
+    { a line that changes a value in steps; the menu stays open }
+    function AddStepper(const ACaption: string; AStep: TAuMenuStep; AIcon: TAuIcon = icNone;
+      const AShortCut: string = ''; ATag: PtrInt = 0): TAuMenuItem;
     procedure AddSeparator;
     procedure Clear;
     function Count: Integer;
@@ -59,6 +81,11 @@ type
     procedure PopupAtCursor;
     procedure PopupBelow(C: TControl; AlignRight: Boolean = False);
     function IsOpen: Boolean;
+    {$IFOPT D+}
+    { the menu as a picture, without showing it (AHover: the line under the
+      pointer, -1 none) }
+    procedure SaveImage(const AFileName: string; AHover: Integer = -1);
+    {$ENDIF}
   end;
 
 implementation
@@ -84,6 +111,11 @@ type
     // a menu too high for the screen scrolls (pixels)
     FScroll: TAuScrollBar;
     FOffset: Integer;
+    // the button of a stepper line under the pointer (STEP_*), -1 none
+    FHoverPart: Integer;
+    function StepRect(I, APart: Integer): TRect;
+    function StepPartAt(I, X, Y: Integer): Integer;
+    procedure DoStep(I, APart: Integer);
     procedure ScrollChanged(Sender: TObject);
     procedure EnsureVisible(I: Integer);
     function ItemH(I: Integer): Integer;
@@ -130,6 +162,18 @@ type
     Pending: TAuMenuItem;
     procedure Run(Data: PtrInt);
   end;
+
+const
+  // The buttons of a stepper line, and its measures (unscaled)
+  STEP_MINUS = 0;
+  STEP_PLUS  = 1;
+  STEP_RESET = 2;
+  STEP_BTN_W   = 28;
+  STEP_BTN_H   = 24;
+  STEP_GAP     = 6;
+  STEP_EDGE    = 10;
+  // the buttons and the room around them, without the value
+  STEP_BLOCK_W = STEP_EDGE + STEP_BTN_W + STEP_GAP + STEP_BTN_W + STEP_BTN_W;
 
 var
   Runner: TMenuRunner = nil;
@@ -215,6 +259,42 @@ begin
   It.SubMenu := TAuMenu.Create;
   Result := It.SubMenu;
 end;
+
+function TAuMenu.AddStepper(const ACaption: string; AStep: TAuMenuStep; AIcon: TAuIcon;
+  const AShortCut: string; ATag: PtrInt): TAuMenuItem;
+begin
+  Result := Add(ACaption, nil, AIcon, AShortCut, ATag);
+  Result.Stepper := True;
+  Result.StepWidth := 60;
+  Result.OnStep := AStep;
+end;
+
+{$IFOPT D+}
+procedure TAuMenu.SaveImage(const AFileName: string; AHover: Integer);
+var
+  P: TAuMenuPopup;
+  B: TGfxBitmap;
+  X: TGfx;
+begin
+  P := TAuMenuPopup.CreateMenu(Self, nil);
+  try
+    P.FList.Align := alNone;
+    P.FList.SetBounds(0, 0, P.FList.ContentWidth, P.FList.ContentHeight);
+    P.FList.FHoverIdx := AHover;
+    X := TGfx.CreateBitmap(P.FList.Width, P.FList.Height);
+    try
+      P.FList.RenderTo(X);
+      B := X.ToBitmap;
+    finally
+      X.Free;
+    end;
+    SaveBitmapPng(B, AFileName);
+    DisposeBitmap(B);
+  finally
+    P.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TAuMenu.AddSeparator;
 var
@@ -327,6 +407,7 @@ constructor TAuMenuList.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   FHoverIdx := -1;
+  FHoverPart := -1;
   BackRole := crCard;
   FSubTimer := TTimer.Create(Self);
   FSubTimer.Enabled := False;
@@ -450,21 +531,74 @@ end;
 function TAuMenuList.ContentWidth: Integer;
 var
   I: Integer;
-  W, SW: Single;
+  W, SW, StW: Single;
   It: TAuMenuItem;
 begin
-  W := 0; SW := 0;
+  W := 0; SW := 0; StW := 0;
   for I := 0 to FMenu.Count - 1 do
   begin
     It := FMenu.Item(I);
     if It.Separator then Continue;
+    if It.Stepper then
+    begin
+      { the caption beside the buttons, not beside a shortcut }
+      StW := Math.Max(StW, TextWidth(It.Caption, UIFont(13)) + S(16 + STEP_BLOCK_W + It.StepWidth - 44));
+      if It.ShortCut <> '' then
+        StW := Math.Max(StW, TextWidth(It.Caption, UIFont(13)) + TextWidth(It.ShortCut, UIFont(12)) +
+          S(24 + 12 + STEP_BLOCK_W + It.StepWidth - 44));
+      Continue;
+    end;
     W := Math.Max(W, TextWidth(It.Caption, UIFont(13)));
     if It.ShortCut <> '' then SW := Math.Max(SW, TextWidth(It.ShortCut, UIFont(12)) + S(24));
     if It.SubMenu <> nil then SW := Math.Max(SW, S(24));
   end;
   { 40 icon column + 40 right margin (matches the text area in DoPaint) }
-  Result := Ceil(W + SW) + S(40 + 44);
+  Result := Ceil(Math.Max(W + SW, StW)) + S(40 + 44);
   if Result < S(200) then Result := S(200);
+end;
+
+{ a button of the stepper line I, in the list's own coordinates: from the
+  right - standard value, plus, the value, minus }
+function TAuMenuList.StepRect(I, APart: Integer): TRect;
+var
+  W, R, T: Integer;
+begin
+  W := Width;
+  if FScroll.Visible then Dec(W, FScroll.Width);
+  R := W - S(STEP_EDGE);
+  case APart of
+    STEP_RESET: ;
+    STEP_PLUS:  Dec(R, S(STEP_BTN_W + STEP_GAP));
+  else
+    Dec(R, S(STEP_BTN_W + STEP_GAP + STEP_BTN_W + FMenu.Item(I).StepWidth));
+  end;
+  T := ItemTop(I) - FOffset + (ItemH(I) - S(STEP_BTN_H)) div 2;
+  Result := Rect(R - S(STEP_BTN_W), T, R, T + S(STEP_BTN_H));
+end;
+
+function TAuMenuList.StepPartAt(I, X, Y: Integer): Integer;
+var
+  P: Integer;
+begin
+  Result := -1;
+  if (I < 0) or not FMenu.Item(I).Stepper then Exit;
+  for P := STEP_MINUS to STEP_RESET do
+    if PtInRect(StepRect(I, P), Point(X, Y)) then Exit(P);
+end;
+
+procedure TAuMenuList.DoStep(I, APart: Integer);
+var
+  It: TAuMenuItem;
+begin
+  if I < 0 then Exit;
+  It := FMenu.Item(I);
+  if not (It.Stepper and It.Enabled and Assigned(It.OnStep)) then Exit;
+  case APart of
+    STEP_MINUS: if not It.StepLow then It.OnStep(It, -1);
+    STEP_PLUS:  if not It.StepHigh then It.OnStep(It, 1);
+    STEP_RESET: It.OnStep(It, 0);
+  end;
+  Invalidate;
 end;
 
 function TAuMenuList.ItemAt(Y: Integer): Integer;
@@ -489,8 +623,10 @@ var
   I, T, H: Integer;
   It: TAuMenuItem;
   C: TARGB;
-  Open: Boolean;
-  W: Integer;
+  Open, Dim: Boolean;
+  W, P: Integer;
+  R: TRect;
+  Ic: TAuIcon;
 begin
   G.FillRect(0, 0, Width, Height, clCard);
   HotSet(FHot, FHoverIdx, Self);
@@ -522,6 +658,34 @@ begin
       begin
         if It.Enabled then DrawIcon(G, It.Icon, S(22), T + H / 2, S(15), clTextDim)
         else DrawIcon(G, It.Icon, S(22), T + H / 2, S(15), clTextFaint);
+      end;
+      if It.Stepper then
+      begin
+        G.Text(It.Caption, S(40), T, W - S(40 + STEP_BLOCK_W + It.StepWidth), H, UIFont(13), C, 0, 1);
+        for P := STEP_MINUS to STEP_RESET do
+        begin
+          R := StepRect(I, P);
+          Dim := (not It.Enabled) or ((P = STEP_MINUS) and It.StepLow) or ((P = STEP_PLUS) and It.StepHigh);
+          if (I = FHoverIdx) and (P = FHoverPart) and not Dim then
+            G.FillRound(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top, S(5), clPressed)
+          else
+            G.FillRound(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top, S(5), clInput);
+          G.StrokeRound(R.Left + 0.5, R.Top + 0.5, R.Right - R.Left - 1, R.Bottom - R.Top - 1, S(5), 1, clBorder);
+          case P of
+            STEP_MINUS: Ic := icMinus;
+            STEP_PLUS:  Ic := icPlus;
+          else
+            Ic := icRefresh;
+          end;
+          DrawIcon(G, Ic, (R.Left + R.Right) / 2, (R.Top + R.Bottom) / 2, S(13), IfC(Dim, clTextFaint, clText));
+        end;
+        R := StepRect(I, STEP_MINUS);
+        G.Text(It.StepText, R.Right, T, S(It.StepWidth), H, UIFont(12), C, 1, 1);
+        { the keys that do the same, in front of the buttons }
+        if It.ShortCut <> '' then
+          G.Text(It.ShortCut, S(40), T, R.Left - S(12) - S(40), H, UIFont(12), clTextFaint, 2, 1);
+        Inc(T, H);
+        Continue;
       end;
       G.Text(It.Caption, S(40), T, W - S(80), H, UIFont(13), C, 0, 1);
       if It.ShortCut <> '' then
@@ -570,7 +734,7 @@ var
 begin
   if I < 0 then Exit;
   It := FMenu.Item(I);
-  if not It.Enabled or It.Separator then Exit;
+  if not It.Enabled or It.Separator or It.Stepper then Exit;
   if It.SubMenu <> nil then
   begin
     OpenSub(I, ByKey);
@@ -583,10 +747,16 @@ end;
 
 procedure TAuMenuList.MouseMove(Shift: TShiftState; X, Y: Integer);
 var
-  I: Integer;
+  I, P: Integer;
 begin
   inherited MouseMove(Shift, X, Y);
   I := ItemAt(Y);
+  P := StepPartAt(I, X, Y);
+  if P <> FHoverPart then
+  begin
+    FHoverPart := P;
+    Invalidate;
+  end;
   if I <> FHoverIdx then
   begin
     FHoverIdx := I;
@@ -606,12 +776,21 @@ end;
 procedure TAuMenuList.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
   WasPressed: Boolean;
+  I: Integer;
 begin
   inherited MouseUp(Button, Shift, X, Y);
   { only the release of a press inside the list chooses (see FPressInList) }
   WasPressed := FPressInList;
   FPressInList := False;
-  if WasPressed and (Button in [mbLeft, mbRight]) then Activate(ItemAt(Y), False);
+  if not (WasPressed and (Button in [mbLeft, mbRight])) then Exit;
+  { a stepper line: only its buttons do something, and the menu stays }
+  I := ItemAt(Y);
+  if (I >= 0) and FMenu.Item(I).Stepper then
+  begin
+    if Button = mbLeft then DoStep(I, StepPartAt(I, X, Y));
+  end
+  else
+    Activate(I, False);
 end;
 
 procedure TAuMenuList.MoveHover(D: Integer);
@@ -670,8 +849,27 @@ begin
 end;
 
 procedure TAuMenuPopup.FormKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  Part: Integer;
 begin
   KeyboardCues := True;
+  { on a stepper line the arrows and - / + change the value, 0 puts the
+    standard value back }
+  if (FList.FHoverIdx >= 0) and FList.FMenu.Item(FList.FHoverIdx).Stepper then
+  begin
+    Part := -1;
+    case Key of
+      VK_LEFT, VK_SUBTRACT, VK_OEM_MINUS: Part := STEP_MINUS;
+      VK_RIGHT, VK_ADD, VK_OEM_PLUS: Part := STEP_PLUS;
+      Ord('0'), VK_NUMPAD0: Part := STEP_RESET;
+    end;
+    if Part >= 0 then
+    begin
+      FList.DoStep(FList.FHoverIdx, Part);
+      Key := 0;
+      Exit;
+    end;
+  end;
   case Key of
     VK_ESCAPE: Close;
     VK_LEFT: if ParentPopup <> nil then Close;

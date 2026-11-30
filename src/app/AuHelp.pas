@@ -191,6 +191,9 @@ function RunHelpProbe(const AReport: string): Integer;
 
 implementation
 
+const
+  HELP_TEXT_SIZE = 14;      // the standard size of the help text
+
 type
   { The picture panel above the help text: the screenshot of the section
     being read, scaled to fit, with its caption and its numbered markers.
@@ -441,7 +444,7 @@ begin
   FWantKeys := True;
   TabStop := True;
   FocusEdge := True;
-  FSize := 14;
+  FSize := HELP_TEXT_SIZE;
   FHighlight := -1;
   FScroll := TAuScrollBar.Create(Self);
   FScroll.Parent := Self;
@@ -1148,9 +1151,11 @@ begin
   Invalidate;
 end;
 
+{ Delta 0: the standard size }
 procedure TMdView.Zoom(Delta: Single);
 begin
-  FSize := EnsureRange(FSize + Delta, 10, 26);
+  if Delta = 0 then FSize := HELP_TEXT_SIZE
+  else FSize := EnsureRange(FSize + Delta, 10, 26);
   Layout;
   Invalidate;
 end;
@@ -2005,7 +2010,7 @@ begin
   B.BorderSpacing.Left := S(8);
   B.BorderSpacing.Top := S(12);
   B.BorderSpacing.Bottom := S(12);
-  with AddLabel(Bottom_, 'Ctrl + mouse wheel changes the text size  ·  F3 = next search hit', 0, 0, 500) do
+  with AddLabel(Bottom_, 'Ctrl +/- or Ctrl + mouse wheel changes the text size  ·  F3 = next search hit', 0, 0, 560) do
   begin
     Left := S(400);
     Align := alLeft;
@@ -2350,6 +2355,18 @@ begin
     Key := 0;
     FSearch.SetFocus;
     FSearch.SelectAll;
+  end
+  { the text size: Ctrl with plus / minus (on some keyboards the plus needs
+    Shift), Ctrl+0 for the standard size }
+  else if (Shift - [ssShift] = [ssCtrl]) and (Key in [VK_ADD, VK_OEM_PLUS, VK_SUBTRACT, VK_OEM_MINUS]) then
+  begin
+    if Key in [VK_ADD, VK_OEM_PLUS] then FView.Zoom(1) else FView.Zoom(-1);
+    Key := 0;
+  end
+  else if (Shift = [ssCtrl]) and (Key in [Ord('0'), VK_NUMPAD0]) then
+  begin
+    FView.Zoom(0);
+    Key := 0;
   end;
 end;
 

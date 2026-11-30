@@ -237,6 +237,10 @@ const
   ERR_DECODE_AIFFINVALID      = 'Could not find audio data in AIFF file.';
   ERR_DECODE_M4A_INVALID      = 'Could not find audio data in M4A file.';
   ERR_DECODE_M4A_AAC          = 'This M4A file holds AAC audio, not Apple Lossless.';
+  LBL_CUE_TRACK_READ_ONLY     = '%s  ·  track %d of its cue file  ·  tags come from the cue file and cannot be edited';
+  LBL_CUE_TRACKS_READ_ONLY    = 'Tracks of a cue file are among them: nothing can be edited.';
+  LBL_CUE_TRACK_SOURCE        = 'track %d of its cue file';
+  ERR_CUE_TRACK_GONE          = 'The cue file of this track is no longer there, or no longer lists it. Rescan the library (Ctrl+F5).';
   ERR_DECODE_M4A_OTHER        = 'This M4A file does not hold Apple Lossless (ALAC) audio.';
   ERR_DECODE_AIFF_COMPRESSED  = 'This AIFF file is compressed. Only uncompressed AIFF files are played.';
   ERR_DECODE_MP3_INVALID      = 'Could not find audio data in MP3 file.';

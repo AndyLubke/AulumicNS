@@ -575,6 +575,9 @@ begin
     FBanner.Codec := Ext;
     if (M.BitDepth > 0) and (M.SampleRate > 0) then
       FBanner.Resolution := Format('%d bit / %s kHz', [M.BitDepth, KHzText(M.SampleRate)])
+    { a lossy file: its bit rate where the others have a bit depth }
+    else if (M.BitrateKbps > 0) and (M.SampleRate > 0) then
+      FBanner.Resolution := Format('%d kbps / %s kHz', [M.BitrateKbps, KHzText(M.SampleRate)])
     else if M.SampleRate > 0 then
       FBanner.Resolution := KHzText(M.SampleRate) + ' kHz'
     else

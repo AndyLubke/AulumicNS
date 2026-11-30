@@ -82,7 +82,6 @@ type
     procedure LeaveSearch;
     procedure TreeBtnClick(Sender: TObject);
     procedure TilesBtnClick(Sender: TObject);
-    procedure TileSizeWheel(Sender: TObject; Index: Integer);
     procedure TileSortChange(Sender: TObject);
     procedure TileClearScope(Sender: TObject);
     procedure TileCrumbClick(Sender: TObject; Index: Integer);
@@ -244,7 +243,6 @@ begin
   Tiles.OnClearScope := @TileClearScope;
   Tiles.OnCrumbClick := @TileCrumbClick;
   Tiles.OnOffline := @TileOffline;
-  Tiles.Grid.OnSizeWheel := @TileSizeWheel;
   Tree := TAuTreeView.Create(Self);
   Tree.Parent := Self;
   Tree.Align := alClient;
@@ -1170,11 +1168,6 @@ begin
   FocusList;
 end;
 
-procedure TLibraryPane.TileSizeWheel(Sender: TObject; Index: Integer);
-begin
-  Tiles.Grid.TileSize := Tiles.Grid.TileSize + Index;
-  AppSettings.Data.LibraryTileSize := Tiles.Grid.TileSize;
-end;
 
 procedure TLibraryPane.TileSortChange(Sender: TObject);
 begin

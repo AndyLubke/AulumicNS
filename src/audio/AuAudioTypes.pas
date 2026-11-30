@@ -16,6 +16,11 @@ interface
 uses
   SysUtils, Classes;
 
+const
+  // The value a decoder keeps between its buffers and looks at after every
+  // frame: a buffer written past its end changes it
+  AU_GUARD = QWord($A5C3F00D5A3C0FF2);
+
 type
   TAuSampleKind = (
     skPcmInt,     // integer PCM, BitsPerSample valid bits (8 .. 32)
@@ -43,6 +48,10 @@ type
 
   TAuErrorKind = (aekNone, aekFile, aekFormat, aekUnsupported, aekDevice, aekDeviceBusy,
     aekDeviceFormat, aekDeviceLost);
+
+  // A decoder found that it wrote outside one of its buffers: a fault of
+  // the program, never of the file
+  EAuGuard = class(Exception);
 
   EAuAudio = class(Exception)
   public
@@ -80,8 +89,25 @@ const
 
 function DsdName(Rate: Cardinal): string;
 function RateText(Rate: Cardinal): string;
-{ the \\?\ form of long paths (260 characters and more) for the file APIs }
+{ the \\?\ form of long paths (260 characters and more) for the file APIs;
+  the path of a cue track becomes that of its music file }
 function LongPath(const Path: string): string;
+
+{ A track of a cue sheet is known by the path of its music file with the
+  track's number in front of the extension, behind a character no file name
+  can hold: "X:\Music\Album\Album|03.flac" is track 3 of Album.flac. So the
+  folder, the extension and what kind of file it is read as for any path,
+  and every file call that goes through LongPath or AuOpenFile reaches the
+  music file. }
+const
+  CUE_PATH_MARK = '|';
+
+function IsCuePath(const APath: string): Boolean;
+// The music file of a cue track (APath itself when it is none)
+function CueRealFile(const APath: string): string;
+// The track's number in its cue sheet (0: no cue track)
+function CueTrackNumber(const APath: string): Integer;
+function CueTrackPath(const AMusicFile: string; ATrack: Integer): string;
 
 type
   // A file that is not on a disk. The readers of music files and of their
@@ -133,16 +159,82 @@ end;
   a folder (limit 248) are covered too. }
 function AuOpenFile(const AFileName: string; AMode: Word): TStream;
 begin
-  if Assigned(AuOpenFileHook) and AuOpenFileHook(AFileName, AMode, Result) then
+  if Assigned(AuOpenFileHook) and AuOpenFileHook(CueRealFile(AFileName), AMode, Result) then
     Exit;
   Result := TFileStream.Create(LongPath(AFileName), AMode);
 end;
 
 function AuFileExists(const AFileName: string): Boolean;
 begin
-  if Assigned(AuFileExistsHook) and AuFileExistsHook(AFileName, Result) then
+  if Assigned(AuFileExistsHook) and AuFileExistsHook(CueRealFile(AFileName), Result) then
     Exit;
   Result := FileExists(LongPath(AFileName));
+end;
+
+// Where the mark of a cue track stands in APath (0: none): behind the last
+// path delimiter, followed by one to three digits and the extension
+function CueMarkPos(const APath: string): Integer;
+var
+  I, D: Integer;
+begin
+  Result := 0;
+  I := Length(APath);
+  while (I > 0) and not (APath[I] in ['\', '/', CUE_PATH_MARK]) do
+    Dec(I);
+  if (I = 0) or (APath[I] <> CUE_PATH_MARK) then
+    Exit;
+  D := I + 1;
+  while (D <= Length(APath)) and (APath[D] in ['0'..'9']) do
+    Inc(D);
+  if (D = I + 1) or (D > I + 4) or (D > Length(APath)) or (APath[D] <> '.') then
+    Exit;
+  Result := I;
+end;
+
+function IsCuePath(const APath: string): Boolean;
+begin
+  Result := (Pos(CUE_PATH_MARK, APath) > 0) and (CueMarkPos(APath) > 0);
+end;
+
+function CueRealFile(const APath: string): string;
+var
+  I, D: Integer;
+begin
+  Result := APath;
+  if Pos(CUE_PATH_MARK, APath) = 0 then
+    Exit;
+  I := CueMarkPos(APath);
+  if I = 0 then
+    Exit;
+  D := I + 1;
+  while APath[D] in ['0'..'9'] do
+    Inc(D);
+  Result := Copy(APath, 1, I - 1) + Copy(APath, D, MaxInt);
+end;
+
+function CueTrackNumber(const APath: string): Integer;
+var
+  I, D: Integer;
+begin
+  Result := 0;
+  if Pos(CUE_PATH_MARK, APath) = 0 then
+    Exit;
+  I := CueMarkPos(APath);
+  if I = 0 then
+    Exit;
+  D := I + 1;
+  while APath[D] in ['0'..'9'] do
+    Inc(D);
+  Result := StrToIntDef(Copy(APath, I + 1, D - I - 1), 0);
+end;
+
+function CueTrackPath(const AMusicFile: string; ATrack: Integer): string;
+var
+  Ext: string;
+begin
+  Ext := ExtractFileExt(AMusicFile);
+  Result := Copy(AMusicFile, 1, Length(AMusicFile) - Length(Ext)) + CUE_PATH_MARK +
+            Format('%.2d', [ATrack]) + Ext;
 end;
 
 function AuDeleteFile(const AFileName: string): Boolean;
@@ -156,6 +248,12 @@ function LongPath(const Path: string): string;
 var
   L: Integer;
 begin
+  if Pos(CUE_PATH_MARK, Path) > 0 then
+  begin
+    Result := CueRealFile(Path);
+    if Result <> Path then
+      Exit(LongPath(Result));
+  end;
   Result := Path;
   L := Length(Path);
   if (L < 240) or (Path[1] = '\') and (Path[2] = '\') and (Path[3] in ['?', '.']) then Exit;

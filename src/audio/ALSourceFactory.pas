@@ -177,7 +177,7 @@ procedure FreePreparedNext(var APrep: TPreparedNext);
 implementation
 
 uses
-  SysUtils, Math, ALMetadata, ALHeadroom, ALReaderAAC, uAppStrings, uAudioUtils, uMetaUtils;
+  SysUtils, Math, ALMetadata, ALHeadroom, ALReaderAAC, ALCueSheet, AuAudioTypes, uAppStrings, uAudioUtils, uMetaUtils;
 
 // =============================================================================
 // Source building as plain functions of a config snapshot (not
@@ -366,11 +366,18 @@ var
   Res, TempResampler: TAudioSource;
   FinalRate, DsdChannels: integer;
   ResamplerCfg: TResamplerConfig;
+  CueSheet: TCueSheet;
+  CueFile, CueTrack: Integer;
 begin
   Result  := nil;
   InRate  := 0;
   OutRate := 0;
   Res     := nil;
+  // a track of a cue sheet: where it begins and ends is in its sheet
+  CueFile  := -1;
+  CueTrack := -1;
+  if IsCuePath(Filename) and not CueTrackOf(Filename, CueSheet, CueFile, CueTrack) then
+    raise Exception.Create(ERR_CUE_TRACK_GONE);
 
   // 1. Create the base audio source
   if IsDSDFile(Filename) then
@@ -468,6 +475,12 @@ begin
     Res.Free;
     raise EAudioEngineError.CreateTyped(aeMultiChannel, ERR_AUDIO_MULTI_CHANNEL);
   end;
+
+  // A track of a cue sheet is its part of the file, cut out right behind the
+  // file source. TCueWindowSource owns Res from its first statement on.
+  if CueTrack >= 0 then
+    Res := TCueWindowSource.Create(Res, CueSheet.Files[CueFile].Tracks[CueTrack].StartFrames,
+      CueSheet.Files[CueFile].Tracks[CueTrack].EndFrames);
 
   // PCM with more than two channels becomes stereo right here, so everything
   // behind it (resampler, gain, outputs) sees an ordinary stereo stream.

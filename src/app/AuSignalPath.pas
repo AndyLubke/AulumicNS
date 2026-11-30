@@ -86,7 +86,7 @@ const
 implementation
 
 uses
-  uAppConsts, uAppStrings, uSettingsManager, ALReaders;
+  uAppConsts, uAppStrings, uSettingsManager, ALReaders, AuAudioTypes;
 
 type
   { TSignalPathPopup }
@@ -426,12 +426,19 @@ begin
   else if AInfo.DownmixFrom > 0 then
     Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.DownmixBits, RateText(AInfo.InRate)])
   else if Lossy then
-    { a lossy file has no bit depth of its own }
-    Src := Format('%s  ·  %s kHz', [Codec, RateText(AInfo.InRate)])
+  begin
+    { a lossy file has no bit depth of its own, but a bit rate }
+    if AMeta.BitrateKbps > 0 then
+      Src := Format('%s  ·  %d kbps  ·  %s kHz', [Codec, AMeta.BitrateKbps, RateText(AInfo.InRate)])
+    else
+      Src := Format('%s  ·  %s kHz', [Codec, RateText(AInfo.InRate)]);
+  end
   else
     Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.SourceBits, RateText(AInfo.InRate)]);
   if AInfo.DownmixFrom > 0 then Src := Src + '  ·  ' + ChannelText(AInfo.DownmixFrom)
   else Src := Src + '  ·  ' + ChannelText(AInfo.Channels);
+  { a track of a cue file is a part of its music file }
+  if IsCuePath(AFilePath) then Src := Src + '  ·  ' + Format(LBL_CUE_TRACK_SOURCE, [CueTrackNumber(AFilePath)]);
   P.AddStage(icDocument, 'Source file', Src, stNeutral);
   { decoder / DSD transport }
   if AInfo.DoP then

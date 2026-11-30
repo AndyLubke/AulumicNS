@@ -94,7 +94,7 @@ type
     FUpdating: Integer;
     FOnExpanding, FOnCollapsed, FOnExpanded: TAuTreeNodeEvent;
     FOnActivate: TAuTreeActivateEvent;
-    FOnSelChange, FOnTextSizeChange: TNotifyEvent;
+    FOnSelChange: TNotifyEvent;
     FOnNodeContext: TAuTreeContextEvent;
     procedure ScrollChanged(Sender: TObject);
     procedure BuildRows;
@@ -185,7 +185,6 @@ type
     property OnActivate: TAuTreeActivateEvent read FOnActivate write FOnActivate;
     property OnSelChange: TNotifyEvent read FOnSelChange write FOnSelChange;
     property OnNodeContext: TAuTreeContextEvent read FOnNodeContext write FOnNodeContext;
-    property OnTextSizeChange: TNotifyEvent read FOnTextSizeChange write FOnTextSizeChange;
   end;
 
 implementation
@@ -1136,12 +1135,6 @@ end;
 function TAuTreeView.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
 begin
   Result := True;
-  if ssCtrl in Shift then
-  begin
-    TextSize := FTextSize + Sign(WheelDelta);
-    if Assigned(FOnTextSizeChange) then FOnTextSizeChange(Self);
-    Exit;
-  end;
   { the position (rows) jumps, the picture glides after it (DoPaint) }
   FScroll.WheelRows(-Sign(WheelDelta) * 3, FRowH);
   FTop := FScroll.Position;
