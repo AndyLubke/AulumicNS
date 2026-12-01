@@ -32,7 +32,7 @@ The whole program is one file, `AulumicNS.exe`. The NS stands for Native Sound, 
 
 ![Preferences: Library, where the music is added](24-prefs-0)
 
-1. **Add music:** Open Preferences (the gear in the title bar, or Ctrl+P). On the Library page, click Add folder and choose the folder that holds the music. The scan starts right away; the page and the status line show its progress.
+1. **Add music:** Open Preferences (the gear in the title bar, or Ctrl+P). On the Library page, click Add folder and choose the folder that holds the music. The scan starts right away.
 2. **Choose the output:** Click the device name at the bottom right of the main window and pick the DAC. WASAPI devices and ASIO drivers share one list.
 3. **Play:** Double-click an album or a folder in the library on the left (in the tree, or an album tile), or drag it onto the playlist on the right.
 
@@ -60,7 +60,7 @@ Both skip the Windows mixer, so neither changes the audio.
 - **Resampling:** Optional, with linear, intermediate or minimum phase filters. With Headroom set to Automatic, an album whose peaks wouldn't fit after resampling is lowered just far enough.
 - **Playback priority:** Windows is asked to give the audio priority, so dropouts are less likely when the PC is busy.
 - **Look and feel:** Dark and light theme (or follow Windows), six accent colours, icons that stay sharp at every screen scaling, and one text size for all windows.
-- **Touch screens:** Swipe to scroll the library, the playlist, the help and Preferences, and to turn the pages of a booklet. Every row has a three dots button for its menu.
+- **Touch screens:** Swipe to scroll the library, the playlist, the help and Preferences, and to turn the pages of a booklet.
 
 While Aulumic plays, it has the device to itself: the browser and the sounds of Windows stay silent on that device.
 
@@ -70,14 +70,15 @@ While Aulumic plays, it has the device to itself: the browser and the sounds of 
 
 Aulumic plays music files from local and network drives; there's no internet radio or streaming.
 
-- **Lossless:** FLAC, WAV, AIFF and Apple Lossless (ALAC, in M4A files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind).
+- **Lossless:** FLAC, WAV, AIFF and Apple Lossless (ALAC, in M4A files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind). WAV files of more than 4 GB (RF64) play too; their tags can't be edited.
 - **DSD:** DSF and DFF files.
 - **MP3:** Mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do). The banner and the Signal Path show the bit rate where other files show a bit depth; for a variable bit rate it is the average.
 - **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files and in raw .aac files. An M4A file plays without gaps when it says how much silence the encoder added. The bit rate is shown as for MP3, and Properties edits the tags of both kinds of file. HE-AAC files and other lossy formats won't play; such a file is refused with a message.
 - **Cue files:** An album stored as one music file with a cue file beside it shows and plays as separate tracks, with no gaps between them.
+  - **Inside a FLAC file:** A cue sheet stored in the tag CUESHEET of a FLAC file works the same way. A cue file beside the FLAC file comes first.
   - **Never twice:** Each music file appears once, as itself or as its tracks. A cue file that names one file per track is ignored.
-  - **Tags:** Title, artist and track number come from the cue file; Properties can't edit them.
-  - **ReplayGain:** Values in the cue file are used; the scanner leaves these tracks out.
+  - **Tags:** Title, artist and track number come from the cue sheet; Properties can't edit them.
+  - **ReplayGain:** Values in the cue sheet are used; the scanner leaves these tracks out.
   - **DSD:** DSD files aren't split.
 - **M4A files:** Hold Apple Lossless or AAC; both play.
 - **More than two channels:** FLAC, WAV, AIFF and Apple Lossless files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
@@ -89,11 +90,6 @@ Aulumic plays music files from local and network drives; there's no internet rad
 
 From top to bottom; the numbers are those in the picture:
 
-**Title bar:** Drawn in the colours of the theme. Drag it to move the window, double-click it to maximize; snapping to the screen edges and the snap layouts of Windows 11 work as usual.
-
-- **Program icon:** A click opens the window menu of Windows (Restore, Move, Size ...).
-- **Title:** The playing track; while nothing plays, the version number.
-
 {1} **Main menu:** The button with the three lines at the left of the title bar (or F10 or Alt) opens all main functions and tools:
 
 - **File:** Add files or a folder to the playlist.
@@ -101,116 +97,95 @@ From top to bottom; the numbers are those in the picture:
 - **Now playing:** The Cover Art Viewer, Artist Info, the Booklet Viewer, the Signal Path and Favourite for the playing track: what a click in the Now Playing banner does, without the mouse.
 - **Library:** Search, refresh, rescan and the library folders.
 - **Playlist:** New playlist, the Playlist Manager, import and export, expand or collapse all albums, remove dead items and clear the playlist.
-- **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles. A tick shows what is on.
-- **Tools:** Properties, Calculate ReplayGain for the library, Check tag consistency of the library, the log and the Debug Queue. The two library tools work on the whole library; for a selection they're in the right-click menus.
+- **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles.
+- **Tools:** Properties, Calculate ReplayGain for the library, Check tag consistency of the library, the log and the Debug Play Queue. The two library tools work on the whole library; for a selection they're in the right-click menus.
 - **Below these:** Preferences, Help, About and Quit.
-- **About:** Check for updates asks GitHub for the latest version and, when there's a newer one, offers to open its download page. The Data folder and Website rows are links, and the Licences tab lists the work of others in the program, with its copyrights and licences.
+- **About:** Check for updates asks GitHub for the latest version and, when there's a newer one, offers to open its download page.
 
 {2} **Preferences:** The gear at the right of the title bar opens Preferences (also with Ctrl+P), where all settings are.
 
 {3} **Now Playing banner:** Shows the cover, title, album, genre, the credited artists, performers and composers, and the audio format of the playing track. Right-click it for Open folder.
 
 - **Cover & album title:** Click the cover or the album title to open the Cover Art Viewer.
-- **Artists, performers & composers:** Everyone is listed once, with their role after the name in smaller text (*piano, composer*). Click a name to open Artist Info. When the line gets too long, the roles are dropped first; if the names still don't fit, +n more at the end of the line shows the rest.
+- **Artists, performers & composers:** Click a name to open Artist Info.
 - **Signal path badge:** Green with a tick while the DAC gets the file's samples unchanged, amber with a dot otherwise. Click it to see the Signal Path.
 - **Booklet & favourite:** If the album folder contains a PDF booklet, a Booklet icon appears; click it to read the booklet. Click the Heart to mark the playing album as a favourite.
 - **Output sample rate:** Click the output rate on the right of the banner to choose another resampling target rate.
 - **Sizes:** Drag the lower edge of the banner to make it smaller or larger, and the border between the library and the playlist to change their widths.
 
-{4} **Search bar:** Filters the library on title, artist, album artist, composer, performer, album, genre and folder. Accents are ignored (searching for *Dvorak* also finds *Dvořák*), and so are full stops and commas (*op 27* finds *Op. 27*, *js bach* finds *J.S. Bach*). What the results look like is shown further down.
+{4} **Search bar:** Filters the library on title, artist, album artist, composer, performer, album, genre and folder. Accents are ignored (searching for *Dvorak* also finds *Dvořák*), and so are full stops and commas (*op 27* finds *Op. 27*, *js bach* finds *J.S. Bach*).
 
-{5} **Tree or tiles:** The two buttons next to the search bar switch the library pane between the tree (the button with the lines) and album tiles (the button with the squares). Ctrl+G and Main menu > View > Library as tiles do the same.
-
-- **Narrow pane:** There is one button, which switches between the two.
-- **More:** The tiles are described further down.
+{5} **Tree or tiles:** The two buttons next to the search bar switch the library pane between the tree and album tiles. Ctrl+G and Main menu > View > Library as tiles do the same.
 
 **Rescan button:** The round arrow at the right of this row checks the library folders for new, changed and removed files (Ctrl+F5).
 
-{6} **Playlist selector:** Switches between the playlists. Ordinary playlists come first, auto-playlists follow with a funnel icon. To create, rename or delete playlists, open the Playlist Manager.
+{6} **Playlist selector:** Switches between the playlists. To create, rename or delete playlists, open the Playlist Manager.
 
 {7} **Sort:** Two buttons set the order of the albums in this playlist.
 
 - **The button with the name:** Chooses the order: Playlist order (the order in which the music was put in), Artist, Album, Year (the oldest first) or Added to library (the newest first).
-- **The arrow button:** Reverses that order; the arrow points down while it is reversed.
+- **The arrow button:** Reverses that order.
 - **A sort is a view:** It changes the order on the screen and of playback. The order in which the music was added is kept, and Playlist order brings it back.
 - **While sorted or reversed:** Albums can't be dragged to another place, and added music goes to its place in the order.
-- **Remembered:** Each playlist keeps its choice. The buttons aren't there in a flat list, which is sorted by its column headings.
+- **Remembered:** Each playlist keeps its choice.
 
 {8} **View & edit:** The playlist's View button changes how the playlist is grouped and shown; the pencil {9} opens the Playlist Manager. In the View menu:
 
 - **Grouping:** By album, By folder or Flat list.
 - **Album header format, Track format:** A few common formats, and Choose fields, which opens the boxes described under Playlist Editor. The album header format applies only while the playlist is grouped By album, and the track format not in a flat list.
 - **Work headings:** Switches the headings of works on or off for all playlists.
-- **Text size:** The minus and plus buttons make the text of the playlist smaller or larger, and the button beside them puts the standard size back; the menu stays open meanwhile. The same line is in the playlist's right-click menu, and `Ctrl + Plus` and `Ctrl + Minus` do the same.
+- **Text size:** The minus and plus buttons make the text of the playlist smaller or larger, and the button beside them puts the standard size back. The same line is in the playlist's right-click menu, and `Ctrl + Plus` and `Ctrl + Minus` do the same.
 
-{10} **Library pane:** The music collection, grouped by folder, artist, album or genre, as a tree or as album tiles {5}. A library folder on a drive that isn't connected is dimmed and marked (not available); its tracks stay in the library.
+{10} **Library pane:** The music collection, grouped by folder, artist, album or genre, as a tree or as album tiles {5}. A library folder on a drive that isn't connected keeps its tracks in the library.
 
-- **Right-click menu:** Also opened with the three dots on a row. It plays the selection or adds it to a playlist (Replace current playlist empties the playlist first), and holds Auto-collapse other nodes, Text size, Virtual Folders, Tools (ReplayGain and the tag consistency check for the selection) and Properties.
 - **Groups:** The Show entry of the right-click menu switches the groups Artists, Composers, Albums and Genres on or off at once. The same four switches are in Preferences > Appearance.
 - **Composers:** This group is off at first. It lists the composers from the composer tag, each with their albums; a track with several composers appears under each of them. Albums are named with their artist there, so different recordings of the same work stay apart.
 - **Virtual Folders:** A folder includes the Virtual Folders inside it; see Virtual Folders.
-- **Position:** The library is as it was when Aulumic was closed: the same nodes open, the same selection and scroll position, and the tiles at the same place.
 - **Refresh:** F5 reads the selected folder again from the library and brings the playlist up to date.
 
-{11} **Playlist pane:** The tracks of the selected playlist, with the album covers in the album headers. Click the stars to rate a track or a whole album; click the cover in an album header to open the Cover Art Viewer.
+{11} **Playlist pane:** The tracks of the selected playlist. Click the stars to rate a track or a whole album; click the cover in an album header to open the Cover Art Viewer.
 
-- **Right-click menu:** First what works on the selected tracks: Play, Select work, Rating, Favourite (five stars), Add to, Open folder, Tools (ReplayGain and the tag consistency check) and Remove from playlist. Then what concerns the whole playlist, and last the Playlist Manager and Properties.
-- **Album headers:** Under the stars a header shows the number of tracks and the playing time of the album, unless the header format shows them already or the pane is too narrow. While scrolling through a long album, its header stays at the top of the list and works there as usual. Keep album headers in view (Main menu > View, or Preferences > Playlists) switches this off.
-- **Flat list:** The view Flat list shows the tracks as a table: number, title, artist, album, rating and time.
+- **Album headers:** While scrolling through a long album, its header stays at the top of the list. Keep album headers in view (Main menu > View, or Preferences > Playlists) switches this off.
+- **Flat list:** The view Flat list shows the tracks as a table.
   - **Sorting:** Click a heading to sort by that column, and again to reverse. Equal values keep the order of the column sorted before: click Album, then Artist, to have each artist with their albums in order. A click on # brings back the playlist order.
   - **Columns:** Right-click the headings to choose them; album artist, year, genre, format, plays, last played and added are there too.
-  - **Widths:** Drag the line between two headings. In a very narrow pane the least important columns are left out.
   - **Remembered:** Each playlist keeps its own columns, widths and sort. As with the album sort, the order in which the music was added is kept, and tracks can't be dragged while a column sort is on. The track format isn't used in a flat list.
-- **Position:** Each playlist remembers its scroll position and which albums were closed, also after a restart.
-- **Several discs:** An album on more than one disc gets a small Disc 1, Disc 2 heading above the first track of each disc.
 - **Works:** The movements of a classical work are grouped under the name of the work; see Works further down.
-- **Guest artists:** In an album whose tracks aren't all by the same artist (a compilation, or a track with a guest), the artist is shown after the title of each track that isn't by the album artist alone.
 
 Drag tracks or folders here from the library or from Windows Explorer; they are inserted where they are dropped, and an album is never split. Drag tracks inside the playlist to change the order. Hold Ctrl while dropping from Explorer to replace the playlist and start playing.
 
-Remove dead items (right-click menu) takes out the tracks whose files are gone. Tracks on a drive that isn't connected, or on a NAS that doesn't answer, are kept. Before anything is removed, Aulumic says how many tracks it found and how many it keeps, and asks.
+Remove dead items (right-click menu) takes out the tracks whose files are gone. Tracks on a drive that isn't connected, or on a NAS that doesn't answer, are kept.
 
 {12} **Transport controls:** Shuffle, Stop, Previous, Play/Pause, Next, Jump to Now Playing and Repeat, with the position bar above them.
 
 **Output & audio controls:** Click the device name to choose the output device, the sliders icon to open the Tone Control, or the speaker icon to change or mute the volume.
 
-**Status line:** At the left it shows background tasks, such as a library scan, a ReplayGain scan or saving tags; otherwise the number of tracks in the playlist and their total time, or the same for the selection when several tracks are selected. At the right, during playback, it shows the processor load, and a note for a few seconds when the sound was interrupted.
-
 ![Searching the library](09-library-search)
 
-While typing in the search bar, the library shows only what matches, with the albums and tracks found. With the Composers group switched on, the composers of what was found are listed too. With the tiles shown, the albums found appear as tiles.
+While typing in the search bar, the library shows only what matches, with the albums and tracks found.
 
 ![The library as album tiles](11-library-tiles)
 
-**Album tiles:** A second way to look at the library: the albums as covers, with the album and the artist under each. The tree still decides which albums are shown.
+**Album tiles:** A second way to look at the library: the albums as covers. The tree still decides which albums are shown.
 
 - **What is shown:** The albums under the node selected in the tree: a genre, an artist, a composer, or a folder (with the albums of the Virtual Folders inside it). With the top node of a group selected, all albums are shown.
 - **The path:** A line above the tiles shows where they come from (*Folders > Music > Jazz*), or All albums. Click a part to go up to it; the first part and the cross at the end show all albums. With the keyboard: Tab to the path, Left and Right to choose a part, Enter to go there.
-- **Order:** Two buttons at the right end of the line above the tiles, as above the playlist. The button with the name chooses the order: Artist, Composer, Album, Year (the oldest first), Added to library (the newest first) or Folder (as in the tree). The arrow next to it reverses the order and points down while it's reversed. Sorted by composer, each tile shows its composer; an album with several composers says *Various composers*.
-- **Buttons on a tile:** The tile under the pointer and the selected tile show two round buttons: one plays the album, the one with the three dots opens the tile's menu. With several tiles selected, they act on all of them.
-- **Size:** Tile size in the right-click menu of a tile, `Ctrl + Plus` and `Ctrl + Minus`, or Preferences > Appearance. The smallest size is a list: a small cover with the album and the artist beside it. A text that doesn't fit is cut short; resting the pointer on the tile shows all of it.
+- **Order:** Two buttons at the right end of the line above the tiles, as above the playlist. The button with the name chooses the order: Artist, Composer, Album, Year (the oldest first), Added to library (the newest first) or Folder (as in the tree). The arrow next to it reverses the order.
+- **Buttons on a tile:** One plays the album, the one with the three dots opens the tile's menu. With several tiles selected, they act on all of them.
+- **Size:** Tile size in the right-click menu of a tile, `Ctrl + Plus` and `Ctrl + Minus`, or Preferences > Appearance.
 - **Using a tile:** A tile stands for all tracks of its album. Double-click plays it (or shows it in the tree, as set for the double click in Preferences), drag it onto the playlist to add it, right-click for the menu: Play, Add to and Replace current playlist, Show in tree, Open folder, Tools (ReplayGain and the tag consistency check) and Properties. Several tiles can be selected with Ctrl and Shift.
-- **Search:** The search bar fills the tiles with the albums found. An album that is there because of some of its tracks says how many were found; the menu entry Show in tree then shows the tracks themselves.
+- **Search:** The search bar fills the tiles with the albums found. For an album found by some of its tracks, the menu entry Show in tree shows those tracks.
 - **Typing a letter:** Jumps to the next tile that starts with it - the artist when the tiles are sorted by artist, the composer when sorted by composer, else the album.
-- **Width:** When the border between the library and the playlist is dragged while the tiles are shown, the tiles keep that width for themselves, and the tree keeps its own.
-- **Covers:** An album without a cover gets a coloured tile.
-
 ![The works of a classical album in the playlist](12-playlist-works)
 
 **Works:** In classical music an album holds a few large pieces, each cut into several tracks: the movements of a concerto or a symphony. In the playlist such tracks get a heading with the name of the work above the first of them, and show only their own part under it: *I. Allegro* under *Symphony No. 5*.
 
 - **Where the work comes from:** From the Work field of the tags (see Properties). Without it, from the titles, when two or more tracks in a row begin with the same text and a colon.
-- **Single pieces:** A piece of one track gets no heading; its title says it all.
 - **Select work:** In the right-click menu of a track, it selects all tracks of its work, to play, rate or add them together.
 - **Switching it off:** Work headings in the playlist's View menu. The flat list never has these headings.
-
-![The light theme with a smaller banner](04-light-small-banner)
-
-The same window in the light theme, with a smaller banner.
-
 # Signal Path
 
-Click the Signal path badge in the banner to see every stage between the file and the DAC. A stage that changes the signal is amber and has a dot at its icon. The popup keeps up with playback while it's open; click the badge again or press Esc to close it.
+Click the Signal path badge in the banner to see every stage between the file and the DAC. A stage that changes the signal is amber and has a dot at its icon.
 
 ![The signal path of a processed DSD stream](44-signal-path)
 
@@ -256,7 +231,7 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **Refresh library and playlist:** `F5`
 - **Rescan library:** `Ctrl + F5`
 - **Show log:** `Ctrl + L`
-- **Show Debug Queue:** `Ctrl + D`
+- **Show Debug Play Queue:** `Ctrl + D`
 - **Help:** `F1` (in a dialog: the help of that dialog)
 - **Quit:** `Ctrl + Q` / `Alt + F4`
 
@@ -304,9 +279,9 @@ All shortcuts are also listed in Preferences > Shortcuts.
 
 Open Preferences from the main menu, with the gear in the title bar, or with Ctrl+P. Every page is built the same way; the numbers are those in the picture:
 
-- {1} **Pages:** Library, Appearance, Playlists, Output, DSD, Resampler, Volume, System and Shortcuts, listed at the left. Click one to show it.
+- {1} **Pages:** Library, Appearance, Playlists, Output, DSD, Resampler, Volume, System and Shortcuts.
 - {2} **Settings:** Every setting has a short description under its name.
-- {3} **Cards:** Settings that are set once and then left alone are in cards at the bottom of a page. Click a card to open it, and again to close it.
+- {3} **Cards:** Settings that are set once and then left alone are in cards at the bottom of a page.
 - {4} **OK:** Keeps the changes; Cancel (or Esc) drops them.
 - {5} **Apply:** Uses the changes at once and keeps Preferences open. What was applied stays, also after Cancel.
 - {6} **Reset this page:** Sets the settings of the page in view back to their defaults; nothing changes until OK or Apply. The output device, the library folders, the volume lock and the Last.fm key are kept.
@@ -318,17 +293,17 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 
 - **Library folders:** The folders that make up the music library. The Add folder button adds one; Remove takes one out of the library (the files stay on disk). The folder button beside Remove opens the selected folder in Explorer.
 - **Choosing a folder:** In the folder dialog, the arrow at the end of a row opens that folder, and the path above the list leads back. The arrow in front of the path goes one folder up (Backspace), the house to the list of drives (Alt+Home). The Select folder button takes the folder named beside it.
-- **Scan now:** Checks the library folders for new, changed or removed files. A cover that was changed in another program also updates the album thumbnail. Folders on a drive that is disconnected or asleep keep their tracks. The progress is shown on the page.
+- **Scan now:** Checks the library folders for new, changed or removed files. A cover that was changed in another program also updates the album thumbnail. Folders on a drive that is disconnected or asleep keep their tracks.
 - **Repair:** Rebuilds the library from scratch, including all album thumbnails. Try it when tracks are missing or the library looks wrong.
 - **Watch the library folders:** New and changed files show up in the library by themselves a few seconds later. Network folders aren't watched; press Rescan (Ctrl+F5) for those.
 - **Auto-scan on startup:** Checks the library for changes at every start.
-- **Read cue files:** An album stored as one music file with a cue file beside it shows as separate tracks. When it's off, such a file is one long track. Changing it reads the library folders again.
+- **Read cue files:** An album stored as one music file with a cue file beside it, or with a cue sheet inside a FLAC file, shows as separate tracks. When it's off, such a file is one long track. Changing it reads the library folders again.
 
 ## 2. Appearance page
 
 ![Preferences: Appearance](24-prefs-1)
 
-- **Theme:** Dark, light, or the app setting of Windows. Changes at once.
+- **Theme:** Dark, light, or the app setting of Windows.
 - **Accent colour:** Used for the selection, the sliders and the highlights.
 - **Text size:** The size of the text in all windows.
 - **Compact rows:** Lower rows in the playlist and the library tree, so more of them fit on the screen.
@@ -352,7 +327,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 ![Preferences: Playlists](24-prefs-2)
 
 - **Playlists grouping:** The default grouping of the playlists; each playlist can override it in the Playlist Editor.
-- **Album header format, Track format:** The fields of the album headers and of the track lines: up to four, one per box, in the order of the line. The line under the boxes shows an example. Each playlist can override them.
+- **Album header format, Track format:** The fields of the album headers and of the track lines: up to four, one per box, in the order of the line. Each playlist can override them.
 - **Keep album headers in view:** While scrolling through an album, its header stays at the top of the playlist.
 - **Cursor follows playback:** When a track starts, the selection moves to it and scrolls it into view. This only happens in the playlist that is playing; another playlist being browsed meanwhile stays where it is.
 
@@ -387,7 +362,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 
 ![The Quality and filter card, open](24-prefs-5-filter)
 
-These settings apply while PCM resampling is on; otherwise they're greyed out.
+These settings apply while PCM resampling is on.
 
 - **Resample quality:** Higher settings resample more precisely but use more CPU.
 - **Upsampling / downsampling phase:** The phase response of the filter. Linear phase keeps all frequencies in time but adds pre-ringing; Minimum phase has no pre-ringing; Intermediate phase is a compromise. See *Audio concepts*.
@@ -409,7 +384,7 @@ These settings apply while PCM resampling is on; otherwise they're greyed out.
 
 ![The ReplayGain scan card, open](24-prefs-6-rgscan)
 
-- **Tracks at the same time:** How many tracks of an album the ReplayGain scanner measures at once. More is faster, but the processor gets warmer. The measured values are the same.
+- **Tracks at the same time:** How many tracks of an album the ReplayGain scanner measures at once. More is faster, but the processor gets warmer.
 
 ### How automatic headroom works
 
@@ -461,7 +436,7 @@ The Playlist Manager creates, edits, imports and exports playlists. Open it from
 
 ## Managing playlists
 
-The list shows all playlists: the Default playlist, the ordinary playlists, and the auto-playlists with a funnel icon. Select a playlist and use the buttons:
+The list shows all playlists: the Default playlist, the ordinary playlists and the auto-playlists. Select a playlist and use the buttons:
 
 - **New playlist...:** Creates an ordinary playlist, to be filled by hand. (Ctrl+N)
 - **New auto-playlist...:** Creates an auto-playlist that fills itself from rules.
@@ -537,8 +512,6 @@ An auto-playlist has the general settings of every playlist ({1}, {2}, {3} and {
 
 Properties edits the tags and cover of music files, and shows their technical details and play statistics. Open it from the main menu (Tools), by right-clicking tracks in the library or the playlist, or with Alt+Enter.
 
-The window can be resized or maximized: the file list, the fields, the Comment box and the Inspector grow with it, and it remembers its size. On a small screen the Tags page scrolls.
-
 ![Properties: the Tags tab](35-properties){1=20,60 2=46,9.1 3=69.3,18.9 4=95,15 5=70.5,94}
 
 ## File list
@@ -563,7 +536,7 @@ The tabs {2} switch between the tags and the Inspector.
 
 ![Properties: the Inspector tab](36-properties-inspector)
 
-The Inspector shows the technical details of the files; nothing can be changed here.
+The Inspector shows the technical details of the files.
 
 - **One track:** The audio format, the file (size, location, date added), the play statistics and every tag exactly as it is stored in the file.
 - **Several tracks:** A summary: the number of tracks, their total time and size, the formats, the folders, album artist, album, year and genre, how many have ReplayGain, and the play statistics. Where the tracks differ, the most frequent values are listed with their counts.
@@ -582,7 +555,7 @@ Open it for a selection with Tools > Check tag consistency in the right-click me
 - **Names:** Composers with the same surname that are written in more than one way, side by side with the number of tracks of each: *Johann Sebastian Bach (311) | J. S. Bach (48)*. For artists and genres: names that are the same once capitals, accents, spaces and punctuation are left out, such as *Dvorak* and *Dvořák*.
 - **Not every line is a mistake:** A gap can be an album of which only some tracks are there, and two composers can share a surname.
 - **Filter:** The box at the top right shows the findings of one kind, with the number of each.
-- **Order:** Click a column heading to sort by it, and again to reverse; Sort by in the right-click menu does the same. Sorted by Finding, all lines of one album are together.
+- **Order:** Click a column heading to sort by it, and again to reverse; Sort by in the right-click menu does the same.
 - **Open in Properties:** Double-click a line (or press Enter) to open its files in Properties, where they are changed and saved as usual. Several lines can be selected with Ctrl or Shift and opened together.
 - **Open folder:** Shows the folder of the selected line in Explorer; also in the right-click menu.
 - **Check again:** Reads the same part of the library anew.
@@ -597,15 +570,13 @@ Each of the five bands (bass, low mid, mid, high mid and treble) has its own fre
 
 - {1} **Presets:** Shows the preset in use: its name, "Flat" when all bands are at 0 dB, or "Custom" for a setting that isn't saved. Click it to choose a preset or Flat, or to save, rename or delete a preset. A preset doesn't switch the tone control on or off.
 - {2} **Enable:** Turns the tone control on or off. When it's off, it's out of the signal path completely and playback stays bit-perfect.
-- {3} **The curve:** Shows what the five bands do together, from 20 Hz to 20 kHz, with a dot for each band that is set. When the tone control is off, the curve is grey.
+- {3} **The curve:** Shows what the five bands do together, from 20 Hz to 20 kHz, with a dot for each band that is set.
 - {4} **Level line:** A boost raises the peaks of the music. With Headroom set to Automatic (Preferences > Volume), the level is lowered just enough to keep them from clipping, and this line says by how much: "Level lowered by 1.4 dB to avoid clipping".
 - {5} **Frequency:** The centre frequency of each band.
 - {6} **Width:** How wide a middle band works around its frequency; click the word under the frequency to change it: Narrow (about one octave), Normal (about two) or Wide (about three). Bass and treble have no width.
 - {7} **Gain:** Up to ±10.0 dB per band; 0 dB leaves a band out. Scroll the mouse wheel over a slider, or use the arrow keys when it has the focus.
 
-A change glides in, so there is never a click while the music plays.
-
-When DSD goes out as DSD, the tone control and the volume control don't apply. The Tone Control window then says "disabled for DSD" in its title and its controls are greyed out.
+When DSD goes out as DSD, the tone control and the volume control don't apply.
 
 # ReplayGain scanner
 
@@ -625,7 +596,7 @@ While it runs, the window shows the album being scanned and how far it is {1}, t
 What counts as an album:
 
 - **Albums:** Always scanned complete, so the album gain is right. An album is the tracks of one folder with the same album and album artist.
-- **Tracks without an album tag:** These don't count as an album: each is measured on its own and gets a track gain only (the results and the log say so). In Album mode such a track plays with its track gain.
+- **Tracks without an album tag:** These don't count as an album: each is measured on its own and gets a track gain only. In Album mode such a track plays with its track gain.
 
 ## Scan results
 
@@ -641,7 +612,7 @@ Sometimes an album belongs in more than one place: under the composer and under 
 
 ## What is a Virtual Folder?
 
-A Virtual Folder is a small link file (`.aullink`) inside a library folder that shows the contents of one or more other folders. It opens right inside the library tree, as if the music were stored there; it is shown with a link icon.
+A Virtual Folder is a small link file (`.aullink`) inside a library folder that shows the contents of one or more other folders. It opens right inside the library tree, as if the music were stored there.
 
 ## Creating and managing Virtual Folders
 
@@ -650,7 +621,7 @@ Right-click a folder in the library and choose Create Virtual Folder, or right-c
 - **Name:** The name in the library tree.
 - **Auto-find term:** The name or word to search for; press Enter to run Auto-find at once. Several searches in a row combine several artists or composers. If left empty, Auto-find uses the name.
 - **Search in:** Artist / performer, Composer, Album / title, Comment / genre and Folder name.
-- **Auto-find:** Searches the library for folders whose tracks match every word; accents are ignored. Tracks in disc sub folders (such as `CD1`) are added as their album folder. New folders are added to the list and selected, so they are easy to check.
+- **Auto-find:** Searches the library for folders whose tracks match every word; accents are ignored. Tracks in disc sub folders (such as `CD1`) are added as their album folder.
 - **Add folder...:** Choose a folder by hand, or drag folders from Windows Explorer into the list.
 - **Open folder:** Shows the selected folder in Explorer.
 - **Remove:** Removes the selected folders from the list (Del). The folders themselves are not changed.
@@ -668,15 +639,13 @@ The Cover Art Viewer shows an album's cover at full size. To open it, click the 
 
 ![The Cover Art Viewer](40-cover-viewer)
 
-The cover is shown as large as the window allows, with the format of the track below it. If the album folder holds more images (a back cover, booklet scans in a *Scans* folder), click, right-click, scroll the mouse wheel or use the arrow keys to step through them; Home and End go to the first and the last. The embedded cover comes first, unless the folder has its own front cover.
+The cover is shown as large as the window allows. If the album folder holds more images (a back cover, booklet scans in a *Scans* folder), click, right-click, scroll the mouse wheel or use the arrow keys to step through them; Home and End go to the first and the last. The embedded cover comes first, unless the folder has its own front cover.
 
 # Artist Info
 
 Artist Info shows a biography and a picture of an artist. To open it, click an artist, performer or composer in the banner.
 
 ![Artist Info](41-artist-info)
-
-Next to the biography and the picture, it says how many albums and tracks of the artist are in the library.
 
 - **Sources:** The information comes from Last.fm, Wikipedia and TheAudioDB; the artist's name is sent to these services. What comes back is kept in the Data folder, so it's there at once next time.
 - **Biography:** The introduction of the artist's English Wikipedia article, or Last.fm's text when a free Last.fm API key is entered in Preferences > System > Internet. The line under the text names the source; a click on it opens that page.
@@ -764,13 +733,13 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 
 ![The log window](22-log)
 
-- **Show log:** Main menu > Tools > Show log... (or Ctrl+L). Warnings and errors are marked. The buttons Copy, Save to file and Clear work on the whole log.
+- **Show log:** Main menu > Tools > Show log... (or Ctrl+L).
 - **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
 - **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System > Log): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
 - **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, or a damaged file.
 - **Black or flickering areas in a window:** Turn off the setting Use the graphics card (Preferences > System), and please report the graphics card and its driver version.
-- **Debug Queue (Ctrl+D):** Shows what the player is doing: the play queue, the next track and the engine's state. Useful when reporting a problem.
+- **Debug Play Queue (Ctrl+D):** The tracks in the order they will play, also with shuffle on. A triangle marks the playing track and the next sign the track that follows. Useful when reporting a problem.
 - **ShutdownTraceLog.txt:** Only written next to the program when an error occurs while it closes. Please include it and the log when reporting a problem.
 - **HangReport_<date>.txt:** Written next to the program when the window stops responding for 5 seconds. If it stays frozen, end it in the Task Manager; the report is already written. Please include it when reporting a freeze.
 

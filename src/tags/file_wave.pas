@@ -85,7 +85,8 @@ type
 implementation
 
 uses
-  CommonFunctions, AuAudioTypes;   // LongPath (paths of 260 characters and more)
+  CommonFunctions, ALReaderWAV,    // WavDataBytes (files of more than 4 GB)
+  AuAudioTypes;   // LongPath (paths of 260 characters and more)
 
 const
   MAX_WAV_ID3_SIZE  = 64 * 1024 * 1024; // 64 MB safety cap for embedded ID3 chunk
@@ -150,6 +151,13 @@ begin
   Result := (WAVData.RIFFHeader = 'RIFF') and (WAVData.WAVEHeader = 'WAVE');
 end;
 
+// RF64: a WAV file of more than 4 GB, its sizes as 64-bit numbers in a
+// 'ds64' chunk. Read, never rewritten.
+function HeaderIsRf64(const WAVData: WAVHeader): boolean;
+begin
+  Result := (WAVData.RIFFHeader = 'RF64') and (WAVData.WAVEHeader = 'WAVE');
+end;
+
 function TWaveReader.LoadFromFile(const AFileName: Tfilename): boolean;
 var
   fStream: TStream;
@@ -158,6 +166,8 @@ var
   Chunk: ChunkHeader;
   FmtReadBytes: Int64;
   TagCopySize: Int64;
+  Ds64Data: Int64;
+  Ds64Buf: array[0..15] of Byte;
 
   // Case-insensitive chunk finder with printable FourCC
   // validation and missing-pad-byte recovery on odd-sized chunks!
@@ -180,7 +190,11 @@ var
       if SameText(ChunkStr, aChunk) then
         Exit(True);
 
-      UnpaddedEnd := fStream.Position + Int64(Chunk.ChunkSize);
+      // the data chunk of a file of more than 4 GB is as long as it really is
+      if SameText(ChunkStr, 'data') then
+        UnpaddedEnd := fStream.Position + WavDataBytes(Chunk.ChunkSize, fStream.Position, fFileSize, Ds64Data)
+      else
+        UnpaddedEnd := fStream.Position + Int64(Chunk.ChunkSize);
       if (UnpaddedEnd < fStream.Position) or (UnpaddedEnd > fFileSize) then
         Exit(False);
 
@@ -216,6 +230,7 @@ begin
   SampleNumber   := 0;
   FPointerToID3  := 0;
   FTagTruncated  := False;
+  Ds64Data       := 0;
 
   if Assigned(fTags) then
     FreeAndNil(fTags);
@@ -233,8 +248,20 @@ begin
       if fStream.Read(WaveH, SizeOf(WaveH)) < SizeOf(WaveH) then
         Exit(False);
 
-      if not HeaderIsValid(WaveH) then
+      if not (HeaderIsValid(WaveH) or HeaderIsRf64(WaveH)) then
         Exit(False);
+
+      // RF64: the real size of the sound
+      if HeaderIsRf64(WaveH) then
+      begin
+        fStream.Position := 12;
+        if FindChunkCI('ds64') and (Chunk.ChunkSize >= 16) and (fStream.Read(Ds64Buf, 16) = 16) then
+        begin
+          Move(Ds64Buf[8], Ds64Data, 8);
+          if Ds64Data < 0 then
+            Ds64Data := 0;
+        end;
+      end;
 
       // 1. Find the FORMAT chunk
       fStream.Position := 12;
@@ -252,11 +279,12 @@ begin
       if FindChunkCI('data') then
       begin
         DataPos := fStream.Position;
-        // Clamp SampleNumber if header size is $FFFFFFFF or exceeds file length
-        if (Chunk.ChunkSize = $FFFFFFFF) or ((DataPos + Int64(Chunk.ChunkSize)) > fFileSize) then
+        // The size as it really is (RF64, a header that wrapped around at
+        // 4 GB), never beyond the end of the file
+        if (Chunk.ChunkSize = $FFFFFFFF) and (Ds64Data = 0) then
           SampleNumber := fFileSize - DataPos
         else
-          SampleNumber := Chunk.ChunkSize;
+          SampleNumber := WavDataBytes(Chunk.ChunkSize, DataPos, fFileSize, Ds64Data);
       end;
 
       fMediaProperty.ChannelMode := DecodeChannelNumber(fmt.ChannelNumber);

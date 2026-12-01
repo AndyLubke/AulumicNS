@@ -6,6 +6,29 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.25 (1 December 2026)
+-------------------------------------------------------------------------------
+
+File formats
+  - A cue sheet stored inside a FLAC file (its CUESHEET tag) is now read
+    too: such an album shows and plays as separate tracks, as with a cue
+    file beside it. A cue file beside the FLAC file comes first. Albums
+    already in the library are found at the next Rescan (Ctrl+F5).
+  - WAV files of more than 4 GB now play to their end, RF64 files included.
+    The tags of an RF64 file are shown but can't be edited.
+  - Fixed: an album with a cue sheet now also shows as separate tracks when
+    its file is dragged into a playlist, added with Add files or opened
+    with Aulumic. Before, this only worked for albums in the library.
+  - A cue file can now be dragged into a playlist or chosen with Add files
+    itself: it adds the music it names.
+
+General
+  - Fixed: the Tab order in some windows.
+  - The help text was revised.
+  - The Debug Queue is now called Debug Play Queue (Main menu > Tools,
+    Ctrl+D); it now has columns and a new layout.
+
+
 Version 1.1.0.24 (30 November 2026)
 -------------------------------------------------------------------------------
 

@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, fpcunit, testregistry,
-  AuControls, AuForms, AuHelp;
+  AuControls, AuLists, AuForms, AuHelp, AuFolderPicker;
 
 type
   TTestTabOrder = class(TTestCase)
@@ -24,6 +24,7 @@ type
   published
     procedure AMessageBoxGoesFromLeftToRight;
     procedure TheHelpEndsAtItsBottomLine;
+    procedure TheFolderDialogGoesFromTheTopLeft;
   end;
 
 implementation
@@ -93,6 +94,37 @@ begin
         else if TWinControl(L[I]).TabStop then LastOther := I;
       AssertTrue('search box, topics and text exist', LastOther >= 2);
       AssertTrue('and come before the bottom line', LastOther < FirstButton);
+    finally
+      L.Free;
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TTestTabOrder.TheFolderDialogGoesFromTheTopLeft;
+var
+  F: TAuForm;
+  L: TFPList;
+  I: Integer;
+  S: string;
+begin
+  F := CreateFolderPickerDemo('Test');
+  try
+    L := TFPList.Create;
+    try
+      F.Body.GetTabOrderList(L);
+      S := '';
+      for I := 0 to L.Count - 1 do
+        if TWinControl(L[I]).TabStop then
+        begin
+          if S <> '' then S := S + ' > ';
+          if TObject(L[I]) is TAuButton then S := S + TAuButton(L[I]).Caption
+          else S := S + TObject(L[I]).ClassName;
+        end;
+      AssertEquals('up, This PC, path, list, path field, buttons',
+        'TAuIconButton > TAuIconButton > TCrumbBar > TAuListView > TAuEdit > Cancel > Select folder', S);
+      AssertTrue('the list has the focus', F.ActiveControl is TAuListView);
     finally
       L.Free;
     end;

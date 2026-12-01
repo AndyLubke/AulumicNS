@@ -243,6 +243,11 @@ type
     function  GetDuration: Double;
     procedure GetQueueSnapshot(Dest: TStrings; out CurrentIdx: Integer);
     function  QueueCount: Integer;
+    // The entry at AIndex of the play order (nil outside it)
+    function  QueueItemAt(AIndex: Integer): PQueueItem;
+    // The place in the play order of the track that follows the current one
+    // by itself (-1: none, as on the last track or with StopAfterCurrent)
+    function  NextIndex: Integer;
     function  GetCurrentItem: PQueueItem;
     procedure Update;
     procedure UpdateGapless;
@@ -435,6 +440,24 @@ end;
 function TPlaybackManager.QueueCount: Integer;
 begin
   Result := FOriginalQueue.Count;
+end;
+
+function TPlaybackManager.QueueItemAt(AIndex: Integer): PQueueItem;
+begin
+  if (AIndex >= 0) and (AIndex < FPlayQueue.Count) then
+    Result := PQueueItem(FPlayQueue[AIndex])
+  else
+    Result := nil;
+end;
+
+function TPlaybackManager.NextIndex: Integer;
+var
+  Next: PQueueItem;
+begin
+  if (FState <> psStopped) and ResolveGaplessNext(Next) then
+    Result := FPlayQueue.IndexOf(Next)
+  else
+    Result := -1;
 end;
 
 function TPlaybackManager.GetCurrentItem: PQueueItem;

@@ -511,8 +511,8 @@ begin
   FBtnUndo.ShowHint := True;
   FBtnUndo.Visible := False;
   FBtnUndo.TabOrder := 28;
-  FBtnSave.TabOrder := 30;
-  FBtnCancel.TabOrder := 31;
+  FBtnCancel.TabOrder := 30;
+  FBtnSave.TabOrder := 31;
   Layout;
 
   AllowDropFiles := True;

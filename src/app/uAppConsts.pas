@@ -141,7 +141,7 @@ const
   DEFAULT_FORM_HEIGHT         = MIN_FORM_HEIGHT;
   DEFAULT_LPANEL_WIDTH        = 400;
 
-  FORM_DEBUG_WIDTH            = 400;
+  FORM_DEBUG_WIDTH            = 520;
   FORM_DEBUG_HEIGHT           = 600;
 
   // Minimum dimensions for the Virtual Folder (Alias) Editor

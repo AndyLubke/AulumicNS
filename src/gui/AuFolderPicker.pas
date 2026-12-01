@@ -132,14 +132,12 @@ begin
   FBtnUp.IconSize := 16;
   FBtnUp.Hint := 'Up one folder (Backspace)';
   FBtnUp.OnClick := @UpClick;
-  FBtnUp.TabOrder := 5;
   FBtnHome := TAuIconButton.Create(Self);
   FBtnHome.Parent := Body;
   FBtnHome.Icon := icHome;
   FBtnHome.IconSize := 16;
   FBtnHome.Hint := 'This PC (Alt+Home)';
   FBtnHome.OnClick := @HomeClick;
-  FBtnHome.TabOrder := 6;
 
   FCrumb := TCrumbBar.Create(Self);
   FCrumb.Parent := Body;
@@ -150,7 +148,6 @@ begin
   FPathEdit := AddEdit(Self, 20, 20, 400);
   FPathEdit.Placeholder := 'Folder path';
   FPathEdit.OnChange := @PathChange;
-  FPathEdit.TabOrder := 1;
 
   FList := TAuListView.Create(Self);
   FList.Parent := Body;
@@ -164,16 +161,22 @@ begin
   FList.OnCellClick := @ListCellClick;
   FList.OnSelChange := @ListSel;
   FList.OnKeyDown := @ListKey;
-  FList.TabOrder := 0;
 
   FInfo := AddLabel(Self, '', 24, 0, 300);
 
   FCancel := AddButton(Self, 'Cancel', 0, 0, 96);
   FCancel.ModalResult := mrCancel;
-  FCancel.TabOrder := 4;
   FOk := AddButton(Self, 'Select folder', 0, 0, 130, bkPrimary, @OkClick);
-  FOk.TabOrder := 3;
   DefaultButton := FOk;
+  { the Tab key reads the window from the top left: the two buttons and the
+    path above the list, the list, the path field, then the buttons below }
+  FBtnUp.TabOrder := 0;
+  FBtnHome.TabOrder := 1;
+  FCrumb.TabOrder := 2;
+  FList.TabOrder := 3;
+  FPathEdit.TabOrder := 4;
+  FCancel.TabOrder := 5;
+  FOk.TabOrder := 6;
   ActiveControl := FList;
   Layout;
   if ADemo then Exit;

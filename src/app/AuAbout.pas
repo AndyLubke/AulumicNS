@@ -286,6 +286,7 @@ begin
   FTabs.AddTab('About');
   FTabs.AddTab('Licences');
   FTabs.OnChange := @TabChange;
+  FTabs.TabOrder := 0;    // made after the page, read before it
   FNotices := TAuMemo.Create(Self);
   FNotices.Parent := Body;
   FNotices.ReadOnly := True;

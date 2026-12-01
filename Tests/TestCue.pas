@@ -32,6 +32,7 @@ type
     procedure ASheetWithOneFilePerTrackHasNoImage;
     procedure ThePathOfACueTrack;
     procedure SheetsThatAreNotRight;
+    procedure ASheetInsideAFile;
     procedure DamagedSheetsAreReadWithoutAFault;
   end;
 
@@ -61,6 +62,15 @@ type
     procedure ATrackWithoutItsSheetIsRefused;
     procedure ReplayGainComesFromTheSheet;
     procedure TheScannerLeavesCueTracksOut;
+    procedure AFlacWithItsSheetInsideShowsAsItsTracks;
+    procedure ACueFileBesideItWins;
+    procedure AnExistingLibraryIsLookedAtOnce;
+    // Files added to a playlist without the library (dropped, Add files)
+    procedure AnAddedFileGoesInAsItsTracks;
+    procedure AnAddedFileWithoutASheetIsItself;
+    procedure SwitchedOffAnAddedFileIsItself;
+    // A cue file added itself stands for the music files it names
+    procedure ACueFileNamesItsMusicFiles;
     // The cue cases of the format test set, when the environment variable
     // AULUMIC_CUE_SET names their folder: what the library shows is written
     // to AULUMIC_CUE_LIST (a line per track). Without the variable: nothing.
@@ -79,7 +89,8 @@ type
 implementation
 
 uses
-  ALCueSheet, AuAudioTypes, ALMetadata, ALReaders, ALSourceFactory, ALAudioTypes, uAppStrings, uReplayGainScan, TestHelpers;
+  ALCueSheet, AuAudioTypes, ALMetadata, ALReaders, ALSourceFactory, ALAudioTypes, uAppStrings, uReplayGainScan,
+  AudioTag, baseTag, tag_vorbis, TestHelpers, Forms, AuPlaylistPane;
 
 const
   // three tracks in a file of ten seconds
@@ -297,12 +308,48 @@ begin
   end;
 end;
 
+procedure TTestCueSheet.ASheetInsideAFile;
+var
+  S: TCueSheet;
+  Fi: Integer;
+begin
+  // one file with several tracks: it stands for the music file, whatever
+  // name the sheet gives it
+  AssertTrue(EmbeddedCueSheet(Sheet('The name it had as a WAV file.wav'), S, Fi));
+  AssertEquals(0, Fi);
+  AssertEquals(3, Length(S.Files[Fi].Tracks));
+  // nothing, one file per track, two files with tracks: not usable
+  AssertFalse(EmbeddedCueSheet('', S, Fi));
+  AssertFalse(EmbeddedCueSheet('FILE "1.wav" WAVE'#10'TRACK 01 AUDIO'#10'INDEX 01 00:00:00'#10 +
+    'FILE "2.wav" WAVE'#10'TRACK 02 AUDIO'#10'INDEX 01 00:00:00'#10, S, Fi));
+  AssertFalse(EmbeddedCueSheet(Sheet('a.wav') + 'FILE "b.wav" WAVE'#13#10 +
+    '  TRACK 04 AUDIO'#13#10'    INDEX 01 00:00:00'#13#10'  TRACK 05 AUDIO'#13#10'    INDEX 01 00:05:00'#13#10, S, Fi));
+end;
+
 { TTestCueLibrary }
+
+// A FLAC file of ten seconds with ASheet in its CUESHEET tag
+procedure WriteFlacWithSheet(ATest: TTestCase; const AFile, ASheet: string);
+var
+  R: TTagReader;
+begin
+  WritePatternFlac(AFile, 441000);
+  R := GetFileTagsObject(AFile);
+  try
+    R.Tags.SetFrameValue('ALBUM', 'WHOLE FILE', TVorbisFrame);
+    R.Tags.SetFrameValue('CUESHEET', ASheet, TVorbisFrame);
+    ATest.AssertTrue('The sheet is saved into the file', R.UpdateFile);
+  finally
+    R.Free;
+  end;
+end;
 
 procedure TTestCueLibrary.SetUp;
 begin
   ForgetCueSheets;
   CueFilesEnabled := True;
+  CueRecheckEmbedded := False;
+  CueRecheckMinutes := 10;
   FDir   := CreateTestDir;
   FMusic := FDir + 'Music';
   FAlbum := FMusic + '\Album\';
@@ -316,6 +363,8 @@ procedure TTestCueLibrary.TearDown;
 begin
   FreeAndNil(FLib);
   CueFilesEnabled := True;
+  CueRecheckEmbedded := False;
+  CueRecheckMinutes := 10;
   ForgetCueSheets;
   RemoveTestTree(FDir);
 end;
@@ -694,6 +743,203 @@ begin
     finally
       G.Free;
     end;
+  finally
+    L.Free;
+  end;
+end;
+
+procedure TTestCueLibrary.AFlacWithItsSheetInsideShowsAsItsTracks;
+var
+  T: TTrackInfo;
+  F: string;
+begin
+  F := FAlbum + 'Album.flac';
+  ForceDirectories(FAlbum);
+  WriteFlacWithSheet(Self, F, Sheet('Album.wav'));
+  AssertTrue('The sheet is read with the tags', Pos('TRACK 02 AUDIO', ReadTrackMetadata(F, False).CueSheet) > 0);
+
+  RunScan;
+  AssertEquals('Three tracks, and nothing else', 3, FLib.GetTrackCount);
+  AssertFalse('The file itself is not a track', Has(F));
+  AssertTrue(FLib.TryGetTrack(CueTrackPath(F, 2), T));
+  AssertEquals('Noon', T.Title);
+  AssertEquals('The sheet''s album, not the file''s', 'First Light', T.Album);
+  AssertEquals('A Guest', T.Artist);
+  AssertEquals('0:04', T.DurationStr);
+
+  RunScan;
+  AssertFalse('A second scan changes nothing', FLastChange);
+  AssertEquals(3, FLib.GetTrackCount);
+
+  // its tracks together are the file, and each is read through the file
+  CheckTracksAreTheFile(Self, F, [1, 2, 3]);
+  AssertEquals('Night', ReadTrackMetadata(CueTrackPath(F, 3), False).Title);
+  AssertEquals('Not handed on with a track', '', ReadTrackMetadata(CueTrackPath(F, 3), False).CueSheet);
+
+  // switched off: one file again
+  CueFilesEnabled := False;
+  ForgetCueSheets;
+  RunScan;
+  AssertEquals(1, FLib.GetTrackCount);
+  AssertTrue(Has(F));
+end;
+
+procedure TTestCueLibrary.ACueFileBesideItWins;
+var
+  T: TTrackInfo;
+  F: string;
+begin
+  F := FAlbum + 'Album.flac';
+  ForceDirectories(FAlbum);
+  WriteFlacWithSheet(Self, F, StringReplace(Sheet('Album.wav'), 'Morning', 'From inside the file', []));
+  WriteCue('Album.cue', Sheet('Album.flac'));
+  RunScan;
+  AssertEquals(3, FLib.GetTrackCount);
+  AssertTrue(FLib.TryGetTrack(CueTrackPath(F, 1), T));
+  AssertEquals('From the cue file beside it', 'Morning', T.Title);
+  AssertEquals('Morning', ReadTrackMetadata(CueTrackPath(F, 1), False).Title);
+end;
+
+// A library that knows the file as one track (made with cue files switched
+// off, or before sheets in tags were read): the scan marked for it finds
+// the sheet, a scan without the mark does not open unchanged files
+procedure TTestCueLibrary.AnExistingLibraryIsLookedAtOnce;
+var
+  F: string;
+begin
+  F := FAlbum + 'Album.flac';
+  ForceDirectories(FAlbum);
+  WriteFlacWithSheet(Self, F, Sheet('Album.wav'));
+  CueFilesEnabled := False;
+  RunScan;
+  AssertEquals(1, FLib.GetTrackCount);
+
+  CueFilesEnabled := True;
+  ForgetCueSheets;
+  RunScan;
+  AssertEquals('An unchanged file is not opened', 1, FLib.GetTrackCount);
+
+  // marked, but the file is shorter than a whole album would be
+  CueRecheckEmbedded := True;
+  RunScan;
+  AssertEquals(1, FLib.GetTrackCount);
+  AssertFalse('The mark is taken away by the scan', CueRecheckEmbedded);
+
+  CueRecheckEmbedded := True;
+  CueRecheckMinutes := 0;
+  RunScan;
+  AssertEquals('Found by the scan that looks', 3, FLib.GetTrackCount);
+  AssertFalse(Has(F));
+  AssertTrue(Has(CueTrackPath(F, 2)));
+  AssertFalse(CueRecheckEmbedded);
+end;
+
+// The titles of the entries a playlist pane makes of AFile, joined by ' | '
+function AddedTitles(const AFile: string; out AFirstPath: string): string;
+var
+  F: TForm;
+  P: TPlaylistPane;
+  L: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  AFirstPath := '';
+  F := TForm.CreateNew(nil);
+  L := TStringList.Create;
+  try
+    F.SetBounds(0, 0, 800, 600);
+    P := TPlaylistPane.Create(F);
+    P.Parent := F;
+    P.SetBounds(0, 0, 800, 600);
+    L.Add(AFile);
+    P.AddFiles(L);
+    for I := 0 to P.EntryCount - 1 do
+    begin
+      if I > 0 then Result := Result + ' | ';
+      Result := Result + P.Entry(I).Title;
+    end;
+    if P.EntryCount > 0 then AFirstPath := P.Entry(0).FilePath;
+  finally
+    L.Free;
+    F.Free;
+  end;
+end;
+
+procedure TTestCueLibrary.AnAddedFileGoesInAsItsTracks;
+var
+  First: string;
+  L: TStringList;
+begin
+  WriteTestWav(FAlbum + 'Album.wav', 441000);
+  WriteCue('Album.cue', Sheet('Album.wav'));
+  AssertEquals('Morning | Noon | Night', AddedTitles(FAlbum + 'Album.wav', First));
+  AssertEquals('the first entry is the sheet''s first track', CueTrackPath(FAlbum + 'Album.wav', 1), First);
+  L := TStringList.Create;
+  try
+    AssertEquals('three tracks', 3, CueTrackPathsOf(FAlbum + 'Album.wav', L));
+    AssertEquals(CueTrackPath(FAlbum + 'Album.wav', 3), L[2]);
+    L.Clear;
+    AssertEquals('a track is not split again', 0, CueTrackPathsOf(CueTrackPath(FAlbum + 'Album.wav', 2), L));
+  finally
+    L.Free;
+  end;
+end;
+
+procedure TTestCueLibrary.AnAddedFileWithoutASheetIsItself;
+var
+  First: string;
+begin
+  WriteTestWav(FAlbum + 'Album.wav', 441000);
+  AssertEquals('its file name as the title', 'Album', AddedTitles(FAlbum + 'Album.wav', First));
+  AssertEquals(FAlbum + 'Album.wav', First);
+end;
+
+procedure TTestCueLibrary.SwitchedOffAnAddedFileIsItself;
+var
+  First: string;
+begin
+  WriteTestWav(FAlbum + 'Album.wav', 441000);
+  WriteCue('Album.cue', Sheet('Album.wav'));
+  CueFilesEnabled := False;
+  AddedTitles(FAlbum + 'Album.wav', First);
+  AssertEquals(FAlbum + 'Album.wav', First);
+end;
+
+procedure TTestCueLibrary.ACueFileNamesItsMusicFiles;
+var
+  L: TStringList;
+begin
+  L := TStringList.Create;
+  try
+    WriteTestWav(FAlbum + 'Album.wav', 441000);
+    WriteCue('Album.cue', Sheet('Album.wav'));
+    AssertEquals('the image', 1, CueMusicFilesOf(FAlbum + 'Album.cue', L));
+    AssertEquals(FAlbum + 'Album.wav', L[0]);
+    AssertEquals('a file that is in the list already is not added again', 0,
+      CueMusicFilesOf(FAlbum + 'Album.cue', L));
+
+    // the sheet names another extension than the file has
+    L.Clear;
+    WriteCue('Other.cue', Sheet('Album.flac'));
+    AssertEquals('by its name without the extension', 1, CueMusicFilesOf(FAlbum + 'Other.cue', L));
+    AssertEquals(FAlbum + 'Album.wav', L[0]);
+
+    // one file per track: the files in the sheet's order
+    L.Clear;
+    WriteTestWav(FAlbum + 'b.wav', 4410);
+    WriteTestWav(FAlbum + 'a.wav', 4410);
+    WriteCue('Tracks.cue',
+      'FILE "b.wav" WAVE'#13#10'  TRACK 01 AUDIO'#13#10'    INDEX 01 00:00:00'#13#10 +
+      'FILE "a.wav" WAVE'#13#10'  TRACK 02 AUDIO'#13#10'    INDEX 01 00:00:00'#13#10 +
+      'FILE "gone.wav" WAVE'#13#10'  TRACK 03 AUDIO'#13#10'    INDEX 01 00:00:00'#13#10);
+    AssertEquals('two of the three are there', 2, CueMusicFilesOf(FAlbum + 'Tracks.cue', L));
+    AssertEquals(FAlbum + 'b.wav', L[0]);
+    AssertEquals(FAlbum + 'a.wav', L[1]);
+
+    L.Clear;
+    AssertEquals('no such cue file', 0, CueMusicFilesOf(FAlbum + 'Nothing.cue', L));
+    CueFilesEnabled := False;
+    AssertEquals('cue files switched off', 0, CueMusicFilesOf(FAlbum + 'Album.cue', L));
   finally
     L.Free;
   end;

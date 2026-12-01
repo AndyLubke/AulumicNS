@@ -124,6 +124,9 @@ type
     AsioDriverID        : string;    // is the one of the chosen interface
     WatchFolders        : boolean;
     ReadCueFiles        : boolean;   // a music file with a cue sheet shows as the sheet's tracks
+    // a scan has looked into the FLAC files the library knew for a cue sheet
+    // in their tags (False: the next scan does)
+    CueEmbeddedChecked  : boolean;
     // Where Preferences was left, until the program closes (not stored): the
     // page, and the cards that are open (ids, comma separated)
     PrefsPage           : integer;
@@ -302,6 +305,7 @@ const
   KEY_ASIO_DRIVER         = 'AsioDriverID';
   KEY_WATCH_FOLDERS       = 'WatchFolders';
   KEY_READ_CUE_FILES      = 'ReadCueFiles';
+  KEY_CUE_EMBEDDED_CHECKED = 'CueEmbeddedChecked';
   KEY_RG_SCAN_THREADS     = 'ReplayGainScanThreads';
   KEY_ALWAYS_SAVE_LOG     = 'AlwaysSaveLog';
   KEY_DETAILED_LOG        = 'DetailedLog';
@@ -844,6 +848,7 @@ begin
   // on by default (network folders are never watched)
   Data.WatchFolders := FIniFile.ReadBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, True);
   Data.ReadCueFiles := FIniFile.ReadBool(SEC_LIBRARY, KEY_READ_CUE_FILES, True);
+  Data.CueEmbeddedChecked := FIniFile.ReadBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, False);
   Data.RGScanThreads := FIniFile.ReadInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, 1);
   Data.AlwaysSaveLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, False);
   Data.DetailedLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_DETAILED_LOG, False);
@@ -1227,6 +1232,7 @@ begin
   FIniFile.WriteString(SEC_AUDIO, KEY_ASIO_DRIVER,  Data.AsioDriverID);
   FIniFile.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
   FIniFile.WriteBool(SEC_LIBRARY, KEY_READ_CUE_FILES, Data.ReadCueFiles);
+  FIniFile.WriteBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, Data.CueEmbeddedChecked);
   FIniFile.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);

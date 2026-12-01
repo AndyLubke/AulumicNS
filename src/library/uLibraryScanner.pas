@@ -51,6 +51,9 @@ type
     FTextPool         : TDbStrPool;
     FCleanTexts       : array of string;
     FIsRefresh        : boolean;
+    // this scan looks into the long FLAC files it knows for a cue sheet in
+    // their tags (ALCueSheet.CueRecheckEmbedded at its start)
+    FRecheckCue       : boolean;
     FExistingDBRef    : TList;
     FHasChanges       : boolean;
     FTracksAdded      : integer;
@@ -969,6 +972,25 @@ begin
                       FLock.Leave;
                     end;
 
+                    // Once (FRecheckCue): a long FLAC file the library knows
+                    // as one track may carry a cue sheet in its tags
+                    if CanCloneExisting and FRecheckCue and IsFlacFile(SR.Name) and
+                       (StrToIntDef(Copy(ClonedTrack^.DurationStr, 1, Pos(':', ClonedTrack^.DurationStr) - 1), 0) >= CueRecheckMinutes) then
+                    begin
+                      FTempMeta := ReadTrackTextTags(FullPath);
+                      if (FTempMeta.CueSheet <> '') and EmbeddedCueSheet(FTempMeta.CueSheet, CueSheet, CueFileIdx) then
+                      begin
+                        FTempMeta := Default(TAudioMetadata);
+                        Dispose(ClonedTrack);
+                        ClonedTrack := nil;
+                        ForgetCueSheets;
+                        ScanCueTracks(FullPath, CueSheet, CueFileIdx, FileTime, FileSize);
+                        RateLimitThreadUI(Self, FLastUITick, @SyncProgress);
+                        Continue;
+                      end;
+                      FTempMeta := Default(TAudioMetadata);
+                    end;
+
                     if CanCloneExisting then
                     begin
                       if ClonedTrack^.FileSize = 0 then
@@ -1032,6 +1054,22 @@ begin
                     Dec(FTracksModified);
                   if ScanRootGone(CleanDir) then
                     CarryOverSingle(FullPath);
+                  Continue;
+                end;
+
+                // A FLAC file that carries a cue sheet in its tags, and that
+                // no cue file beside it splits: its tracks, not the file
+                if CueFilesEnabled and (FTempMeta.CueSheet <> '') and
+                   EmbeddedCueSheet(FTempMeta.CueSheet, CueSheet, CueFileIdx) then
+                begin
+                  FTempMeta := Default(TAudioMetadata);
+                  if CountedAsAdded then
+                    Dec(FTracksAdded)
+                  else
+                    Dec(FTracksModified);
+                  ForgetCueSheets;
+                  ScanCueTracks(FullPath, CueSheet, CueFileIdx, FileTime, FileSize);
+                  RateLimitThreadUI(Self, FLastUITick, @SyncProgress);
                   Continue;
                 end;
 
@@ -1175,6 +1213,7 @@ begin
   FScannedFolderCount := 0;
   // (a repair empties the cache anyway)
   FThumbUpgrade       := FIsRefresh and not ThumbCacheIsCurrent;
+  FRecheckCue         := FIsRefresh and CueFilesEnabled and CueRecheckEmbedded;
 
   OfflineRoots := TStringList.Create;
   try
@@ -1346,7 +1385,13 @@ begin
 
       // every folder was there and read: the cache is complete at this size
       if (not Terminated) and (FRootsOffline.Count = 0) and (FRootsLost.Count = 0) then
+      begin
         MarkThumbCacheCurrent;
+        // ... and every file was looked at for a cue sheet of its own (a
+        // rebuild reads all tags anyway)
+        if FRecheckCue or not FIsRefresh then
+          CueRecheckEmbedded := False;
+      end;
 
     except
       // Swallowed (never kill the thread), but the scan is flagged as

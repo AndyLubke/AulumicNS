@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, uPlaybackManager,
-  uAppConsts, uAppStrings, uAudioUtils;
+  uAppConsts, uAppStrings, uAudioUtils, AuAudioTypes, uLibraryTypes, AuDebugQueue;
 
 type
   TTestPlaybackQueue = class(TTestCase)
@@ -52,6 +52,10 @@ type
     procedure StopAfterStopsAtTheEndOfTheTrackOnce;
     procedure StopAfterOnTheLastTrackNamesNoNext;
     procedure StopAfterWithRepeatOneNamesTheSameTrack;
+    // The Debug Play Queue window
+    procedure TheNextIndexIsTheTrackThatFollows;
+    procedure AQueueRowNamesTheTrackAsTheLibraryKnowsIt;
+    procedure TheStateLineSaysWhatThePlayerDoes;
   private
     FStopAfterChanges: Integer;       // how often OnStopAfterChange came
     FStoppedAfterCalls: Integer;
@@ -59,6 +63,8 @@ type
     procedure StopAfterChanged(Sender: TObject);
     procedure StoppedAfter(ANextTrackId: Integer);
     function NewList(ASkipId: Integer): TList;
+    // the library of AQueueRowNamesTheTrackAsTheLibraryKnowsIt
+    function OneTrackLibrary(const APath: string; out ATrack: TTrackInfo): Boolean;
   end;
 
   { TTestSampleRateFamily }
@@ -167,6 +173,82 @@ begin
   FManager.TrackEnded;
   AssertTrue('It stops although the track repeats', FManager.State = psStopped);
   AssertEquals('Play would start the same track (the second)', 2, FStoppedAfterNext);
+end;
+
+procedure TTestPlaybackQueue.TheNextIndexIsTheTrackThatFollows;
+var
+  I: Integer;
+begin
+  FillQueue(2, 3);
+  AssertEquals('stopped: nothing follows', -1, FManager.NextIndex);
+  FManager.AssumePaused(1);
+  AssertEquals('the third track follows the second', 2, FManager.NextIndex);
+  AssertEquals('the entry at that place', TrackFileName(1, 3),
+    ExtractFileName(FManager.QueueItemAt(2)^.FilePath));
+  AssertTrue('no entry outside the queue', (FManager.QueueItemAt(-1) = nil) and (FManager.QueueItemAt(6) = nil));
+  FManager.StopAfterCurrent := True;
+  AssertEquals('stop after this track: nothing follows', -1, FManager.NextIndex);
+  FManager.StopAfterCurrent := False;
+  for I := 1 to 3 do
+    if FManager.RepeatMode <> rmOne then FManager.ToggleRepeat;
+  AssertEquals('repeat one track: the same again', 1, FManager.NextIndex);
+  for I := 1 to 3 do
+    if FManager.RepeatMode <> rmOff then FManager.ToggleRepeat;
+  FManager.AssumePaused(5);
+  AssertEquals('the last track: nothing follows', -1, FManager.NextIndex);
+end;
+
+function TTestPlaybackQueue.OneTrackLibrary(const APath: string; out ATrack: TTrackInfo): Boolean;
+begin
+  ATrack := Default(TTrackInfo);
+  Result := True;
+  if APath = 'D:\Music\known.flac' then
+  begin
+    ATrack.Artist := 'Some Artist';
+    ATrack.Title := 'Some Title';
+  end
+  else if APath = 'D:\Music\no artist.flac' then
+    ATrack.Title := 'Only a Title'
+  else if APath = CueTrackPath('D:\Music\Album.flac', 3) then
+  begin
+    ATrack.Artist := 'Cue Artist';
+    ATrack.Title := 'Third';
+  end
+  else
+    Result := False;
+end;
+
+procedure TTestPlaybackQueue.AQueueRowNamesTheTrackAsTheLibraryKnowsIt;
+begin
+  AssertEquals('Some Artist - Some Title', QueueTrackText('D:\Music\known.flac', @OneTrackLibrary));
+  AssertEquals('Only a Title', QueueTrackText('D:\Music\no artist.flac', @OneTrackLibrary));
+  AssertEquals('Cue Artist - Third', QueueTrackText(CueTrackPath('D:\Music\Album.flac', 3), @OneTrackLibrary));
+  AssertEquals('a file the library does not know: its name', 'other.flac',
+    QueueTrackText('D:\Music\other.flac', @OneTrackLibrary));
+  AssertEquals('a cue track the library does not know: the file and the number', 'Image.flac (track 7)',
+    QueueTrackText(CueTrackPath('D:\Music\Image.flac', 7), @OneTrackLibrary));
+  AssertEquals('no library', 'known.flac', QueueTrackText('D:\Music\known.flac', nil));
+end;
+
+procedure TTestPlaybackQueue.TheStateLineSaysWhatThePlayerDoes;
+var
+  S: string;
+begin
+  FillQueue(2, 3);
+  S := QueueStateText(FManager);
+  AssertEquals('stopped', 1, Pos('Stopped', S));
+  AssertTrue('the number of tracks: ' + S, Pos('6 tracks', S) > 0);
+  AssertTrue('shuffle: ' + S, Pos('Shuffle: off', S) > 0);
+  AssertTrue('repeat: ' + S, Pos('Repeat: off', S) > 0);
+  AssertEquals('no stop wish: ' + S, 0, Pos('Stops after', S));
+  FManager.AssumePaused(1);
+  SetShuffle(smAlbum);
+  FManager.StopAfterCurrent := True;
+  S := QueueStateText(FManager);
+  AssertEquals('paused', 1, Pos('Paused', S));
+  AssertTrue('the place counted from 1: ' + S, Pos(Format('%d of 6', [FManager.CurrentIndex + 1]), S) > 0);
+  AssertTrue('shuffle: ' + S, Pos('Shuffle: albums', S) > 0);
+  AssertTrue('the stop wish: ' + S, Pos('Stops after this track', S) > 0);
 end;
 
 procedure TTestPlaybackQueue.TearDown;
