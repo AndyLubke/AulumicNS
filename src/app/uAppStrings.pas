@@ -316,7 +316,7 @@ const
   // General open / save dialog filters
   // ===========================================================================
   DIALOG_FILTER_PLAYLISTS     = 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8';
-  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff';
+  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff;*.cue';
 
   // ===========================================================================
   // ARTIST INFO & COVER ART POPUP HINTS (AuArtistInfo / AuCoverViewer)

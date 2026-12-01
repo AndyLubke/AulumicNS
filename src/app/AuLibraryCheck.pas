@@ -262,8 +262,9 @@ begin
   FFilter.TabOrder := 0;
   FList.TabOrder := 1;
   FBtnAgain.TabOrder := 2;
-  FBtnOpen.TabOrder := 3;
-  FBtnClose.TabOrder := 4;
+  FBtnFolder.TabOrder := 3;
+  FBtnOpen.TabOrder := 4;
+  FBtnClose.TabOrder := 5;
   Layout;
   UpdateState;
 end;

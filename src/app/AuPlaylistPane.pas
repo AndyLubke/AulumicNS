@@ -318,7 +318,7 @@ function ArtistOnlyAddsNames(const AArtist, AAlbumArtist: string): Boolean;
 implementation
 
 uses
-  LazUTF8, DateUtils, uInputBlock, AuAudioTypes, ALMetadata, uAudioUtils, uMetaUtils, uUserStatsManager, uTagParser, uPlaylistRows, uPlaylistFormat, uAppStrings;
+  LazUTF8, DateUtils, uInputBlock, AuAudioTypes, ALCueSheet, ALMetadata, uAudioUtils, uMetaUtils, uUserStatsManager, uTagParser, uPlaylistRows, uPlaylistFormat, uAppStrings;
 
 const
   PL_EMPTY_TEXT = 'This playlist is empty.' + LineEnding +
@@ -1278,20 +1278,43 @@ end;
 
 procedure TPlaylistPane.AddFiles(Paths: TStrings; InsertAt: Integer);
 var
-  I, N: Integer;
+  I, J, N: Integer;
   New_: array of TPlEntry;
+  Parts: TStringList;
+  T: TTrackInfo;
+
+  procedure Put(const APath: string);
+  begin
+    if N >= Length(New_) then SetLength(New_, N + 64);
+    New_[N] := ReadEntry(APath);
+    Inc(N);
+  end;
+
 begin
   if FDemo then Clear;
   if (Paths = nil) or (Paths.Count = 0) or FReadOnly then Exit;
+  New_ := nil;
   SetLength(New_, Paths.Count);
   N := 0;
-  for I := 0 to Paths.Count - 1 do
-    if IsValidMusicFile(Paths[I]) then
-    begin
-      KeepWindowAlive;            // (each file is read from its drive)
-      New_[N] := ReadEntry(Paths[I]);
-      Inc(N);
-    end;
+  Parts := TStringList.Create;
+  try
+    for I := 0 to Paths.Count - 1 do
+      if IsValidMusicFile(Paths[I]) then
+      begin
+        KeepWindowAlive;            // (each file is read from its drive)
+        { a file that a cue sheet splits goes in as the sheet's tracks; a
+          file the library lists as itself has no sheet }
+        Parts.Clear;
+        if not (Assigned(FOnLookup) and FOnLookup(Paths[I], T)) then
+          CueTrackPathsOf(Paths[I], Parts);
+        if Parts.Count = 0 then
+          Put(Paths[I])
+        else
+          for J := 0 to Parts.Count - 1 do Put(Parts[J]);
+      end;
+  finally
+    Parts.Free;
+  end;
   InsertEntries(New_, N, InsertAt);
 end;
 

@@ -251,6 +251,11 @@
         <UnitName Value="TestCue"/>
       </Unit>
       <Unit>
+        <Filename Value="TestWavLarge.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestWavLarge"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestDamagedFiles.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestDamagedFiles"/>

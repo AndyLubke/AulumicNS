@@ -9,6 +9,11 @@ unit ALReaderWAV;
 
   Used by ALReaders to read WAV files.
   The file name is UTF-8 (opened as it is, no conversion).
+
+  A WAV header counts its sound in 32 bits, which ends at 4 GB. Larger files
+  are read in both forms they come in: RF64 (the header says 'RF64' and a
+  'ds64' chunk holds the sizes as 64-bit numbers), and files with an ordinary
+  header whose size wrapped around (WavDataBytes works out the real size).
 ==============================================================================}
 
 interface
@@ -46,6 +51,14 @@ type
     property DataSize: int64 read FDataSize;
   end;
 
+// How many bytes of sound the data chunk of a WAV file holds. AClaimed: the
+// size in the chunk's header; ADataStart: where the sound begins; ADs64Data:
+// the 64-bit size of an RF64 file (0: none). In a file of more than 4 GB
+// with an ordinary header the size has wrapped around: the sound then
+// reaches as many times 4 GB further as the file has room for (what lies
+// behind it - tags - is shorter than that). Never beyond the end of the file.
+function WavDataBytes(AClaimed: Cardinal; ADataStart, AFileSize, ADs64Data: Int64): Int64;
+
 implementation
 
 uses uAppStrings, Math;
@@ -55,6 +68,34 @@ const
   WAV_FORMAT_IEEE_FLOAT = $0003;
   WAV_FORMAT_EXTENSIBLE = $FFFE;
 
+function WavDataBytes(AClaimed: Cardinal; ADataStart, AFileSize, ADs64Data: Int64): Int64;
+const
+  FOUR_GB = Int64($100000000);
+var
+  Left: Int64;
+begin
+  Left := AFileSize - ADataStart;
+  if Left < 0 then
+    Left := 0;
+  if (ADs64Data > 0) and (AClaimed = $FFFFFFFF) then
+    Result := ADs64Data
+  else if AFileSize > $FFFFFFFF then
+  begin
+    if (AClaimed = $FFFFFFFF) or (AClaimed = 0) then
+      Result := Left
+    else
+    begin
+      Result := AClaimed;
+      while Result + FOUR_GB <= Left do
+        Inc(Result, FOUR_GB);
+    end;
+  end
+  else
+    Result := AClaimed;
+  if Result > Left then
+    Result := Left;
+end;
+
 constructor TWavReader.Create(const FileName: string);
 type
   TFourCC = array[0..3] of ansichar;
@@ -63,7 +104,7 @@ var
   ChunkSize: cardinal;
   RiffType: TFourCC;
   AudioFormat, SubFormatTag: word;
-  FileSizeCached, SkipBytes: int64;
+  FileSizeCached, SkipBytes, Ds64Data, Ds64Riff: int64;
   HasFmtChunk: boolean;
 begin
   inherited Create;
@@ -75,6 +116,8 @@ begin
   AudioFormat  := 0;
   SubFormatTag := 0;
   HasFmtChunk  := False;
+  Ds64Data     := 0;
+  Ds64Riff     := 0;
 
   if not AuFileExists(FileName) then
     raise Exception.Create(ERR_FILE_NOT_FOUND + ' ' + FileName);
@@ -90,7 +133,7 @@ begin
   FFileStream.ReadBuffer(ChunkSize, 4);
   FFileStream.ReadBuffer(RiffType, 4);
 
-  if (ChunkID <> 'RIFF') or (RiffType <> 'WAVE') then
+  if ((ChunkID <> 'RIFF') and (ChunkID <> 'RF64')) or (RiffType <> 'WAVE') then
     raise Exception.Create(ERR_DECODE_NOTWAV);
 
   FSampleRate := 0;
@@ -179,15 +222,22 @@ begin
     end
     else if ChunkID = 'data' then
     begin
-      FDataSize  := ChunkSize;
       FDataStart := FFileStream.Position;
-      // Clamp FDataSize if header size exceeds physical file length
-      if (FDataStart + FDataSize) > FileSizeCached then
-        FDataSize := FileSizeCached - FDataStart;
+      // the size as it really is, and never beyond the end of the file
+      FDataSize  := WavDataBytes(ChunkSize, FDataStart, FileSizeCached, Ds64Data);
       Break;
     end
     else
     begin
+      // RF64: the sizes as 64-bit numbers, in front of everything else
+      if (ChunkID = 'ds64') and (ChunkSize >= 16) and (FFileStream.Position + 16 <= FileSizeCached) then
+      begin
+        FFileStream.ReadBuffer(Ds64Riff, 8);
+        FFileStream.ReadBuffer(Ds64Data, 8);
+        if Ds64Data < 0 then
+          Ds64Data := 0;
+        FFileStream.Position := FFileStream.Position - 16;
+      end;
       // Skip odd-chunk RIFF padding byte so subsequent 'data'
       // chunk headers are never misaligned by 1 byte!
       SkipBytes := ChunkSize;

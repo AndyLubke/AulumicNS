@@ -625,6 +625,7 @@ begin
   { the library before the panes that show it }
   { before the first scan: whether cue sheets split their music files }
   CueFilesEnabled := AppSettings.Data.ReadCueFiles;
+  CueRecheckEmbedded := not AppSettings.Data.CueEmbeddedChecked;
   InitLibrary;
   StartMark('library');
   { our own title bar, drawn in the theme (first: it is the topmost control);
@@ -1321,7 +1322,7 @@ begin
   M.Add('Check tag consistency of the library...', @MnCheckTagsAll, icDocument);
   M.AddSeparator;
   M.Add('Show log...', @MnLog, icLog, 'Ctrl+L');
-  M.Add('Show Debug Queue...', @MnDebugQueue, icBug, 'Ctrl+D');
+  M.Add('Show Debug Play Queue...', @MnDebugQueue, icBug, 'Ctrl+D');
   FMainMenu.AddSeparator;
   FMainMenu.Add('Preferences...', @MnPrefs, icSettings, 'Ctrl+P');
   FMainMenu.AddSeparator;
@@ -2014,7 +2015,7 @@ end;
 procedure TMainForm.MnDebugQueue(Sender: TObject);
 begin
   if DebugQueueVisible then CloseDebugQueue
-  else ShowDebugQueue(Self, FPlayback);
+  else ShowDebugQueue(Self, FPlayback, @LibLookup);
 end;
 
 procedure TMainForm.MnPrefs(Sender: TObject);
@@ -2127,6 +2128,13 @@ begin
     { with or without the cue sheets: the folders are read again }
     CueFilesEnabled := New.ReadCueFiles;
     if Old.ReadCueFiles <> New.ReadCueFiles then ForgetCueSheets;
+    { switched on: the scan that follows also looks into the FLAC files the
+      library knows as one track }
+    if New.ReadCueFiles and not Old.ReadCueFiles then
+    begin
+      CueRecheckEmbedded := True;
+      AppSettings.Data.CueEmbeddedChecked := False;
+    end;
     if FoldersChanged or (Old.ReadCueFiles <> New.ReadCueFiles) then RequestLibraryScan(False, False);
     SaveWindowSettings;
   end;
@@ -2165,6 +2173,58 @@ end;
 
 {$IFDEF DEBUG}
 { ---- screenshot mode (debug build) ---- }
+
+{ the order of the Tab key in AForm, as tab-check.txt shows it: every control
+  the key can reach, with its place in the window, and "<< BACK" where the
+  next control lies above the one before or left of it on the same line - the
+  places to look at, since a window is read from the top left }
+procedure AppendTabCheck(const AFile, AName: string; AForm: TCustomForm);
+var
+  L: TFPList;
+  SL: TStringList;
+  I, N: Integer;
+  C: TWinControl;
+  R, Prev: TRect;
+  P, Org: TPoint;
+  T, Mark: string;
+begin
+  SL := TStringList.Create;
+  L := TFPList.Create;
+  try
+    if FileExists(AFile) then SL.LoadFromFile(AFile);
+    SL.Add('== ' + AName + ' (' + AForm.Caption + ')');
+    AForm.GetTabOrderList(L);
+    Org := AForm.ClientOrigin;
+    N := 0;
+    Prev := Rect(0, 0, 0, 0);
+    for I := 0 to L.Count - 1 do
+    try
+      C := TWinControl(L[I]);
+      if not (C.TabStop and C.CanFocus) then Continue;
+      P := C.ClientOrigin;
+      R := Bounds(P.X - Org.X, P.Y - Org.Y, C.Width, C.Height);
+      Mark := '';
+      if N > 0 then
+        if R.Bottom <= Prev.Top + 2 then Mark := '  << BACK (up)'
+        else if (R.Top < Prev.Bottom - 2) and (R.Bottom > Prev.Top + 2) and (R.Right <= Prev.Left + 2) then
+          Mark := '  << BACK (left)';
+      SetLength(T, 256);
+      SetLength(T, C.GetTextBuf(PChar(T), 256));
+      if T = '' then T := C.Hint;
+      Inc(N);
+      SL.Add(Format('%3d  %-18s %5d,%-5d %5d x %-5d %s%s',
+        [N, C.ClassName, R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top, Copy(T, 1, 50), Mark]));
+      Prev := R;
+    except
+      on E: Exception do
+        SL.Add(Format('     %s: %s: %s', [TObject(L[I]).ClassName, E.ClassName, E.Message]));
+    end;
+    SL.SaveToFile(AFile);
+  finally
+    L.Free;
+    SL.Free;
+  end;
+end;
 
 { renders the client area of the window into a PNG file: every control
   paints itself into one bitmap (RenderTo), so the capture does not depend
@@ -2482,6 +2542,7 @@ begin
          FStatus.EngineText := 'CPU: 2.1%';
          if Application.HasOption('shot-status-warn') then FStatus.WarnText := 'Sound interrupted (2 times)';
          CaptureWindow('02-dark-playing');
+         AppendTabCheck(FShotDir + 'tab-check.txt', 'main window', Self);
        end;
     4: SetTheme(tmLight, AccentIndex);
     5: CaptureWindow('03-light-playing');
@@ -2568,6 +2629,7 @@ begin
     else
     begin
       FShotForm.SaveImage(FShotDir + FShotName + '.png');
+      AppendTabCheck(FShotDir + 'tab-check.txt', FShotName, FShotForm);
       if FShotName = '24-prefs-0' then
         with TStringList.Create do
         try
@@ -2644,8 +2706,16 @@ begin
          Result := ShowLogWindow(Self);
        end;
     3: begin
+         { a queue of its own: the first tracks of the playlist }
          AName := '23-debug-queue';
-         Result := ShowDebugQueue(Self, FPlayback);
+         SL := TStringList.Create;
+         try
+           for I := 0 to Math.Min(FPl.EntryCount, 14) - 1 do
+             SL.Add(FPl.Entry(I).FilePath);
+           Result := CreateDebugQueueDemo(Self, SL, 'Evening listening', @LibLookup);
+         finally
+           SL.Free;
+         end;
        end;
     4..11, 28..32, 35:
       begin

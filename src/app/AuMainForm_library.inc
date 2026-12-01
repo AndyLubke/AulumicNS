@@ -125,6 +125,8 @@ begin
   if FShuttingDown then Exit;
   PrefsScanStatus('');
   FLib.ShowScanning(False);
+  { the scan has looked for cue sheets inside the FLAC files it knew }
+  if not CueRecheckEmbedded then AppSettings.Data.CueEmbeddedChecked := True;
   FStatus.Progress := -1;
   if FPlayback.State = psStopped then FStatus.StatusText := STATUS_IDLE
   else FStatus.StatusText := '';

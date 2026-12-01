@@ -137,7 +137,7 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 if ($Only -ne '') {
   # one format: its folder alone is made again
-  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue')
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64')
   if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
   $one = Join-Path $Out $Only
   if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
@@ -296,6 +296,40 @@ if (($Only -eq '') -or ($Only -eq 'Cue')) {
   $d = Join-Path $cue '9 MP3 with cue'; New-Item -ItemType Directory -Force $d | Out-Null
   New-AlbumFile (Join-Path $d 'Album.mp3') 5 @('-c:a', 'libmp3lame', '-b:a', '192k')
   Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 9 - MP3 with cue' @('Album.mp3') @(5) $five)
+
+  # the cue sheet as the CUESHEET tag of the FLAC file, no cue file beside it.
+  # The tags go through a metadata file: a line break in a value is written
+  # as a backslash and a line break there.
+  $d = Join-Path $cue '10 Cue sheet inside the FLAC file'; New-Item -ItemType Directory -Force $d | Out-Null
+  $file = Join-Path $d 'Album.flac'
+  $sheet = (New-CueText 'Cue test 10 - cue sheet inside the file' @('Album.wav') @(5) $five).Replace("`r`n", "`n").TrimEnd("`n")
+  $metaFile = Join-Path $d 'tags.ffmeta'
+  $meta = ";FFMETADATA1`ntitle=WHOLE FILE - must not show as a track`nalbum=WHOLE FILE`nartist=Aulumic format test`nCUESHEET=" + $sheet.Replace("`n", "\`n") + "`n"
+  [IO.File]::WriteAllText($metaFile, $meta, (New-Object Text.UTF8Encoding $false))
+  $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', (Get-AlbumSource 5), '-f', 'ffmetadata', '-i', $metaFile,
+         '-map', '0:a', '-map_metadata', '1') + $flac + @($file)
+  & $Ffmpeg @a
+  if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $file") } else { $made++ }
+  Remove-Item -LiteralPath $metaFile -Force -Confirm:$false
+}
+
+# ---- WAV beyond the ordinary header -----------------------------------------------
+# RF64 is the form of a WAV file of more than 4 GB; ffmpeg writes it for a small
+# file too when told to, so no file of that size is needed.
+
+if (($Only -eq '') -or ($Only -eq 'WAV RF64')) {
+  $d = Join-Path $Out 'WAV RF64'; New-Item -ItemType Directory -Force $d | Out-Null
+  $lay = $Layouts | Where-Object { $_.Freq.Count -eq 2 } | Select-Object -First 1
+  $track = 0
+  foreach ($rate in 44100, 352800) {
+    $track++
+    $what = "WAV RF64 24/$(Get-RateText $rate) $($lay.Name)"
+    $file = Join-Path $d ("{0:00} WAV RF64 24-{1} {2}.wav" -f $track, (Get-RateText $rate), $lay.Name)
+    $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', (Get-CheckSource $lay $rate), '-c:a', 'pcm_s24le', '-rf64', 'always',
+           '-metadata', "title=$what", '-metadata', 'album=Format test - WAV RF64', '-metadata', 'artist=Aulumic format test', '-metadata', "track=$track", $file)
+    & $Ffmpeg @a
+    if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $what") } else { $made++ }
+  }
 }
 
 # ---- DSD -----------------------------------------------------------------------
@@ -352,9 +386,18 @@ called WHOLE FILE, WRONG or FROM THE CUE):
   8 Pauses between tracks         5 tracks; the pause before a track is
                                   the end of the track before it
   9 MP3 with cue                  5 tracks
+  10 Cue sheet inside the FLAC file
+                                  5 tracks; there is no cue file, the
+                                  sheet is the CUESHEET tag of Album.flac
 
 With "Read cue files" switched off (Preferences > Library) every Album file
 is one track called WHOLE FILE.
+
+The folder WAV RF64
+-------------------
+RF64 is how a WAV file of more than 4 GB is written. These two are small,
+but in that form: they must appear with their titles and play like any WAV
+file (the usual channel check). Their tags cannot be edited.
 Made by Tools\MakeFormatTest.ps1; the folder can be deleted and made again.
 '@
 [IO.File]::WriteAllText((Join-Path $Out 'README.txt'), $note, (New-Object Text.UTF8Encoding $false))

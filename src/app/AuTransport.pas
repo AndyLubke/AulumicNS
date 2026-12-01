@@ -148,18 +148,19 @@ begin
   BtnTone := Btn(icEqualizer, 'Tone Control (Ctrl+T)');
   BtnVolume := Btn(icVolume2, 'Volume (Ctrl+Up / Ctrl+Down, Ctrl+M mute)');
   LblVolPct := Lbl('100%', 10.5, 1);
-  { tab order: transport first, then the right group, then the seek bar }
-  BtnShuffle.TabOrder := 0;
-  BtnStop.TabOrder := 1;
-  BtnPrev.TabOrder := 2;
-  BtnPlay.TabOrder := 3;
-  BtnNext.TabOrder := 4;
-  BtnJump.TabOrder := 5;
-  BtnRepeat.TabOrder := 6;
-  BtnDevice.TabOrder := 7;
-  BtnTone.TabOrder := 8;
-  BtnVolume.TabOrder := 9;
-  Seek.TabOrder := 10;
+  { tab order as the bar reads: the seek bar above, then the transport
+    buttons, then the right group }
+  Seek.TabOrder := 0;
+  BtnShuffle.TabOrder := 1;
+  BtnStop.TabOrder := 2;
+  BtnPrev.TabOrder := 3;
+  BtnPlay.TabOrder := 4;
+  BtnNext.TabOrder := 5;
+  BtnJump.TabOrder := 6;
+  BtnRepeat.TabOrder := 7;
+  BtnDevice.TabOrder := 8;
+  BtnTone.TabOrder := 9;
+  BtnVolume.TabOrder := 10;
 end;
 
 procedure TTransportBar.DpiChanged;

@@ -58,24 +58,41 @@ end;
 procedure TMainForm.AddPaths(const Paths: array of string; PlayNow, Replace: Boolean);
 var
   L: TStringList;
-  I, First, Before: Integer;
+  I, J, First, Before: Integer;
+  HadCue: Boolean;
 begin
   L := TStringList.Create;
   try
+    HadCue := False;
     { busy from here, not only once the files are known:
       looking through a large or slow folder is the long part }
     BeginBusy;
     try
       for I := 0 to High(Paths) do
         if DirectoryExists(LongPath(Paths[I])) then CollectMusicFiles(Paths[I], L)
-        else if FileExists(LongPath(Paths[I])) and IsValidMusicFile(Paths[I]) then L.Add(Paths[I]);
+        else if FileExists(LongPath(Paths[I])) and IsValidMusicFile(Paths[I]) then L.Add(Paths[I])
+        else if SameText(ExtractFileExt(Paths[I]), '.cue') and FileExists(LongPath(Paths[I])) then
+        begin
+          { a cue file stands for the music files it names }
+          HadCue := True;
+          CueMusicFilesOf(Paths[I], L);
+        end;
+      { a music file that came with its cue file is added once }
+      if HadCue then
+        for I := L.Count - 1 downto 1 do
+          for J := 0 to I - 1 do
+            if SameText(L[J], L[I]) then
+            begin
+              L.Delete(I);
+              Break;
+            end;
     finally
       EndBusy;
     end;
     if L.Count = 0 then
     begin
       if Length(Paths) > 0 then
-        FToast.ShowToast('No music files', 'Nothing to add: Aulumic plays FLAC, WAV, DSF and DFF.', icInfo, 2600);
+        FToast.ShowToast('No music files', 'Nothing to add: none of these is a music file Aulumic plays.', icInfo, 2600);
       Exit;
     end;
     BeginBusy;

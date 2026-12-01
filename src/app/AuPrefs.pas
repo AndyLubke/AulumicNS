@@ -400,7 +400,7 @@ const
     ('Alt+Enter', 'Properties (tags) of the selection'),
     ('Ctrl+P', 'Preferences'),
     ('Ctrl+L', 'Log window'),
-    ('Ctrl+D', 'Debug Queue'),
+    ('Ctrl+D', 'Debug Play Queue'),
     ('F1', 'Help'),
     ('F10 / Alt', 'Main menu'),
     ('Ctrl+Q', 'Quit'),
@@ -695,6 +695,9 @@ begin
   B := AddButton(Bottom, 'OK', DLG_W - 24 - 110, 16, 110, bkPrimary);
   B.ModalResult := mrOK;
   DefaultButton := B;
+  { the bottom line was made first (its alignment needs that), but the Tab
+    key reaches it last: the page list, the page, then these buttons }
+  Bottom.TabOrder := High(TTabOrder);
 
   LoadValues;
   if (APage < 0) or (APage > High(FPages)) then APage := 0;
@@ -1431,15 +1434,16 @@ begin
   FBtnOpenFolder.ShowHint := True;
   FBtnOpenFolder.OnClick := @OpenFolderClick;
   FBtnOpenFolder.SetBounds(S(X0 + 280), S(FY), S(36), S(32));
+  { made from left to right: the Tab key follows that order }
+  FBtnScan := AddButton(FCur, 'Scan now', X0 + RW - 120 - 10 - 130, FY, 130, bkNormal, @ScanClick);
+  FBtnScan.Icon := icScan;
+  FBtnScan.Hint := 'Check the library folders for new, changed or removed files.';
+  FBtnScan.ShowHint := True;
   FBtnRepair := AddButton(FCur, 'Repair...', X0 + RW - 120, FY, 120, bkNormal, @RepairClick);
   FBtnRepair.Icon := icRefresh;
   FBtnRepair.Hint := 'Rebuild the library from scratch, thumbnails included. ' +
     'Try this when tracks are missing or the library looks wrong.';
   FBtnRepair.ShowHint := True;
-  FBtnScan := AddButton(FCur, 'Scan now', X0 + RW - 120 - 10 - 130, FY, 130, bkNormal, @ScanClick);
-  FBtnScan.Icon := icScan;
-  FBtnScan.Hint := 'Check the library folders for new, changed or removed files.';
-  FBtnScan.ShowHint := True;
   Inc(FY, 32 + 8);
   FFirstRow := False;
   FWatch := SwitchRow('Watch the library folders',

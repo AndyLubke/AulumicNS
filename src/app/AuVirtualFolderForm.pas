@@ -248,8 +248,8 @@ begin
   FBtnAdd.TabOrder := 8;
   FBtnFind.TabOrder := 9;
   FBtnRemove.TabOrder := 10;
-  FBtnSave.TabOrder := 11;
-  FBtnCancel.TabOrder := 12;
+  FBtnCancel.TabOrder := 11;
+  FBtnSave.TabOrder := 12;
 
   AllowDropFiles := True;
   OnDropFiles := @FormDrop;

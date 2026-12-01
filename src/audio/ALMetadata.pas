@@ -33,6 +33,9 @@ type
     BitDepth    : integer;
     // MP3 and AAC only, in kbit/s (the average of a variable bit rate); else 0
     BitrateKbps : integer;
+    // The cue sheet a FLAC file carries in its CUESHEET tag ('': none); empty
+    // for a track of a cue sheet
+    CueSheet    : string;
     Channels    : integer;
     Year        : integer;
     DateStr     : string;
@@ -106,6 +109,7 @@ const
   MAX_STANDARD_TAG_LEN = 1024;
   MAX_COMMENT_TAG_LEN  = 4096;
   MAX_FRAME_RAW_LEN    = 16384; // Hard ceiling against corrupt multi-MB text frames
+  MAX_CUE_TAG_LEN      = 262144; // a cue sheet in a tag: long albums have long sheets
 
 function ClearMetaData: TAudioMetaData;
 begin
@@ -383,6 +387,15 @@ begin
   Result := ReadMetadataInternal(FileName, False, False, False, True, True);
 end;
 
+// For ALCueSheet: the cue sheet a FLAC file carries in its tags
+function EmbeddedCueTextOf(const AMusicFile: string): string;
+begin
+  Result := '';
+  if IsCuePath(AMusicFile) or not SameText(ExtractFileExt(AMusicFile), '.flac') then
+    Exit;
+  Result := ReadMetadataInternal(AMusicFile, False, False, False, True, True).CueSheet;
+end;
+
 function TryReadTrackMetadata(const FileName: string; out AMeta: TAudioMetadata): boolean;
 begin
   // No FileExists here: TTagReader.Create checks the file itself and sets
@@ -403,7 +416,9 @@ var
   Tr: TCueTrack;
   StartMs, EndMs, Secs: Int64;
 begin
-  Result := CueTrackOf(APath, Sheet, Fi, Ti);
+  // (the sheet inside the file was read with its tags just now)
+  Result := CueTrackOf(APath, Sheet, Fi, Ti, AMeta.CueSheet);
+  AMeta.CueSheet := '';
   if not Result then
     Exit;
   Tr := Sheet.Files[Fi].Tracks[Ti];
@@ -573,6 +588,11 @@ begin
           if (not Assigned(Frame)) or (Frame is TImageElement) then
             Continue;
 
+          // The cue sheet a FLAC file carries: its text as it is, line
+          // breaks included (it may be longer than a text field is allowed)
+          if (LowExt = '.flac') and (Frame.Size <= MAX_CUE_TAG_LEN) and SameText(Trim(Frame.ID), 'CUESHEET') then
+            Result.CueSheet := Frame.AsString;
+
           // Skip oversized text frames BEFORE calling
           // Frame.AsString so multi-megabyte corrupt frames are never decoded!
           if Frame.Size > MAX_FRAME_RAW_LEN then
@@ -693,5 +713,8 @@ begin
     Result := ClearMetaData;
   end;
 end;
+
+initialization
+  CueEmbeddedTextOf := @EmbeddedCueTextOf;
 
 end.

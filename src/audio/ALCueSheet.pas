@@ -20,6 +20,9 @@ unit ALCueSheet;
     - Of several sheets for one file, the one named like the file counts
       ("Album.cue", then "Album.flac.cue"), else the first by name.
     - A sheet whose music file is not there splits nothing.
+    - A FLAC file may carry its sheet itself, as the text of its CUESHEET
+      tag. That sheet counts when no cue file beside the FLAC file splits
+      it, and when it describes one file with two or more tracks.
 
   A track begins at its index 01; the pause in front of it (index 00) belongs
   to the track before, as on a CD player. Times are in CD frames, 75 to the
@@ -36,9 +39,23 @@ uses
 const
   CUE_FRAMES_PER_SECOND = 75;
 
+type
+  // The text of the cue sheet a music file carries in its tags ('': none)
+  TCueEmbeddedText = function(const AMusicFile: string): string;
+
 var
   // Off: no sheet splits anything; every music file is itself
   CueFilesEnabled: Boolean = True;
+  // Set by the unit that reads tags; asked for a FLAC file that no cue file
+  // beside it splits
+  CueEmbeddedTextOf: TCueEmbeddedText = nil;
+  // A library scan looks once into the tags of the long FLAC files it
+  // already knows, for a sheet inside them (a library made before sheets
+  // in tags were read, or with cue files switched off); cleared by the scan
+  // that reached every folder
+  CueRecheckEmbedded: Boolean = False;
+  // ... of this many minutes and more (a whole album in one file is long)
+  CueRecheckMinutes: Integer = 10;
 
 type
   TCueTrack = record
@@ -93,18 +110,34 @@ function CueImageCount(const ASheet: TCueSheet): Integer;
 // The place of AFileIndex among them (1 ..)
 function CueImageOrdinal(const ASheet: TCueSheet; AFileIndex: Integer): Integer;
 
+// The sheet a music file carries itself (AText: the text of its CUESHEET
+// tag): usable when exactly one of its files holds two or more tracks, which
+// then stands for the music file whatever name the sheet gives it
+function EmbeddedCueSheet(const AText: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+
 // The sheet of one music file, and of one cue track (a path made by
 // AuAudioTypes.CueTrackPath). The sheets of the folder asked for last are
 // kept for a moment, so the tracks of an album read them once.
-function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+// AEmbedded: the text of the file's own sheet when the caller has read its
+// tags already ('': asked for through CueEmbeddedTextOf when needed).
+function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
+  const AEmbedded: string = ''): Boolean;
 function CueTrackOf(const ATrackPath: string; out ASheet: TCueSheet;
-  out AFileIndex, ATrackIndex: Integer): Boolean;
+  out AFileIndex, ATrackIndex: Integer; const AEmbedded: string = ''): Boolean;
 procedure ForgetCueSheets;
+// Adds the paths of the tracks a cue sheet makes of AMusicFile, in the
+// sheet's order, and returns their number (0: no sheet splits the file)
+function CueTrackPathsOf(const AMusicFile: string; APaths: TStrings): Integer;
+// Adds the music files the cue file ACueFile names and that lie in its
+// folder, in the sheet's order, and returns their number. A file the sheet
+// names with another extension than it has counts too. Nothing when cue
+// files are switched off.
+function CueMusicFilesOf(const ACueFile: string; AFiles: TStrings): Integer;
 
 implementation
 
 uses
-  Windows, AuAudioTypes;
+  Windows, AuAudioTypes, uAudioUtils;
 
 const
   MAX_CUE_BYTES    = 4 * 1024 * 1024;
@@ -114,6 +147,10 @@ var
   CacheLock: TRTLCriticalSection;
   CacheFolder: TCueFolder = nil;
   CacheTick: QWord = 0;
+  // the sheet inside the file asked for last
+  CacheEmbFile: string = '';
+  CacheEmbText: string = '';
+  CacheEmbTick: QWord = 0;
 
 function DecodeCueBytes(const AData: TBytes): string;
 var
@@ -590,9 +627,28 @@ begin
   end;
 end;
 
-function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+function EmbeddedCueSheet(const AText: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
 var
-  Dir: string;
+  I: Integer;
+begin
+  Result := False;
+  AFileIndex := -1;
+  ASheet := Default(TCueSheet);
+  if (AText = '') or (Length(AText) > MAX_CUE_BYTES) then
+    Exit;
+  ASheet := ParseCueText(AText);
+  if CueImageCount(ASheet) <> 1 then
+    Exit;
+  for I := 0 to High(ASheet.Files) do
+    if Length(ASheet.Files[I].Tracks) >= 2 then
+      AFileIndex := I;
+  Result := AFileIndex >= 0;
+end;
+
+function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
+  const AEmbedded: string): Boolean;
+var
+  Dir, Text: string;
   T: Int64;
 begin
   Dir := IncludeTrailingPathDelimiter(ExtractFilePath(AMusicFile));
@@ -606,13 +662,87 @@ begin
       CacheTick := GetTickCount64;
     end;
     Result := CacheFolder.SheetFor(AMusicFile, ASheet, AFileIndex, T);
+    if Result or not CueFilesEnabled then
+      Exit;
+    // no cue file beside it: the sheet a FLAC file carries itself
+    if not SameText(ExtractFileExt(AMusicFile), '.flac') then
+      Exit;
+    Text := AEmbedded;
+    if Text = '' then
+    begin
+      if SameText(CacheEmbFile, AMusicFile) and (GetTickCount64 - CacheEmbTick <= CACHE_KEEP_MS) then
+        Text := CacheEmbText
+      else if Assigned(CueEmbeddedTextOf) then
+      begin
+        Text := CueEmbeddedTextOf(AMusicFile);
+        CacheEmbFile := AMusicFile;
+        CacheEmbText := Text;
+        CacheEmbTick := GetTickCount64;
+      end;
+    end;
+    Result := EmbeddedCueSheet(Text, ASheet, AFileIndex);
   finally
     LeaveCriticalSection(CacheLock);
   end;
 end;
 
+function CueTrackPathsOf(const AMusicFile: string; APaths: TStrings): Integer;
+var
+  Sheet: TCueSheet;
+  FileIdx, T: Integer;
+begin
+  Result := 0;
+  if IsCuePath(AMusicFile) or not CueSheetOf(AMusicFile, Sheet, FileIdx) then
+    Exit;
+  for T := 0 to High(Sheet.Files[FileIdx].Tracks) do
+  begin
+    APaths.Add(CueTrackPath(AMusicFile, Sheet.Files[FileIdx].Tracks[T].Number));
+    Inc(Result);
+  end;
+end;
+
+function CueMusicFilesOf(const ACueFile: string; AFiles: TStrings): Integer;
+var
+  Sheet: TCueSheet;
+  Dir, Named, Found: string;
+  I: Integer;
+  SR: TSearchRec;
+begin
+  Result := 0;
+  if not CueFilesEnabled or not LoadCueFile(ACueFile, Sheet) then
+    Exit;
+  Dir := IncludeTrailingPathDelimiter(ExtractFilePath(ACueFile));
+  for I := 0 to High(Sheet.Files) do
+  begin
+    Named := ExtractFileName(StringReplace(Sheet.Files[I].Name, '/', '\', [rfReplaceAll]));
+    if Named = '' then
+      Continue;
+    Found := '';
+    if IsValidMusicFile(Named) and AuFileExists(Dir + Named) then
+      Found := Dir + Named
+    else if FindFirst(LongPath(Dir + ChangeFileExt(Named, '') + '.*'), faAnyFile and not faDirectory, SR) = 0 then
+    begin
+      try
+        repeat
+          // the first by name of the music files with that base name
+          if IsValidMusicFile(SR.Name) and SameText(ChangeFileExt(SR.Name, ''), ChangeFileExt(Named, '')) and
+             ((Found = '') or (CompareText(Dir + SR.Name, Found) < 0)) then
+            Found := Dir + SR.Name;
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+    if (Found <> '') and (AFiles.IndexOf(Found) < 0) then
+    begin
+      AFiles.Add(Found);
+      Inc(Result);
+    end;
+  end;
+end;
+
 function CueTrackOf(const ATrackPath: string; out ASheet: TCueSheet;
-  out AFileIndex, ATrackIndex: Integer): Boolean;
+  out AFileIndex, ATrackIndex: Integer; const AEmbedded: string): Boolean;
 var
   Nr, I: Integer;
 begin
@@ -623,7 +753,7 @@ begin
   Nr := CueTrackNumber(ATrackPath);
   if Nr <= 0 then
     Exit;
-  if not CueSheetOf(CueRealFile(ATrackPath), ASheet, AFileIndex) then
+  if not CueSheetOf(CueRealFile(ATrackPath), ASheet, AFileIndex, AEmbedded) then
     Exit;
   for I := 0 to High(ASheet.Files[AFileIndex].Tracks) do
     if ASheet.Files[AFileIndex].Tracks[I].Number = Nr then
@@ -638,6 +768,8 @@ begin
   EnterCriticalSection(CacheLock);
   try
     FreeAndNil(CacheFolder);
+    CacheEmbFile := '';
+    CacheEmbText := '';
   finally
     LeaveCriticalSection(CacheLock);
   end;
