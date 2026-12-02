@@ -10,8 +10,9 @@ unit AuArtistInfo;
   with the user's own API key from Preferences, else Wikipedia's introduction;
   a line under it names the source and opens its page), saved in Data\MusicInfo,
   and how much of the artist the library holds. The biography can be edited
-  (F2) and the picture replaced (Ctrl+O, a dropped file, Ctrl+V) or removed
-  (Del); the user's own biography and picture are kept by Refresh (F5).
+  (F2) and the picture replaced (Ctrl+O, a dropped file, Ctrl+V), copied
+  (Ctrl+Shift+C) or removed (Del) - also from its right-click menu; the
+  user's own biography and picture are kept by Refresh (F5).
   One window; it follows the next artist when it is opened again.
   =============================================================================}
 
@@ -22,7 +23,7 @@ interface
 uses
   Windows, Classes, SysUtils, Math, Controls, Forms, ExtCtrls, Dialogs, LCLType,
   LCLIntf, Clipbrd, Graphics,
-  AuGfx, AuTheme, AuIcons, AuControls, AuForms, uLibraryManager;
+  AuGfx, AuTheme, AuIcons, AuControls, AuMenus, AuForms, uLibraryManager;
 
 procedure ShowArtistInfo(AOwner: TComponent; ALibrary: TLibraryManager; const AArtist: string);
 procedure CloseArtistInfo;
@@ -38,6 +39,8 @@ uses
 var
   { the rejected Last.fm key is logged once per session }
   LastFmKeyRejectedLogged: Boolean = False;
+  { and so is Last.fm's request for a Pro subscription }
+  LastFmNeedsProLogged: Boolean = False;
 
 const
   MAX_ARTIST_IMAGE_PX = 800;
@@ -51,8 +54,10 @@ type
   public
     Bitmap: TGfxBitmap;
     Editing: Boolean;
+    OnRightClick: TNotifyEvent;   // the picture's menu
   protected
     procedure DoPaint(G: TGfx); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
   end;
 
   { TArtistInfoForm }
@@ -79,7 +84,12 @@ type
     FBioText: string;            // the biography shown ('' with a message)
     FModalPromptActive: Boolean;
     FDemo: Boolean;
+    FPicMenu: TAuMenu;           // the picture's menu (kept until its item ran)
     procedure LayoutControls;
+    procedure PicMenu(Sender: TObject);
+    function CopyPicture: Boolean;
+    procedure MnCopyPicture(Sender: TObject);
+    procedure MnPastePicture(Sender: TObject);
     procedure SetPicture(B: TGfxBitmap);
     function HasPicture: Boolean;
     function BioFilePath: string;
@@ -182,6 +192,12 @@ begin
   G.DrawBitmap(Bitmap, (Width - W) / 2, (Height - H) / 2, W, H);
 end;
 
+procedure TArtistPicture.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  if (Button = mbRight) and Assigned(OnRightClick) then OnRightClick(Self);
+end;
+
 { ---- TArtistInfoForm ---- }
 
 function TArtistInfoForm.AddBtn(AIcon: TAuIcon; const AHint: string; AClick: TNotifyEvent): TAuIconButton;
@@ -221,6 +237,7 @@ begin
   FPicView.Parent := Body;
   FPicView.FocusOnClick := False;
   FPicView.OnClick := @PicViewClick;
+  FPicView.OnRightClick := @PicMenu;
   FStatsLbl := AddLabel(Self, '', 20, 0, 400);
   FStatsLbl.FontSize := 12;
   FStatsLbl.HAlign := 1;
@@ -257,6 +274,7 @@ begin
   { aborts a running request and waits for the worker: it never calls back
     into a window that is gone }
   FreeAndNil(FScraper);
+  FreeAndNil(FPicMenu);
   SetPicture(nil);
   if GArtistInfo = Self then GArtistInfo := nil;
   inherited Destroy;
@@ -366,6 +384,7 @@ begin
   Result := (T = '') or (T = LBL_FETCHING_INFO) or (T = LBL_BIO_UNAVAILABLE) or
     (T = LBL_ARTIST_INFO_UNAVAILABLE) or (T = ERR_LASTFM_MISSING_API_KEY) or
     (T = ERR_LASTFM_GENERIC) or (T = ERR_LASTFM_KEY_REJECTED) or (T = ERR_BIO_NOT_FOUND) or
+    (T = ERR_LASTFM_NEEDS_PRO) or
     (Pos(ERR_LASTFM_NETWORK_PREFIX, T) = 1) or (Pos(ERR_LASTFM_API_PREFIX, T) = 1) or
     (Pos(ERR_LASTFM_PARSE_PREFIX, T) = 1) or (Pos(ERR_LASTFM_RESOLVE_PREFIX, T) = 1);
 end;
@@ -675,6 +694,111 @@ begin
   if FIsEditing then PicClick(Sender);
 end;
 
+{ a right click on the picture: the picture's actions, with their keys }
+procedure TArtistInfoForm.PicMenu(Sender: TObject);
+var
+  HasArtist, CanPaste: Boolean;
+begin
+  if FModalPromptActive then Exit;
+  HasArtist := (Trim(FCurrentArtist) <> '') and not FDemo;
+  try
+    CanPaste := HasArtist and Clipboard.HasFormat(CF_BITMAP);
+  except
+    CanPaste := False;
+  end;
+  FreeAndNil(FPicMenu);
+  FPicMenu := TAuMenu.Create;
+  FPicMenu.Add('Copy picture', @MnCopyPicture, icCopy, 'Ctrl+Shift+C').Enabled := HasPicture;
+  FPicMenu.Add('Paste picture', @MnPastePicture, icPaste, 'Ctrl+V').Enabled := CanPaste;
+  FPicMenu.AddSeparator;
+  FPicMenu.Add('Choose picture...', @PicClick, icImage, 'Ctrl+O').Enabled := HasArtist;
+  FPicMenu.Add('Remove picture...', @ClearClick, icTrash, 'Del').Enabled := HasArtist and HasPicture;
+  FPicMenu.PopupAtCursor;
+end;
+
+{ the picture as shown onto the clipboard, as a bitmap (CF_DIB) that other
+  programs take; the colours are stored without the alpha multiplied in }
+function TArtistInfoForm.CopyPicture: Boolean;
+var
+  B: TGfxBitmap;
+  H: HGLOBAL;
+  P: PByte;
+  Hdr: PBitmapInfoHeader;
+  Src: PARGB;
+  Dst: PByte;
+  X, Y, A: Integer;
+  C: TARGB;
+begin
+  Result := False;
+  if not HasPicture then Exit;
+  B := FPicView.Bitmap;
+  if (B.Width <= 0) or (B.Height <= 0) or (B.Bits = nil) then Exit;
+  H := GlobalAlloc(GMEM_MOVEABLE, SizeOf(TBitmapInfoHeader) + PtrUInt(B.Width) * PtrUInt(B.Height) * 4);
+  if H = 0 then Exit;
+  P := GlobalLock(H);
+  if P = nil then
+  begin
+    GlobalFree(H);
+    Exit;
+  end;
+  try
+    Hdr := PBitmapInfoHeader(P);
+    FillChar(Hdr^, SizeOf(TBitmapInfoHeader), 0);
+    Hdr^.biSize := SizeOf(TBitmapInfoHeader);
+    Hdr^.biWidth := B.Width;
+    Hdr^.biHeight := B.Height;          // positive: the bottom row first
+    Hdr^.biPlanes := 1;
+    Hdr^.biBitCount := 32;
+    Hdr^.biCompression := BI_RGB;
+    Dst := P + SizeOf(TBitmapInfoHeader);
+    for Y := B.Height - 1 downto 0 do
+    begin
+      Src := B.Row(Y);
+      for X := 0 to B.Width - 1 do
+      begin
+        C := Src[X];
+        A := C shr 24;
+        if A = 0 then
+        begin
+          Dst[0] := 255; Dst[1] := 255; Dst[2] := 255;
+        end
+        else
+        begin
+          Dst[0] := Math.Min(255, (C and $FF) * 255 div A);
+          Dst[1] := Math.Min(255, ((C shr 8) and $FF) * 255 div A);
+          Dst[2] := Math.Min(255, ((C shr 16) and $FF) * 255 div A);
+        end;
+        Dst[3] := 0;
+        Inc(Dst, 4);
+      end;
+    end;
+  finally
+    GlobalUnlock(H);
+  end;
+  if not OpenClipboard(Handle) then
+  begin
+    GlobalFree(H);
+    Exit;
+  end;
+  try
+    EmptyClipboard;
+    Result := SetClipboardData(CF_DIB, H) <> 0;
+    if not Result then GlobalFree(H);
+  finally
+    CloseClipboard;
+  end;
+end;
+
+procedure TArtistInfoForm.MnCopyPicture(Sender: TObject);
+begin
+  CopyPicture;
+end;
+
+procedure TArtistInfoForm.MnPastePicture(Sender: TObject);
+begin
+  PasteImage;
+end;
+
 procedure TArtistInfoForm.RefreshClick(Sender: TObject);
 var
   BioFile, ImgFile: string;
@@ -716,6 +840,12 @@ begin
   begin
     Key := 0;
     PicClick(nil);
+    Exit;
+  end;
+  if (Key = Ord('C')) and (Shift = [ssCtrl, ssShift]) then
+  begin
+    Key := 0;
+    CopyPicture;
     Exit;
   end;
   if Shift = [] then
@@ -845,6 +975,11 @@ begin
   begin
     LastFmKeyRejectedLogged := True;
     AddWarning(LOG_LASTFM_KEY_REJECTED);
+  end;
+  if (ABioText = ERR_LASTFM_NEEDS_PRO) and not LastFmNeedsProLogged then
+  begin
+    LastFmNeedsProLogged := True;
+    AddWarning(LOG_LASTFM_NEEDS_PRO);
   end;
   if (csDestroying in ComponentState) or (AArtistName <> FCurrentArtist) or FIsEditing then Exit;
   FFetching := False;

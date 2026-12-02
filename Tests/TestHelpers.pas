@@ -109,6 +109,8 @@ function  ReverseBits(AByte: Byte): Byte;
 // of WriteTestWav. AFrames: frame ID and text in pairs, e.g. ['TIT2', 'Title',
 // 'TPE1', 'Artist'] (plain ASCII text)
 procedure AddWavId3Tag(const APath: string; const AFrames: array of string);
+// The same tag at the end of a DSF file of WriteTestDsf (its metadata pointer)
+procedure AddDsfId3Tag(const APath: string; const AFrames: array of string);
 
 const
   // The lengths of NonAsciiName
@@ -858,6 +860,63 @@ begin
     Tag('DSD ');
     U64(DataSize);
     if DataSize > 0 then FS.WriteBuffer(Data[0], DataSize);
+  finally
+    FS.Free;
+  end;
+end;
+
+{ the ID3v2.3 tag of AFrames (ID and text in pairs), header included }
+procedure WriteId3Tag(AStrm: TStream; const AFrames: array of string);
+var
+  Frames: TMemoryStream;
+  I: Integer;
+  Size: LongWord;
+  Text: AnsiString;
+  Hdr: array[0..9] of Byte;
+  FrameHdr: array[0..6] of Byte;
+begin
+  Frames := TMemoryStream.Create;
+  try
+    I := 0;
+    while I < High(AFrames) do
+    begin
+      Text := AFrames[I + 1];
+      Size := Length(Text) + 1;
+      Frames.WriteBuffer(AnsiString(AFrames[I])[1], 4);
+      FrameHdr[0] := Byte(Size shr 24); FrameHdr[1] := Byte(Size shr 16);
+      FrameHdr[2] := Byte(Size shr 8); FrameHdr[3] := Byte(Size);
+      FrameHdr[4] := 0; FrameHdr[5] := 0; FrameHdr[6] := 0;   // flags, encoding ISO-8859-1
+      Frames.WriteBuffer(FrameHdr, 7);
+      if Length(Text) > 0 then Frames.WriteBuffer(Text[1], Length(Text));
+      Inc(I, 2);
+    end;
+    Hdr[0] := Ord('I'); Hdr[1] := Ord('D'); Hdr[2] := Ord('3'); Hdr[3] := 3; Hdr[4] := 0; Hdr[5] := 0;
+    Hdr[6] := Byte((Frames.Size shr 21) and $7F); Hdr[7] := Byte((Frames.Size shr 14) and $7F);
+    Hdr[8] := Byte((Frames.Size shr 7) and $7F); Hdr[9] := Byte(Frames.Size and $7F);
+    AStrm.WriteBuffer(Hdr, 10);
+    Frames.Position := 0;
+    AStrm.CopyFrom(Frames, Frames.Size);
+  finally
+    Frames.Free;
+  end;
+end;
+
+procedure AddDsfId3Tag(const APath: string; const AFrames: array of string);
+var
+  FS: TFileStream;
+  Ptr, Total: Int64;
+begin
+  FS := TFileStream.Create(APath, fmOpenReadWrite);
+  try
+    { the tag at the end; the 'DSD ' chunk points to it (offset 20) and holds
+      the size of the whole file (offset 12) }
+    Ptr := FS.Size;
+    FS.Seek(0, soEnd);
+    WriteId3Tag(FS, AFrames);
+    Total := FS.Size;
+    FS.Position := 12;
+    FS.WriteBuffer(Total, 8);
+    FS.WriteBuffer(Ptr, 8);
   finally
     FS.Free;
   end;

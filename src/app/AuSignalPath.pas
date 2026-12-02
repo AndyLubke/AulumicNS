@@ -86,7 +86,7 @@ const
 implementation
 
 uses
-  uAppConsts, uAppStrings, uSettingsManager, ALReaders, AuAudioTypes;
+  uAppConsts, uAppStrings, uSettingsManager, ALReaders, AuAudioTypes, uSignalText, ALPcmToDsdSource;
 
 type
   { TSignalPathPopup }
@@ -413,7 +413,8 @@ begin
     P.AddStage(icSpeaker, 'Output', 'The device is released while nothing plays', stNeutral);
     Exit;
   end;
-  DsdOut := AInfo.DoP or AInfo.NativeDsd;
+  { a DSD file sent as DSD; PCM converted to DSD is PCM up to its last stage }
+  DsdOut := SignalDsdAsDsd(AInfo);
   { what the file holds: an .m4a file is Apple Lossless or AAC, and only the
     lossless one has a bit depth }
   Codec := CodecOf(AFilePath);
@@ -441,10 +442,10 @@ begin
   if IsCuePath(AFilePath) then Src := Src + '  ·  ' + Format(LBL_CUE_TRACK_SOURCE, [CueTrackNumber(AFilePath)]);
   P.AddStage(icDocument, 'Source file', Src, stNeutral);
   { decoder / DSD transport }
-  if AInfo.DoP then
+  if DsdOut and AInfo.DoP then
     P.AddStage(icDisc, 'DSD transport', Format('DoP  ·  packed into %s kHz / %d bit PCM frames',
       [RateText(AInfo.OutRate), AInfo.OutBits]), stTransparent)
-  else if AInfo.NativeDsd then
+  else if DsdOut then
     P.AddStage(icDisc, 'DSD transport', 'Native DSD  ·  ASIO', stTransparent)
   else if AInfo.DsdToPcm then
   begin
@@ -517,8 +518,10 @@ begin
   begin
     Q := EnsureRange(AInfo.ResampleQuality, 0, High(RESAMPLE_QUAL_OPTIONS));
     Ph := EnsureRange(AInfo.Phase, 0, High(PHASE_OPTIONS));
+    { (on the way to DSD the resampler ends at the converter's rate) }
+    if AInfo.PcmToDsd then S2 := RateText(PCM_TO_DSD_INPUT_RATE) else S2 := RateText(AInfo.OutRate);
     P.AddStage(icWave, 'Resampler', Format('%s -> %s kHz  ·  %s  ·  %s', [RateText(AInfo.InRate),
-      RateText(AInfo.OutRate), PHASE_OPTIONS[Ph].DisplayName, RESAMPLE_QUAL_OPTIONS[Q].DisplayName]), stModified);
+      S2, PHASE_OPTIONS[Ph].DisplayName, RESAMPLE_QUAL_OPTIONS[Q].DisplayName]), stModified);
   end
   else if not DsdOut then
     P.AddStage(icWave, 'Resampler', 'Bypassed  ·  the device takes the rate', stTransparent);
@@ -549,10 +552,24 @@ begin
       P.AddStage(icSliders, 'Headroom', 'Automatic  ·  nothing to lower so far', stTransparent);
   end;
   { bit depth: dither when the signal is processed, padding is lossless }
-  PcmWork := (not DsdOut) and not AInfo.BitPerfect;
+  PcmWork := (not DsdOut) and (not AInfo.PcmToDsd) and not AInfo.BitPerfect;
   if PcmWork and (AInfo.Resampled or AInfo.ToneActive or AInfo.DsdToPcm or (AInfo.DownmixFrom > 0) or
     ((not AInfo.VolumeDisabled) and ((AInfo.Volume < 1000) or (Abs(RgDb + AInfo.PreampDB) >= 0.005)))) then
     P.AddStage(icSliders, 'Dither', Format('TPDF to %d bit', [AInfo.OutValidBits]), stModified)
+  else if AInfo.PcmToDsd then
+  begin
+    { the last stage of the chain turns it into one bit, and the device
+      gets it as a DSD file's stream }
+    S2 := DsdName(AInfo.OutRate * 16);
+    if PcmToDsdOrder(AInfo.OutRate * 16 div 44100) = 5 then S2 := S2 + '  ·  5th order modulator'
+    else S2 := S2 + '  ·  7th order modulator';
+    { (short: the line must fit the popup - PCM full scale lies 6 dB below
+      the full modulation) }
+    P.AddStage(icDisc, 'PCM to DSD', S2 + '  ·  full scale at -6 dB', stModified);
+    if AInfo.NativeDsd then P.AddStage(icDisc, 'DSD transport', 'Native DSD  ·  ASIO', stTransparent)
+    else P.AddStage(icDisc, 'DSD transport', Format('DoP  ·  packed into %s kHz / %d bit PCM frames',
+      [RateText(AInfo.OutRate), AInfo.OutBits]), stTransparent);
+  end
   else if (not DsdOut) and (AInfo.OutValidBits < AInfo.SourceBits) then
     P.AddStage(icSliders, 'Bit depth', Format('%d -> %d bit  ·  the device takes fewer bits',
       [AInfo.SourceBits, AInfo.OutValidBits]), stModified)
@@ -569,7 +586,8 @@ begin
       [AInfo.Dropouts]), stModified);
   { output }
   if AInfo.OutputApi = 1 then Api := 'ASIO' else Api := 'WASAPI exclusive';
-  if AInfo.NativeDsd then Fmt := DsdName(AMeta.SampleRate) + ' (native)'
+  if AInfo.NativeDsd and AInfo.PcmToDsd then Fmt := DsdName(AInfo.OutRate * 16) + ' (native)'
+  else if AInfo.NativeDsd then Fmt := DsdName(AMeta.SampleRate) + ' (native)'
   else if AInfo.DoP then Fmt := Format('%s kHz / %d bit (DoP)', [RateText(AInfo.OutRate), AInfo.OutBits])
   else
   begin

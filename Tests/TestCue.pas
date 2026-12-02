@@ -65,6 +65,7 @@ type
     procedure AFlacWithItsSheetInsideShowsAsItsTracks;
     procedure ACueFileBesideItWins;
     procedure AnExistingLibraryIsLookedAtOnce;
+    procedure SheetsInACodePageAreReadAgainOnce;
     // Files added to a playlist without the library (dropped, Add files)
     procedure AnAddedFileGoesInAsItsTracks;
     procedure AnAddedFileWithoutASheetIsItself;
@@ -350,6 +351,8 @@ begin
   CueFilesEnabled := True;
   CueRecheckEmbedded := False;
   CueRecheckMinutes := 10;
+  CueCodePage := 0;
+  CueRecheckCodePages := False;
   FDir   := CreateTestDir;
   FMusic := FDir + 'Music';
   FAlbum := FMusic + '\Album\';
@@ -365,6 +368,8 @@ begin
   CueFilesEnabled := True;
   CueRecheckEmbedded := False;
   CueRecheckMinutes := 10;
+  CueCodePage := 0;
+  CueRecheckCodePages := False;
   ForgetCueSheets;
   RemoveTestTree(FDir);
 end;
@@ -832,6 +837,46 @@ begin
   AssertFalse(Has(F));
   AssertTrue(Has(CueTrackPath(F, 2)));
   AssertFalse(CueRecheckEmbedded);
+end;
+
+// the code page of this PC
+function GetACP: Cardinal; stdcall; external 'kernel32' name 'GetACP';
+
+// A library whose cue tracks were read in the system's code page although
+// their sheet is in another one: the scan marked for it reads them again, a
+// scan without the mark leaves an unchanged sheet alone
+procedure TTestCueLibrary.SheetsInACodePageAreReadAgainOnce;
+const
+  RU_1251 = #$C2#$EE#$E9#$ED#$E0;                          // a Russian word in Windows-1251
+  RU_UTF8 = #$D0#$92#$D0#$BE#$D0#$B9#$D0#$BD#$D0#$B0;    // and in UTF-8
+var
+  T: TTrackInfo;
+  P: string;
+begin
+  if GetACP = 1251 then
+    Exit;
+  WriteTestWav(FAlbum + 'Album.wav', 441000);
+  WriteCue('Album.cue', 'TITLE "Album"'#13#10'FILE "Album.wav" WAVE'#13#10 +
+    '  TRACK 01 AUDIO'#13#10'    TITLE "' + RU_1251 + '"'#13#10'    INDEX 01 00:00:00'#13#10 +
+    '  TRACK 02 AUDIO'#13#10'    TITLE "' + RU_1251 + ' ' + RU_1251 + '"'#13#10'    INDEX 01 00:03:00'#13#10);
+  P := CueTrackPath(FAlbum + 'Album.wav', 1);
+  // read as this PC reads it
+  CueCodePage := GetACP;
+  RunScan;
+  AssertTrue(FLib.TryGetTrack(P, T));
+  AssertTrue('Wrong letters', T.Title <> RU_UTF8);
+
+  CueCodePage := 0;
+  ForgetCueSheets;
+  RunScan;
+  AssertTrue(FLib.TryGetTrack(P, T));
+  AssertTrue('An unchanged sheet is not read again', T.Title <> RU_UTF8);
+
+  CueRecheckCodePages := True;
+  RunScan;
+  AssertTrue(FLib.TryGetTrack(P, T));
+  AssertEquals('Read in its code page by the scan that looks', RU_UTF8, T.Title);
+  AssertFalse('The mark is taken away by the scan', CueRecheckCodePages);
 end;
 
 // The titles of the entries a playlist pane makes of AFile, joined by ' | '

@@ -148,6 +148,8 @@ begin
   AssertEquals('An invalid key', ERR_LASTFM_KEY_REJECTED, Err);
   AssertEquals('', ParseLastFmBio('{"error":26,"message":"Suspended API key"}', Err));
   AssertEquals('A blocked key', ERR_LASTFM_KEY_REJECTED, Err);
+  AssertEquals('', ParseLastFmBio('{"error":33,"message":"This method requires a Pro subscription"}', Err));
+  AssertEquals('A key without Pro', ERR_LASTFM_NEEDS_PRO, Err);
 
   AssertEquals('', ParseLastFmBio('{"error":29,"message":"Rate limit exceeded"}', Err));
   AssertEquals('Another error keeps its text', ERR_LASTFM_API_PREFIX + 'Rate limit exceeded', Err);

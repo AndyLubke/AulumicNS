@@ -34,7 +34,7 @@ type
     { the program's own }
     icLocate, icEye, icLink, icGlobe, icTriRight, icTriDown, icBook, icEqualizer,
     icExport, icImport, icHelp, icPower, icBug, icLog, icStopSolid, icComposer,
-    icPerformer, icGenre, icFunnel, icScan, icCopy, icPaste, icKey, icCpu);
+    icPerformer, icGenre, icFunnel, icScan, icCopy, icPaste, icKey, icCpu, icMiniPlayer, icFitIn);
 
 procedure DrawIcon(G: TGfx; Icon: TAuIcon; CX, CY, Sz: Single; C: TARGB);
 
@@ -459,6 +459,16 @@ begin
         RR(6.4, 6.4, 3.2, 3.2, 0.4);
         L(6, 1.8, 6, 4); L(10, 1.8, 10, 4); L(6, 12, 6, 14.2); L(10, 12, 10, 14.2);
         L(1.8, 6, 4, 6); L(1.8, 10, 4, 10); L(12, 6, 14.2, 6); L(12, 10, 14.2, 10);
+      end;
+    { a window with a small one in its corner }
+    icMiniPlayer: begin RR(2.5, 3.5, 11, 9, 1.4); RRF(8, 8, 4.2, 3.2, 0.7); end;
+    { four corners that point inward: back out of a full screen }
+    icFitIn:
+      begin
+        Poly([P(2.5, 6), P(6, 6), P(6, 2.5)], False);
+        Poly([P(10, 2.5), P(10, 6), P(13.5, 6)], False);
+        Poly([P(13.5, 10), P(10, 10), P(10, 13.5)], False);
+        Poly([P(6, 13.5), P(6, 10), P(2.5, 10)], False);
       end;
   end;
 end;

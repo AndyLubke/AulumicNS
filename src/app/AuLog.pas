@@ -48,7 +48,8 @@ type
     alOutputNativeDsd,       // as alWasapiFormatDoP: native DSD over ASIO
     alOutputCloseSlow,       // LParam: ms Output.Close took (>= 500)
     alAsioTiedWindows,       // LParam: tied to the main thread (low 16 bits), others (high 16 bits)
-    alTrackEndedEarly        // packed 64-bit LParam: reached s (0..19), length s (20..39)
+    alTrackEndedEarly,       // packed 64-bit LParam: reached s (0..19), length s (20..39)
+    alPcmToDsdLowered        // LParam: the DSD rate PCM is converted to now, as a multiple of 44.1 kHz (0 = it stays PCM)
   );
 
   TLogEventDef = record
@@ -78,7 +79,8 @@ const
     (LogText: 'Output to DAC (native DSD)'; NeedsFormat: False; IsError: False),
     (LogText: 'Closing the output took %d ms (the audio driver let go of the device slowly).'; NeedsFormat: True; IsError: False),
     (LogText: 'The ASIO driver made windows on threads of its own: %d tied to the main window, %d to its host window.'; NeedsFormat: True; IsError: False),
-    (LogText: 'The track ended at %s of %s: the file is incomplete or damaged.'; NeedsFormat: True; IsError: False)
+    (LogText: 'The track ended at %s of %s: the file is incomplete or damaged.'; NeedsFormat: True; IsError: False),
+    (LogText: 'The device refused the DSD rate: PCM is converted to %s instead.'; NeedsFormat: True; IsError: False)
   );
 
 const
@@ -516,6 +518,13 @@ begin
   begin
     Add('[Audio Engine] ' + FormatOutputLine(Ev, Cardinal(ACode and $FFFFFFFF)), False, False);
     FPendingSourceNote := '';
+    Exit;
+  end;
+  if Ev = alPcmToDsdLowered then
+  begin
+    Code := Cardinal(ACode and $FFFFFFFF);
+    if Code = 0 then AddWarning('[Audio Engine] The device refused the DSD rate: PCM is played as PCM instead.')
+    else AddWarning('[Audio Engine] ' + Format(Def.LogText, ['DSD' + IntToStr(Code)]));
     Exit;
   end;
   if Ev = alOutputBufferShorter then

@@ -311,6 +311,41 @@ if (($Only -eq '') -or ($Only -eq 'Cue')) {
   & $Ffmpeg @a
   if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $file") } else { $made++ }
   Remove-Item -LiteralPath $metaFile -Force -Confirm:$false
+
+  # sheets of older rips, in the code page of the PC they were made on. The
+  # texts are built from their code points: this script is plain ASCII.
+  function Get-Text([int[]]$Codes) { -join ($Codes | ForEach-Object { [char]$_ }) }
+
+  # Russian, Windows-1251; the sheet names the file in Russian and as .wav
+  $d = Join-Path $cue '11 Russian cue, Windows-1251'; New-Item -ItemType Directory -Force $d | Out-Null
+  $ruAlbum = Get-Text @(0x410, 0x43B, 0x44C, 0x431, 0x43E, 0x43C)
+  $ruBeep = Get-Text @(0x441, 0x438, 0x433, 0x43D, 0x430, 0x43B)
+  $ru = @(((Get-Text @(0x41E, 0x434, 0x438, 0x43D)) + " $ruBeep (one beep)"),
+          ((Get-Text @(0x414, 0x432, 0x430)) + " $ruBeep" + [char]0x430 + " (two beeps)"),
+          ((Get-Text @(0x422, 0x440, 0x438)) + " $ruBeep" + [char]0x430 + " (three beeps)"))
+  New-AlbumFile (Join-Path $d 'Album.flac') 3 $flac
+  if (Test-Path -LiteralPath (Join-Path $d 'Album.flac')) {
+    if (Test-Path -LiteralPath (Join-Path $d "$ruAlbum.flac")) { Remove-Item -LiteralPath (Join-Path $d "$ruAlbum.flac") -Force -Confirm:$false }
+    Rename-Item -LiteralPath (Join-Path $d 'Album.flac') -NewName "$ruAlbum.flac"
+  }
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 11 - Russian, Windows-1251' @("$ruAlbum.wav") @(3) $ru) 1251
+
+  # Japanese, Shift-JIS
+  $d = Join-Path $cue '12 Japanese cue, Shift-JIS'; New-Item -ItemType Directory -Force $d | Out-Null
+  $jaBeep = Get-Text @(0x30D3, 0x30FC, 0x30D7)
+  $ja = @(("$jaBeep" + (Get-Text @(0x4E00, 0x56DE)) + " (one beep)"),
+          ("$jaBeep" + (Get-Text @(0x4E8C, 0x56DE)) + " (two beeps)"),
+          ("$jaBeep" + (Get-Text @(0x4E09, 0x56DE)) + " (three beeps)"))
+  New-AlbumFile (Join-Path $d 'Album.flac') 3 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 12 - Japanese, Shift-JIS' @('Album.flac') @(3) $ja) 932
+
+  # Chinese, GBK
+  $d = Join-Path $cue '13 Chinese cue, GBK'; New-Item -ItemType Directory -Force $d | Out-Null
+  $zh = @(((Get-Text @(0x7B2C, 0x4E00, 0x9996)) + " (one beep)"),
+          ((Get-Text @(0x7B2C, 0x4E8C, 0x9996)) + " (two beeps)"),
+          ((Get-Text @(0x7B2C, 0x4E09, 0x9996)) + " (three beeps)"))
+  New-AlbumFile (Join-Path $d 'Album.flac') 3 $flac
+  Set-CueFile (Join-Path $d 'Album.cue') (New-CueText 'Cue test 13 - Chinese, GBK' @('Album.flac') @(3) $zh) 936
 }
 
 # ---- WAV beyond the ordinary header -----------------------------------------------
@@ -389,6 +424,17 @@ called WHOLE FILE, WRONG or FROM THE CUE):
   10 Cue sheet inside the FLAC file
                                   5 tracks; there is no cue file, the
                                   sheet is the CUESHEET tag of Album.flac
+  11 Russian cue, Windows-1251    3 tracks with Russian titles (Cyrillic
+                                  letters, then the beeps in English); the
+                                  music file has a Russian name and the
+                                  cue names it as .wav
+  12 Japanese cue, Shift-JIS      3 tracks with Japanese titles
+  13 Chinese cue, GBK             3 tracks with Chinese titles
+
+The sheets of 11 to 13 are in the code page of the country, not in Unicode:
+wrong letters in their titles, or 11 as one track called WHOLE FILE, mean
+the code page was not found. Code page of cue files in Preferences >
+Library > Cue files must be on Automatic.
 
 With "Read cue files" switched off (Preferences > Library) every Album file
 is one track called WHOLE FILE.

@@ -117,6 +117,7 @@ begin
       Screen.Cursor := crDefault;
     end;
     FPlayback.Update;
+    LogCueCodePages;
     { the library: the scan at start (once the window is up), the watcher }
     if not FStartupScanDone then
     begin
@@ -148,10 +149,13 @@ begin
       if FPlayCountTick <> 0 then CountPlay((GetTickCount64 - FPlayCountTick) / 1000);
       FPlayCountTick := GetTickCount64;
     end;
-    if WindowState <> wsMinimized then
+    { (a view shows the position and the meter while the main window is
+      minimized or hidden) }
+    if (WindowState <> wsMinimized) or (FFull <> nil) or (FMini <> nil) then
     begin
       if FPlStatusDirty then UpdatePlaylistStatus;
       UpdatePosition;
+      PushNowPosition;
       UpdateMeter;
       if (GetTickCount64 - FLastStatusTick > 1000) or
          ((FPlayback.State = psPlaying) and not FRateShown) then
@@ -165,6 +169,8 @@ begin
         if (FPlayback.State = psPlaying) and
            ((not FRateShown) or (SignalKey(FPlayback.GetSignalInfo) <> FRateKey)) then
           UpdateRateLine;
+        { the track that follows (the queue may have changed) }
+        UpdateNowViews;
       end
       { four times a second in between (the status line: once a second):
         after a setting that restarts the track
@@ -248,8 +254,11 @@ var
   HasL, HasR, CL, CR: Boolean;
   PL, PR: Single;
   NowTick, Elapsed: QWord;
+  FullMeter: TAuPeakMeter;       // the full screen view's, while it shows one
 begin
-  if not (FBanner.ShowMeter and FBanner.Meter.Visible) then Exit;
+  FullMeter := nil;
+  if (FFull <> nil) and FFull.Meter.Visible then FullMeter := FFull.Meter;
+  if not ((FBanner.ShowMeter and FBanner.Meter.Visible) or (FullMeter <> nil)) then Exit;
   {$IFDEF DEBUG}
   { the screenshots keep the demo levels (DemoBanner); --ui-bench drives it }
   if (FShotDir <> '') or (FUiBenchFile <> '') then Exit;
@@ -325,14 +334,22 @@ begin
     FBanner.Meter.Active := True;
     FBanner.Meter.SetLevels(FMeterLastL, FMeterLastR);
     FBanner.Meter.SetClip(CL, CR);           // the red top block
+    if FullMeter <> nil then
+    begin
+      FullMeter.Active := True;
+      FullMeter.SetLevels(FMeterLastL, FMeterLastR);
+      FullMeter.SetClip(CL, CR);
+    end;
   end
   else if FPlayback.State = psPaused then
   begin
     FMeterLastTick := 0;
-    FBanner.Meter.SetLevels(0, 0)            // falls back
+    FBanner.Meter.SetLevels(0, 0);           // falls back
+    if FullMeter <> nil then FullMeter.SetLevels(0, 0);
   end
-  else if FBanner.Meter.Active then
+  else if FBanner.Meter.Active or ((FullMeter <> nil) and FullMeter.Active) then
   begin
+    if FullMeter <> nil then FullMeter.Active := False;
     FMeterFifoLen := 0;
     FMeterLastTick := 0;
     FMeterAccMs := 0;
@@ -350,6 +367,7 @@ const
   DROPOUT_NOTE_MS = 10000;
 var
   Drops: Integer;
+  Si: TSignalInfo;
 begin
   if FPlayback.State <> psPlaying then
   begin
@@ -366,14 +384,26 @@ begin
   FStatus.EngineText := 'CPU: ' + FCpuText;
   { the sound was interrupted: said here for a while, as it happens (the
     count starts again with every stream) }
-  Drops := FPlayback.GetSignalInfo.Dropouts;
+  Si := FPlayback.GetSignalInfo;
+  Drops := Si.Dropouts;
   if Drops > FDropsSeen then FDropTick := GetTickCount64;
   FDropsSeen := Drops;
+  { the device refused the DSD rate that was asked for: said once, as it
+    happens (the banner shows the rate that plays) }
+  if Si.PcmToDsdCap <> FDsdCapSeen then
+  begin
+    FDsdCapSeen := Si.PcmToDsdCap;
+    if FDsdCapSeen > 0 then FDsdCapTick := GetTickCount64;
+  end;
   if (Drops > 0) and (FDropTick <> 0) and (GetTickCount64 - FDropTick < DROPOUT_NOTE_MS) then
   begin
     if Drops = 1 then FStatus.WarnText := 'Sound interrupted'
     else FStatus.WarnText := Format('Sound interrupted (%d times)', [Drops]);
   end
+  else if (FDsdCapSeen > 1) and (GetTickCount64 - FDsdCapTick < DROPOUT_NOTE_MS) then
+    FStatus.WarnText := Format('The device refused the DSD rate: playing DSD%d', [FDsdCapSeen - 1])
+  else if (FDsdCapSeen = 1) and (GetTickCount64 - FDsdCapTick < DROPOUT_NOTE_MS) then
+    FStatus.WarnText := 'The device refused DSD: playing PCM'
   else
     FStatus.WarnText := '';
 end;
@@ -621,7 +651,6 @@ end;
 procedure TMainForm.UpdateRateLine;
 var
   Si: TSignalInfo;
-  OutText, T: string;
   Stale: Boolean;
 begin
   Si := FPlayback.GetSignalInfo;
@@ -651,27 +680,20 @@ begin
   { everything on the main window that depends on "DSD goes
     out as DSD" follows together: the Tone Control and its button, and the
     volume (fixed at 100 % or not) }
-  if FIsCurrentDoP <> (Si.DoP or Si.NativeDsd) then
+  if FIsCurrentDoP <> SignalDsdAsDsd(Si) then
   begin
-    FIsCurrentDoP := Si.DoP or Si.NativeDsd;
+    FIsCurrentDoP := SignalDsdAsDsd(Si);
     UpdateToneButton;
     UpdateVolumeUI;
   end;
   FIsCurrentDsdToPcm := Si.DsdToPcm;
   { the Tone Control's curve is that of the filters at this rate }
-  if (FTone <> nil) and not FIsCurrentDoP then FTone.SetCurveRate(Si.OutRate);
-  { DSD as DSD: the DoP carrier rate x 16 is the DSD rate }
-  if FIsCurrentDoP then OutText := DsdRateName(Si.OutRate * DOP_DSD_FACTOR)
-  else OutText := FormatRateKHz(Si.OutRate);
+  { (PCM on its way to DSD passes the tone control at the converter's rate) }
+  if (FTone <> nil) and Si.PcmToDsd then FTone.SetCurveRate(PCM_TO_DSD_INPUT_RATE)
+  else if (FTone <> nil) and not FIsCurrentDoP then FTone.SetCurveRate(Si.OutRate);
   FLastBitPerfect := Si.BitPerfect;
-  if Si.BitPerfect then T := LBL_BIT_PERFECT + ': ' + OutText
-  else if FIsCurrentDoP then T := 'DSD Direct: ' + OutText
-  else if FIsCurrentDsdToPcm then T := 'DSD to PCM: ' + OutText
-  else if Si.Resampled then T := 'Resample: ' + OutText
-  else if Si.DownmixFrom > 0 then T := 'Downmix: ' + OutText
-  else T := 'Native Rate: ' + OutText;
   FRateKey := SignalKey(Si);
-  FBanner.RateText := T;
+  FBanner.RateText := SignalRateLine(Si);
   if Si.BitPerfect then FBanner.Badge := bbBitPerfect else FBanner.Badge := bbProcessed;
   FRateShown := True;
   FBanner.Changed;
@@ -860,6 +882,7 @@ begin
   end;
   Base := SampleRateFamily(FCurrentMeta.SampleRate);
   Is44 := Base = RATE_FAMILY_44K;
+  FRateMenu44 := Is44;
   It := FRateMenu.Add(LBL_MENU_NATIVE_RATE, @RatePick);
   It.Tag := 0;
   It.Checked := not A.ResamplePCM;
@@ -867,7 +890,13 @@ begin
   Rates := TargetRateChoices(Base);
   for I := 0 to High(Rates) do
   begin
-    if Rates[I] mod 1000 > 0 then It := FRateMenu.Add(SafeFormat(FMT_RATE_KHZ_DEC, [Rates[I] / 1000.0]), @RatePick)
+    { (the DSD rates behind a line of their own) }
+    if IsDsdTargetRate(Rates[I]) then
+    begin
+      if (I > 0) and not IsDsdTargetRate(Rates[I - 1]) then FRateMenu.AddSeparator;
+      It := FRateMenu.Add(TargetRateName(Rates[I]), @RatePick);
+    end
+    else if Rates[I] mod 1000 > 0 then It := FRateMenu.Add(SafeFormat(FMT_RATE_KHZ_DEC, [Rates[I] / 1000.0]), @RatePick)
     else It := FRateMenu.Add(SafeFormat(FMT_RATE_KHZ_INT, [Rates[I] div 1000]), @RatePick);
     It.Tag := Rates[I];
     if A.ResamplePCM then
@@ -885,7 +914,9 @@ begin
   else
   begin
     AppSettings.Data.Audio.ResamplePCM := True;
-    if SampleRateFamily(R) = RATE_FAMILY_44K then AppSettings.Data.Audio.TargetSampleRate44 := R
+    { the family is that of the track the menu was opened for: a DSD rate
+      is offered to both and says nothing about it }
+    if FRateMenu44 then AppSettings.Data.Audio.TargetSampleRate44 := R
     else AppSettings.Data.Audio.TargetSampleRate48 := R;
   end;
   UpdateManagerConfig;
@@ -915,6 +946,7 @@ begin
     else FPlayback.SetVolume(V);
   end;
   FTransport.SetVolumeDisplay(V / 1000, AppSettings.Data.Muted and not IsVolumeLocked, IsVolumeLocked);
+  if FMini <> nil then FMini.SetVolumeDisplay(V / 1000, AppSettings.Data.Muted and not IsVolumeLocked);
 end;
 
 procedure TMainForm.ChangeVolume(Delta: Integer);
@@ -950,7 +982,8 @@ begin
   if FIsCurrentDoP then Txt := 'DSD is sent as DSD: the volume is fixed at 100 %.'
   else Txt := 'Locked to 100 % (Preferences > Volume): bit-perfect.';
   FVolPopup.Setup(AppSettings.Data.Volume / 1000, AppSettings.Data.Muted, IsVolumeLocked, Txt);
-  FVolPopup.ShowNear(FTransport.BtnVolume);
+  if FMini <> nil then FVolPopup.ShowNear(FMini.BtnVolume)
+  else FVolPopup.ShowNear(FTransport.BtnVolume);
 end;
 
 procedure TMainForm.VolumePopupClosed(Sender: TObject);
@@ -1153,6 +1186,7 @@ begin
   UpdateRateLine;
   UpdateVolumeUI;
   UpdateToneButton;
+  UpdateNowViews;
 end;
 
 procedure TMainForm.ManagerTrackInfoRefreshed(const Item: TQueueItem; const Meta: TAudioMetadata);
@@ -1161,6 +1195,7 @@ begin
   FCurrentMeta := Meta;
   if FCurrentMeta.Title = '' then FCurrentMeta.Title := ChangeFileExt(ExtractFileName(FPlayingPath), '');
   UpdateBanner;
+  UpdateNowViews;
 end;
 
 procedure TMainForm.ManagerStateChange(NewState: TPlaybackState);
@@ -1191,6 +1226,8 @@ begin
         UpdatePosition;
       end;
   end;
+  UpdateNowViews;
+  PushNowPosition;
   UpdateTimerPace;
 end;
 
@@ -1242,7 +1279,7 @@ begin
       ALMessageDlg(TITLE_PLAYBACK_ERROR, SafeFormat('The DAC does not support %s.', [FormatRateKHz(AttemptedRate)]), mkError);
     Exit;
   end;
-  Rates := TargetRateChoices(SampleRateFamily(AttemptedRate));
+  Rates := PcmTargetChoices(SampleRateFamily(AttemptedRate));
   Pick := nil;
   for I := 0 to High(Rates) do
     if Rates[I] <> AttemptedRate then

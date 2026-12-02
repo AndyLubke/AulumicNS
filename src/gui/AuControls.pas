@@ -420,6 +420,9 @@ type
   { TAuEdit - single line edit; optionally numeric with spin buttons, or a
     search box with a magnifier and a clear button }
 
+  { the commands of a text field's right-click menu }
+  TAuEditCommand = (ecCut, ecCopy, ecPaste, ecDelete, ecSelectAll);
+
   TAuEdit = class(TAuControl)
   private
     FText: UnicodeString;
@@ -447,6 +450,14 @@ type
     procedure DoChanged;
     procedure StepValue(D: Integer);
   protected
+    { the right-click menu (Cut, Copy, Paste, Delete, Select all): the text
+      position under a point, where the menu opens for the keyboard, and the
+      shared handling of the right button and the menu keys }
+    function TextPosAt(X, Y: Integer): Integer; virtual;
+    function CaretPoint: TPoint; virtual;
+    procedure RightPress(X, Y: Integer);
+    function MenuKey(var Key: Word; Shift: TShiftState): Boolean;
+    procedure ShowEditMenu(const AScreenPt: TPoint);
     procedure DoPaint(G: TGfx); override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure UTF8KeyPress(var UTF8Key: TUTF8Char); override;
@@ -463,6 +474,13 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure SelectAll;
+    { what the right-click menu offers: whether a command can act now, and
+      the command itself (the same as its key) }
+    function CanEditCommand(ACmd: TAuEditCommand): Boolean;
+    procedure EditCommand(ACmd: TAuEditCommand);
+    { the selection as caret and anchor (0-based positions in the text) }
+    procedure SetSelection(ACaret, AAnchor: Integer);
+    function SelectedText: string;
     property Text: string read GetText write SetText;
     property Value: Integer read GetValue write SetValue;
     property MinValue: Integer read FMin write FMin;
@@ -521,6 +539,8 @@ type
     procedure ScrollToCaret;
     function ContentH: Integer;
   protected
+    function TextPosAt(X, Y: Integer): Integer; override;
+    function CaretPoint: TPoint; override;
     function PanBy(DX, DY: Integer): Boolean; override;   // touch
   public
     function ScrollOffset: Integer; override;
@@ -914,16 +934,72 @@ function IndexStartingWith(AItems: TStrings; AAfter: Integer; ACh: Char): Intege
 
 implementation
 
+uses
+  AuMenus;
+
 type
   TCaretHandler = class
     procedure Tick(Sender: TObject);
     procedure UserInput(Sender: TObject; Msg: Cardinal);
   end;
 
+  { the items of a text field's right-click menu; they act on EditMenuTarget }
+  TEditMenuHandler = class
+    procedure Run(ACmd: TAuEditCommand);
+    procedure Cut(Sender: TObject);
+    procedure Copy(Sender: TObject);
+    procedure Paste(Sender: TObject);
+    procedure Delete(Sender: TObject);
+    procedure SelectAll(Sender: TObject);
+  end;
+
 var
   CaretTimer: TTimer = nil;
   CaretHandler: TCaretHandler = nil;
   FocusedEdit: TAuEdit = nil;
+  { the menu runs its item after the popup has closed: the menu, the field
+    and its selection are kept until then }
+  EditMenu: TAuMenu = nil;
+  EditMenuHandler: TEditMenuHandler = nil;
+  EditMenuTarget: TAuEdit = nil;
+  EditMenuCaret, EditMenuAnchor: Integer;
+
+{ the field gets the focus and its selection back, then the command runs }
+procedure TEditMenuHandler.Run(ACmd: TAuEditCommand);
+var
+  T: TAuEdit;
+begin
+  T := EditMenuTarget;
+  if (T = nil) or (csDestroying in T.ComponentState) then Exit;
+  if T.CanFocus and not T.Focused then T.SetFocus;
+  T.SetSelection(EditMenuCaret, EditMenuAnchor);
+  T.EditCommand(ACmd);
+end;
+
+procedure TEditMenuHandler.Cut(Sender: TObject);
+begin
+  Run(ecCut);
+end;
+
+procedure TEditMenuHandler.Copy(Sender: TObject);
+begin
+  Run(ecCopy);
+end;
+
+procedure TEditMenuHandler.Paste(Sender: TObject);
+begin
+  Run(ecPaste);
+end;
+
+procedure TEditMenuHandler.Delete(Sender: TObject);
+begin
+  Run(ecDelete);
+end;
+
+procedure TEditMenuHandler.SelectAll(Sender: TObject);
+begin
+  Run(ecSelectAll);
+end;
 
 procedure TCaretHandler.Tick(Sender: TObject);
 begin
@@ -2712,7 +2788,113 @@ end;
 destructor TAuEdit.Destroy;
 begin
   if FocusedEdit = Self then FocusedEdit := nil;
+  if EditMenuTarget = Self then EditMenuTarget := nil;
   inherited Destroy;
+end;
+
+function TAuEdit.TextPosAt(X, Y: Integer): Integer;
+begin
+  Result := PosFromX(X);
+end;
+
+function TAuEdit.CaretPoint: TPoint;
+begin
+  Result := Point(Round(TextLeft + CaretPx(FCaret) - FScrollX), Height);
+end;
+
+{ a right click inside the selection keeps it, elsewhere it puts the caret
+  there first (as Windows does); then the menu opens }
+procedure TAuEdit.RightPress(X, Y: Integer);
+var
+  P: Integer;
+begin
+  if CanFocus and not Focused then SetFocus;
+  P := TextPosAt(X, Y);
+  if not (HasSel and (P >= Math.Min(FCaret, FAnchor)) and (P <= Math.Max(FCaret, FAnchor))) then
+  begin
+    FCaret := P;
+    FAnchor := P;
+  end;
+  CaretOn := True;
+  Invalidate;
+  ShowEditMenu(ClientToScreen(Point(X, Y)));
+end;
+
+{ the menu key and Shift+F10 }
+function TAuEdit.MenuKey(var Key: Word; Shift: TShiftState): Boolean;
+var
+  P: TPoint;
+begin
+  Result := ((Key = VK_APPS) and (Shift = [])) or ((Key = VK_F10) and (Shift = [ssShift]));
+  if not Result then Exit;
+  Key := 0;
+  P := CaretPoint;
+  P.X := Math.Max(0, Math.Min(P.X, Width));
+  P.Y := Math.Max(0, Math.Min(P.Y, Height));
+  ShowEditMenu(ClientToScreen(P));
+end;
+
+function TAuEdit.CanEditCommand(ACmd: TAuEditCommand): Boolean;
+begin
+  case ACmd of
+    ecCut, ecDelete: Result := HasSel and not FReadOnly;
+    ecCopy: Result := HasSel;
+    ecPaste:
+      try
+        Result := (not FReadOnly) and Clipboard.HasFormat(CF_TEXT);
+      except
+        Result := False;
+      end;
+    ecSelectAll: Result := FText <> '';
+  else
+    Result := False;
+  end;
+end;
+
+procedure TAuEdit.EditCommand(ACmd: TAuEditCommand);
+var
+  K: Word;
+begin
+  case ACmd of
+    ecCut: K := Ord('X');
+    ecCopy: K := Ord('C');
+    ecPaste: K := Ord('V');
+    ecDelete: K := VK_DELETE;
+  else
+    { no scrolling to the caret, which would be the end of the text }
+    SelectAll;
+    Exit;
+  end;
+  if ACmd = ecDelete then KeyDown(K, []) else KeyDown(K, [ssCtrl]);
+end;
+
+procedure TAuEdit.SetSelection(ACaret, AAnchor: Integer);
+begin
+  FCaret := Math.Max(0, Math.Min(ACaret, Length(FText)));
+  FAnchor := Math.Max(0, Math.Min(AAnchor, Length(FText)));
+  Invalidate;
+end;
+
+function TAuEdit.SelectedText: string;
+begin
+  Result := UTF8Encode(System.Copy(FText, Math.Min(FCaret, FAnchor) + 1, Abs(FCaret - FAnchor)));
+end;
+
+procedure TAuEdit.ShowEditMenu(const AScreenPt: TPoint);
+begin
+  { the selection is kept here: the edit may lose it while the menu is open }
+  EditMenuTarget := Self;
+  EditMenuCaret := FCaret;
+  EditMenuAnchor := FAnchor;
+  EditMenu.Free;
+  EditMenu := TAuMenu.Create;
+  EditMenu.Add('Cut', @EditMenuHandler.Cut, icNone, 'Ctrl+X').Enabled := CanEditCommand(ecCut);
+  EditMenu.Add('Copy', @EditMenuHandler.Copy, icCopy, 'Ctrl+C').Enabled := CanEditCommand(ecCopy);
+  EditMenu.Add('Paste', @EditMenuHandler.Paste, icPaste, 'Ctrl+V').Enabled := CanEditCommand(ecPaste);
+  EditMenu.Add('Delete', @EditMenuHandler.Delete, icTrash, 'Del').Enabled := CanEditCommand(ecDelete);
+  EditMenu.AddSeparator;
+  EditMenu.Add('Select all', @EditMenuHandler.SelectAll, icNone, 'Ctrl+A').Enabled := CanEditCommand(ecSelectAll);
+  EditMenu.Popup(AScreenPt.X, AScreenPt.Y);
 end;
 
 function TAuEdit.GetText: string;
@@ -2925,6 +3107,7 @@ var
 begin
   inherited KeyDown(Key, Shift);
   if Key = 0 then Exit;
+  if MenuKey(Key, Shift) then Exit;
   Shf := ssShift in Shift;
   case Key of
     VK_LEFT:
@@ -3020,6 +3203,11 @@ end;
 procedure TAuEdit.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   inherited MouseDown(Button, Shift, X, Y);
+  if Button = mbRight then
+  begin
+    if not (FSpin and (X >= SpinLeft)) then RightPress(X, Y);
+    Exit;
+  end;
   if Button <> mbLeft then Exit;
   if FSpin and (X >= SpinLeft) then
   begin
@@ -3533,6 +3721,7 @@ var
   L: Integer;
   X: Single;
 begin
+  if MenuKey(Key, Shift) then Exit;
   Shf := ssShift in Shift;
   { read only: the arrows and the page keys scroll the text (no caret shown) }
   if FReadOnly and (Shift = []) and ((Key = VK_UP) or (Key = VK_DOWN) or (Key = VK_PRIOR) or (Key = VK_NEXT)) then
@@ -3634,6 +3823,11 @@ end;
 procedure TAuMemo.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   if CanFocus and not Focused then SetFocus;
+  if Button = mbRight then
+  begin
+    RightPress(X, Y);
+    Exit;
+  end;
   if Button <> mbLeft then Exit;
   FCaret := PosAt(X, Y);
   if not (ssShift in Shift) then FAnchor := FCaret;
@@ -3641,6 +3835,17 @@ begin
   FWantX := -1;
   CaretOn := True;
   Invalidate;
+end;
+
+function TAuMemo.TextPosAt(X, Y: Integer): Integer;
+begin
+  Result := PosAt(X, Y);
+end;
+
+function TAuMemo.CaretPoint: TPoint;
+begin
+  Layout;
+  Result := Point(Round(PadX + XOf(FCaret)), PadY + (LineOf(FCaret) + 1) * LineH - FScrollY);
 end;
 
 procedure TAuMemo.MouseMove(Shift: TShiftState; X, Y: Integer);
@@ -5228,6 +5433,7 @@ end;
 
 initialization
   CaretHandler := TCaretHandler.Create;
+  EditMenuHandler := TEditMenuHandler.Create;
   HintWindowClass := TAuHintWindow;
   Application.AddOnUserInputHandler(@CaretHandler.UserInput);
 
@@ -5237,5 +5443,7 @@ finalization
   if Application <> nil then Application.RemoveOnUserInputHandler(@CaretHandler.UserInput);
   CaretTimer.Free;
   CaretHandler.Free;
+  FreeAndNil(EditMenu);
+  EditMenuHandler.Free;
 
 end.

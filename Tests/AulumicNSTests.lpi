@@ -271,6 +271,16 @@
         <UnitName Value="TestMemoScroll"/>
       </Unit>
       <Unit>
+        <Filename Value="TestEditMenu.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestEditMenu"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestCueCodePage.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestCueCodePage"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestLibraryPane.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestLibraryPane"/>
@@ -279,6 +289,26 @@
         <Filename Value="TestTabOrder.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestTabOrder"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestNowView.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestNowView"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestDsdModulator.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestDsdModulator"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestSignalMatrix.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestSignalMatrix"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestPcmToDsdPlayback.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestPcmToDsdPlayback"/>
       </Unit>
       <Unit>
         <Filename Value="TestKeyboardLinks.pas"/>

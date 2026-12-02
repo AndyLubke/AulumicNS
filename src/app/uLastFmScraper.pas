@@ -97,7 +97,8 @@ function WikipediaPageUrl(const ATitle: string): string;
 // Reads the answer of Last.fm's artist.getinfo. The biography as plain text,
 // or '' with AErrorMsg: ERR_BIO_NOT_FOUND when Last.fm does not know the
 // artist or has no text for it, ERR_LASTFM_KEY_REJECTED for a key it does not
-// accept, else what went wrong.
+// accept, ERR_LASTFM_NEEDS_PRO for a key whose owner has no Pro subscription
+// (Last.fm answers only scrobbling for such keys), else what went wrong.
 function ParseLastFmBio(const AJson: string; out AErrorMsg: string): string;
 function LastFmArtistUrl(const AArtist: string): string;
 // Where the saved biography in AArtistDir (with trailing delimiter) came
@@ -109,6 +110,11 @@ implementation
 
 uses
   uAppStrings, uAppConsts, uMetaUtils, uOSUtils;
+
+var
+  // The key for which Last.fm asked for a Pro subscription; used by the
+  // worker thread only (Artist Info has one window, so one worker at a time)
+  LastFmProRefusedKey: string = '';
 
 // =============================================================================
 // Minimal WinHTTP declarations (winhttp.dll is a standard
@@ -435,6 +441,7 @@ const
   LASTFM_ERR_NOT_FOUND   = 6;   // "The artist you supplied could not be found"
   LASTFM_ERR_INVALID_KEY = 10;
   LASTFM_ERR_BLOCKED_KEY = 26;
+  LASTFM_ERR_NEEDS_PRO   = 33;  // the key's owner has no Pro subscription
 var
   Root, Node: TJSONData;
 begin
@@ -455,6 +462,8 @@ begin
         if (Node.JSONType = jtNumber) and
            ((Node.AsInteger = LASTFM_ERR_INVALID_KEY) or (Node.AsInteger = LASTFM_ERR_BLOCKED_KEY)) then
           AErrorMsg := ERR_LASTFM_KEY_REJECTED
+        else if (Node.JSONType = jtNumber) and (Node.AsInteger = LASTFM_ERR_NEEDS_PRO) then
+          AErrorMsg := ERR_LASTFM_NEEDS_PRO
         else if (Node.JSONType = jtNumber) and (Node.AsInteger = LASTFM_ERR_NOT_FOUND) then
           AErrorMsg := ERR_BIO_NOT_FOUND
         else
@@ -1125,6 +1134,13 @@ var
     AErrorMsg := '';
     if Cancelled or (ASearchArtist = '') then
       Exit;
+    // A key without Pro gets the same answer for every artist: not asked again
+    // while the program runs, unless another key is entered
+    if (LastFmProRefusedKey <> '') and (LastFmProRefusedKey = AApiKey) then
+    begin
+      AErrorMsg := ERR_LASTFM_NEEDS_PRO;
+      Exit;
+    end;
 
     // HTTPS, so the API key is never sent in clear text
     JSONRaw := '';
@@ -1149,6 +1165,8 @@ var
       Exit;
 
     Result := ParseLastFmBio(JSONRaw, AErrorMsg);
+    if AErrorMsg = ERR_LASTFM_NEEDS_PRO then
+      LastFmProRefusedKey := AApiKey;
   end;
 
   function WikipediaBioForName(const ACandidateName: string; out APageUrl: string): string; forward;

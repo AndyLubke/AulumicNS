@@ -49,6 +49,9 @@ type
     FUseDoP             : boolean;
 
     FResamplePCM        : boolean;
+    FPcmToDsd44         : integer;
+    FPcmToDsd48         : integer;
+    FPcmToDsdBelow      : integer;
     FResampleQuality    : Integer;
     FDsdGain            : Integer;
     FDsdLowPassFilter   : boolean;
@@ -169,6 +172,10 @@ type
     property AsioNativeDsd: boolean read FAsioNativeDsd write FAsioNativeDsd;
 
     property ResamplePCM: boolean read FResamplePCM write FResamplePCM;
+    // PCM to DSD (TPlayThreadConfig.PcmToDsd44 / 48 / Below)
+    property PcmToDsd44: integer read FPcmToDsd44 write FPcmToDsd44;
+    property PcmToDsd48: integer read FPcmToDsd48 write FPcmToDsd48;
+    property PcmToDsdBelow: integer read FPcmToDsdBelow write FPcmToDsdBelow;
     property ResampleQuality: integer read FResampleQuality write FResampleQuality;
     property DsdGainDB: Integer read FDsdGain write SetDSDGainDB;
     property DsdLowPassFilter: boolean read FDsdLowPassFilter write FDsdLowPassFilter;
@@ -540,6 +547,9 @@ begin
   Config.AsioNativeDsd      := FAsioNativeDsd;
   Config.UseDoP             := FUseDoP;
   Config.ResamplePCM        := FResamplePCM;
+  Config.PcmToDsd44         := FPcmToDsd44;
+  Config.PcmToDsd48         := FPcmToDsd48;
+  Config.PcmToDsdBelow      := FPcmToDsdBelow;
   Config.TargetSampleRate   := FTargetSampleRate;
   Config.ResampleQuality    := FResampleQuality;
   Config.BufferMs           := FBufferMs;

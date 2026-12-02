@@ -300,7 +300,7 @@ const
   // ===========================================================================
   // 7E. LAST.FM SCRAPER STATUS & ERROR STRINGS (uLastFmScraper)
   // ===========================================================================
-  ERR_LASTFM_MISSING_API_KEY = 'Wikipedia has no biography for this artist. Last.fm knows more artists; it needs a personal API key (free), entered in Preferences > System > Internet.';
+  ERR_LASTFM_MISSING_API_KEY = 'Wikipedia has no biography for this artist. Last.fm knows more artists; it needs the API key of a Last.fm Pro account, entered in Preferences > System > Internet.';
   ERR_LASTFM_NETWORK_PREFIX  = 'Last.fm network error: ';
   ERR_LASTFM_API_PREFIX      = 'Last.fm: ';
   ERR_LASTFM_GENERIC         = 'Last.fm returned an error.';
@@ -309,6 +309,10 @@ const
   // Last.fm error 10 (invalid key) / 26 (suspended key)
   ERR_LASTFM_KEY_REJECTED    = 'Artist information is not available: Last.fm did not accept the API key. Check it in Preferences > System > Internet. Saved biographies and pictures still work.';
   LOG_LASTFM_KEY_REJECTED    = '[Artist Info] Last.fm did not accept the API key (invalid or blocked). Biographies of new artists cannot be fetched until the key is replaced.';
+  // Last.fm error 33: the key's owner has no Pro subscription; Wikipedia had nothing either
+  ERR_LASTFM_NEEDS_PRO       = 'No biography found on Wikipedia. Last.fm now needs a key with a Pro subscription.';
+  LOG_CUE_CODE_PAGE          = '[Cue] "%s" read as %s.';
+  LOG_LASTFM_NEEDS_PRO       = '[Artist Info] Last.fm answers this API key only with a Pro subscription (error 33). Biographies come from Wikipedia; Last.fm is asked again after a restart or with another key.';
   ERR_LASTFM_PARSE_PREFIX    = 'Error parsing biography data: ';
   ERR_LASTFM_RESOLVE_PREFIX  = 'Error resolving biography: ';
 
@@ -760,20 +764,30 @@ const
     (DisplayName: 'Standard (gentle filter / best timing)'; DataStr: '2')
   );
 
-  TARGET_RATE_44_OPTIONS: array[0..4] of TFormatDef = (
+  { a target of 2822400 and its multiples is a DSD rate: the music is
+    converted to DSD (uAudioUtils.IsDsdTargetRate), in both families }
+  TARGET_RATE_44_OPTIONS: array[0..8] of TFormatDef = (
     (DisplayName: '44100'; DataStr: '44100'),
     (DisplayName: '88200'; DataStr: '88200'),
     (DisplayName: '176400'; DataStr: '176400'),
     (DisplayName: '352800'; DataStr: '352800'),
-    (DisplayName: '705600'; DataStr: '705600')
+    (DisplayName: '705600'; DataStr: '705600'),
+    (DisplayName: 'DSD64'; DataStr: '2822400'),
+    (DisplayName: 'DSD128'; DataStr: '5644800'),
+    (DisplayName: 'DSD256'; DataStr: '11289600'),
+    (DisplayName: 'DSD512'; DataStr: '22579200')
   );
 
-  TARGET_RATE_48_OPTIONS: array[0..4] of TFormatDef = (
+  TARGET_RATE_48_OPTIONS: array[0..8] of TFormatDef = (
     (DisplayName: '48000'   ; DataStr: '48000'),
     (DisplayName: '96000'   ; DataStr: '96000'),
     (DisplayName: '192000'  ; DataStr: '192000'),
     (DisplayName: '384000'  ; DataStr: '384000'),
-    (DisplayName: '768000'  ; DataStr: '768000')
+    (DisplayName: '768000'  ; DataStr: '768000'),
+    (DisplayName: 'DSD64'; DataStr: '2822400'),
+    (DisplayName: 'DSD128'; DataStr: '5644800'),
+    (DisplayName: 'DSD256'; DataStr: '11289600'),
+    (DisplayName: 'DSD512'; DataStr: '22579200')
   );
 
   BUFFER_SIZE_OPTIONS: array[0..7] of TFormatDef = (
@@ -813,6 +827,18 @@ const
   );
 
   // ReplayGain scan, tracks of an album measured at the same time
+  // the code page of cue files that are not Unicode (0 = found out per file)
+  CUE_CODE_PAGE_OPTIONS: array[0..7] of TFormatDef = (
+    (DisplayName: 'Automatic'; DataStr: '0'),
+    (DisplayName: 'Western (Windows-1252)'; DataStr: '1252'),
+    (DisplayName: 'Central European (Windows-1250)'; DataStr: '1250'),
+    (DisplayName: 'Cyrillic (Windows-1251)'; DataStr: '1251'),
+    (DisplayName: 'Japanese (Shift-JIS)'; DataStr: '932'),
+    (DisplayName: 'Chinese, simplified (GBK)'; DataStr: '936'),
+    (DisplayName: 'Chinese, traditional (Big5)'; DataStr: '950'),
+    (DisplayName: 'Korean'; DataStr: '949')
+  );
+
   RG_THREADS_OPTIONS: array[0..4] of TFormatDef = (
     (DisplayName: '1 track (coolest)'; DataStr: '1'),
     (DisplayName: '2 tracks'; DataStr: '2'),

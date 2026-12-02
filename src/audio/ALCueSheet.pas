@@ -26,7 +26,10 @@ unit ALCueSheet;
 
   A track begins at its index 01; the pause in front of it (index 00) belongs
   to the track before, as on a CD player. Times are in CD frames, 75 to the
-  second. A sheet that is not valid UTF-8 is read in the code page of Windows.
+  second. A sheet that is neither UTF-8 nor UTF-16 is read in the code page it
+  was written in, as far as that can be told (ALCueCodePage): the one in which
+  its FILE line names a file of the folder, else the one its text fits, else
+  the code page of Windows. CueCodePage sets one for all such sheets.
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -56,6 +59,13 @@ var
   CueRecheckEmbedded: Boolean = False;
   // ... of this many minutes and more (a whole album in one file is long)
   CueRecheckMinutes: Integer = 10;
+  // The code page of the sheets that are neither UTF-8 nor UTF-16; 0: found
+  // out per sheet
+  CueCodePage: Integer = 0;
+  // A library scan reads the tracks of such sheets once more, although
+  // nothing changed on disk (their code page is found out another way, or
+  // was set); cleared by the scan that reached every folder
+  CueRecheckCodePages: Boolean = False;
 
 type
   TCueTrack = record
@@ -79,6 +89,9 @@ type
     // its REM REPLAYGAIN_ALBUM_... lines, as "NAME: value" lines
     ReplayGain: string;
     Files: array of TCueFile;
+    // the code page a sheet from a file was read in; 0: it was UTF-8 or
+    // UTF-16, or it is a sheet from a tag
+    CodePage: Integer;
   end;
 
   { The cue sheets of one folder, read once }
@@ -99,9 +112,18 @@ type
       out ACueTime: Int64): Boolean;
   end;
 
-// The text of a cue file: UTF-8 (with or without its mark), UTF-16, else the
-// code page of Windows
-function DecodeCueBytes(const AData: TBytes): string;
+// The text of a cue file: UTF-8 (with or without its mark), UTF-16, else a
+// code page (CueCodePage, or the one found for this sheet). AFolder: where
+// the sheet lies, for the test whether its FILE line names a file there ('':
+// not asked). ACodePage: that code page, 0 for UTF-8 and UTF-16.
+function DecodeCueBytes(const AData: TBytes): string; overload;
+function DecodeCueBytes(const AData: TBytes; const AFolder: string; out ACodePage: Integer): string; overload;
+// The sheets read in another code page than the system's since the last call,
+// each once while the program runs, as "file<tab>code page" lines (for the
+// log); CueNotesWaiting says without a lock whether there are any
+function CueTakeCodePageNotes(AList: TStrings): Integer;
+var
+  CueNotesWaiting: Integer = 0;
 function ParseCueText(const AText: string): TCueSheet;
 function LoadCueFile(const AFileName: string; out ASheet: TCueSheet): Boolean;
 
@@ -137,7 +159,7 @@ function CueMusicFilesOf(const ACueFile: string; AFiles: TStrings): Integer;
 implementation
 
 uses
-  Windows, AuAudioTypes, uAudioUtils;
+  Windows, AuAudioTypes, uAudioUtils, ALCueCodePage;
 
 const
   MAX_CUE_BYTES    = 4 * 1024 * 1024;
@@ -151,15 +173,141 @@ var
   CacheEmbFile: string = '';
   CacheEmbText: string = '';
   CacheEmbTick: QWord = 0;
+  // the sheets a note was made for, and the notes not yet taken
+  NoteLock: TRTLCriticalSection;
+  NotedFiles: TStringList = nil;
+  WaitingNotes: TStringList = nil;
+
+type
+  { Does a sheet, read in one code page, name a music file of its folder?
+    Only names with letters beyond ASCII count: the others read the same in
+    every code page. }
+  TCueNameProbe = class
+  private
+    FDir: string;
+    FBases: TStringList;   // the music files of the folder without their extension
+    procedure NeedBases;
+  public
+    constructor Create(const ADir: string);
+    destructor Destroy; override;
+    function Fits(const AText: string): Boolean;
+  end;
+
+constructor TCueNameProbe.Create(const ADir: string);
+begin
+  inherited Create;
+  FDir := IncludeTrailingPathDelimiter(ADir);
+end;
+
+destructor TCueNameProbe.Destroy;
+begin
+  FBases.Free;
+  inherited Destroy;
+end;
+
+procedure TCueNameProbe.NeedBases;
+var
+  SR: TSearchRec;
+begin
+  if FBases <> nil then
+    Exit;
+  FBases := TStringList.Create;
+  if FindFirst(LongPath(FDir + '*'), faAnyFile and not faDirectory, SR) = 0 then
+  begin
+    try
+      repeat
+        if IsValidMusicFile(SR.Name) then
+          FBases.Add(ChangeFileExt(SR.Name, ''));
+      until FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  end;
+end;
+
+function TCueNameProbe.Fits(const AText: string): Boolean;
+var
+  Sheet: TCueSheet;
+  I, K: Integer;
+  Named: string;
+  Beyond: Boolean;
+begin
+  Result := False;
+  Sheet := ParseCueText(AText);
+  for I := 0 to High(Sheet.Files) do
+  begin
+    Named := ChangeFileExt(ExtractFileName(StringReplace(Sheet.Files[I].Name, '/', '\', [rfReplaceAll])), '');
+    Beyond := False;
+    for K := 1 to Length(Named) do
+      if Ord(Named[K]) >= 128 then
+        Beyond := True;
+    if not Beyond then
+      Continue;
+    NeedBases;
+    for K := 0 to FBases.Count - 1 do
+      if SameText(FBases[K], Named) then
+        Exit(True);
+  end;
+end;
+
+procedure NoteCodePage(const AFile: string; ACodePage: Integer);
+var
+  Idx: Integer;
+begin
+  EnterCriticalSection(NoteLock);
+  try
+    if NotedFiles = nil then
+    begin
+      NotedFiles := TStringList.Create;
+      NotedFiles.Sorted := True;
+      NotedFiles.CaseSensitive := False;
+      WaitingNotes := TStringList.Create;
+    end;
+    // again when the same sheet is read in another code page (the setting)
+    if NotedFiles.Find(AFile + #9 + IntToStr(ACodePage), Idx) then
+      Exit;
+    NotedFiles.Add(AFile + #9 + IntToStr(ACodePage));
+    WaitingNotes.Add(AFile + #9 + IntToStr(ACodePage));
+    InterlockedExchange(CueNotesWaiting, WaitingNotes.Count);
+  finally
+    LeaveCriticalSection(NoteLock);
+  end;
+end;
+
+function CueTakeCodePageNotes(AList: TStrings): Integer;
+begin
+  Result := 0;
+  EnterCriticalSection(NoteLock);
+  try
+    if WaitingNotes <> nil then
+    begin
+      Result := WaitingNotes.Count;
+      AList.AddStrings(WaitingNotes);
+      WaitingNotes.Clear;
+    end;
+    InterlockedExchange(CueNotesWaiting, 0);
+  finally
+    LeaveCriticalSection(NoteLock);
+  end;
+end;
 
 function DecodeCueBytes(const AData: TBytes): string;
+var
+  Page: Integer;
+begin
+  Result := DecodeCueBytes(AData, '', Page);
+end;
+
+function DecodeCueBytes(const AData: TBytes; const AFolder: string; out ACodePage: Integer): string;
 var
   W: UnicodeString;
   N, I: Integer;
   IsUtf8: Boolean;
   Tail: Integer;
+  Probe: TCueNameProbe;
 begin
   Result := '';
+  ACodePage := 0;
   N := Length(AData);
   if N = 0 then
     Exit;
@@ -216,13 +364,21 @@ begin
     Exit;
   end;
 
-  W := '';
-  SetLength(W, N);
-  I := MultiByteToWideChar(CP_ACP, 0, PAnsiChar(@AData[0]), N, PWideChar(W), N);
-  if I < 0 then
-    I := 0;
-  SetLength(W, I);
-  Result := UTF8Encode(W);
+  // a code page: the one that is set, else the one this sheet is written in
+  if (CueCodePage > 0) and IsValidCodePage(CueCodePage) then
+    ACodePage := CueCodePage
+  else if AFolder <> '' then
+  begin
+    Probe := TCueNameProbe.Create(AFolder);
+    try
+      ACodePage := GuessTextCodePage(AData, GetACP, @Probe.Fits);
+    finally
+      Probe.Free;
+    end;
+  end
+  else
+    ACodePage := GuessTextCodePage(AData, GetACP, nil);
+  DecodeInCodePage(AData, ACodePage, Result);
 end;
 
 // "text" without its quotes; an unquoted value as it stands
@@ -457,6 +613,7 @@ function LoadCueFile(const AFileName: string; out ASheet: TCueSheet): Boolean;
 var
   S: TStream;
   Data: TBytes;
+  Page: Integer;
 begin
   Result := False;
   ASheet := Default(TCueSheet);
@@ -471,8 +628,11 @@ begin
     finally
       S.Free;
     end;
-    ASheet := ParseCueText(DecodeCueBytes(Data));
+    ASheet := ParseCueText(DecodeCueBytes(Data, ExtractFilePath(AFileName), Page));
+    ASheet.CodePage := Page;
     Result := Length(ASheet.Files) > 0;
+    if Result and (Page > 0) and (Page <> Integer(GetACP)) then
+      NoteCodePage(AFileName, Page);
   except
     ASheet := Default(TCueSheet);
     Result := False;
@@ -777,9 +937,13 @@ end;
 
 initialization
   InitCriticalSection(CacheLock);
+  InitCriticalSection(NoteLock);
 
 finalization
   FreeAndNil(CacheFolder);
   DoneCriticalSection(CacheLock);
+  FreeAndNil(NotedFiles);
+  FreeAndNil(WaitingNotes);
+  DoneCriticalSection(NoteLock);
 
 end.

@@ -24,12 +24,12 @@ uses
   AuCrumbBar, AuFolderPicker, AuAppIcon,
   { the program }
   AuSingle, AuSettings, AuLog, AuDialogs, uAppConsts, uAppStrings, uSettingsManager, uTonePresets, uLibraryCheck, AuLibraryCheck, uPlaylistFormat, AuFormatBoxes, uAppLifetime,
-  uPlaybackManager, AuBanner, AuTransport, AuLibraryPane, AuLibraryTiles, AuPlaylistPane, AuToneForm, AuVolumePopup,
+  uPlaybackManager, AuBanner, AuTransport, AuLibraryPane, AuLibraryTiles, AuPlaylistPane, AuToneForm, AuVolumePopup, AuNowView, uSignalText,
   uCrashTracer, uHangWatch, uDriveKeepAlive, uInputBlock, uEngineStateManager, uFileLockRegistry, uMetadataPayloads, uMetaUtils,
   uOSUtils, uPlaybackIOWorker, {$IFDEF DEBUG}AuTouchProbe,{$ENDIF}
   { the engine (with the built-in decoders and resampler) }
-  ALAudioTypes, ALAudioOutput, ALWasapiApi, ALOutputWasapi, ALOutputAsio, ALOutputRing, ALMetadata, ALReaders,
-  ALReaderFLAC, ALReaderWAV, ALReaderAIFF, ALMp4, ALDecAlac, ALReaderALAC, ALDecMp3, ALReaderMP3, ALDecAac, ALReaderAAC, ALCueSheet, ALReaderDSF, ALReaderDFF, ALSourceFactory, ALHeadroom, ALAudioThread, ALAudioEngine,
+  ALAudioTypes, ALAudioOutput, ALWasapiApi, ALOutputWasapi, ALOutputAsio, ALOutputRing, ALMetadata, ALReaders, AuDsdModulator, ALPcmToDsdSource,
+  ALReaderFLAC, ALReaderWAV, ALReaderAIFF, ALMp4, ALDecAlac, ALReaderALAC, ALDecMp3, ALReaderMP3, ALDecAac, ALReaderAAC, ALCueCodePage, ALCueSheet, ALReaderDSF, ALReaderDFF, ALSourceFactory, ALHeadroom, ALAudioThread, ALAudioEngine,
   AuAudioTypes, AuDecoder, AuDecFlac, AuDecWav, AuDecDsd, AuResample, uToneControl, uAudioUtils,
   { the library (stored by uDbStore) }
   uDbStore, uLibraryTypes, uLibraryQuery, uTagParser, uUserStatsManager,
@@ -134,7 +134,7 @@ begin
     their own exe): a screenshot run with AulumicNS open would hand over
     and make no pictures - MakeHelpShots would then empty help\shots. }
   if {$IFDEF DEBUG}not (Application.HasOption('shots') or Application.HasOption('ui-bench') or
-    Application.HasOption('touch-probe') or Application.HasOption('test-drive-wait')) and {$ENDIF} OtherInstanceRunning then
+    Application.HasOption('touch-probe') or Application.HasOption('test-drive-wait') or Application.HasOption('test-views')) and {$ENDIF} OtherInstanceRunning then
   begin
     SetLength(Paths, 0);
     for I := 1 to ParamCount do
@@ -180,7 +180,7 @@ begin
   {$IFDEF DEBUG}
   ErrorBoxesOff := Application.HasOption('shots') or Application.HasOption('ui-bench') or
     Application.HasOption('touch-probe') or Application.HasOption('help-probe') or Application.HasOption('test-repair') or
-    Application.HasOption('test-hang') or Application.HasOption('test-drive-wait') or
+    Application.HasOption('test-hang') or Application.HasOption('test-drive-wait') or Application.HasOption('test-views') or
     Application.HasOption('make-demo-library') or Application.HasOption('make-icon') or
     Application.HasOption('icon-preview');
   {$ENDIF}

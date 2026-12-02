@@ -293,6 +293,7 @@ type
     FConfig: TResamplerConfig;
     FDitherSeed: cardinal;
     FOnFloatDSP: TResamplerFloatDSPProc;
+    FFloatOut: Boolean;
     procedure CreateResamplerState;
   public
     constructor Create(Base: TAudioSource; TargetRate: Cardinal;
@@ -310,8 +311,15 @@ type
     procedure SetTargetBitDepth(Bits: word); override;
     function CheckClipping: boolean; override;
     function FindLayer(AClass: TClass): TAudioSource; override;
+    // Bit depth of the wrapped source (what the file holds; the resampler
+    // itself hands out the device's depth)
+    function GetSourceBitsPerSample: word;
 
     property OnFloatDSP: TResamplerFloatDSPProc read FOnFloatDSP write FOnFloatDSP;
+    { ReadData hands out doubles (8 bytes a sample) on the scale of 32-bit
+      PCM, not rounded and not limited to full scale: for a reader that can
+      take what lies above it (the PCM to DSD converter) }
+    property FloatOut: Boolean read FFloatOut write FFloatOut;
   end;
 
   { TBitDepthConverterSource }
@@ -1838,6 +1846,8 @@ begin
 
   BytesPerSample       := InBits div 8;
   TargetBytesPerSample := OutBits div 8;
+  if FFloatOut then
+    TargetBytesPerSample := SizeOf(Double);
 
   MaxOutFrames := Length(FOutputBufferFloat) div Channels;
   MaxInFrames  := Length(FInputBufferFloat) div Channels;
@@ -1958,7 +1968,25 @@ begin
 
     OutSampleCount := integer(odone) * Channels;
 
-    if Assigned(FOnFloatDSP) then
+    if FFloatOut then
+    begin
+      { the gain stage gives its samples on the 32-bit scale; without it they
+        are put on that scale here. Nothing is rounded or limited. }
+      if Assigned(FOnFloatDSP) then
+      begin
+        BlockClipped := False;
+        FOnFloatDSP(@FOutputBufferFloat[0], integer(odone), Channels, 32, BlockClipped);
+        if BlockClipped then
+          FClipped := True;
+        Move(FOutputBufferFloat[0], (PByte(B) + TotalOdone * Channels * SizeOf(Double))^,
+          OutSampleCount * SizeOf(Double));
+      end
+      else
+        for I := 0 to OutSampleCount - 1 do
+          PDouble(PByte(B) + (TotalOdone * Channels + I) * SizeOf(Double))^ :=
+            FOutputBufferFloat[I] * PCM32_SCALE_FLT;
+    end
+    else if Assigned(FOnFloatDSP) then
     begin
       BlockClipped := False;
       FOnFloatDSP(@FOutputBufferFloat[0], integer(odone), Channels, OutBits, BlockClipped);
@@ -2094,6 +2122,14 @@ end;
 function TBitDepthConverterSource.GetBitsPerSample: word;
 begin
   Result := FTargetBits;
+end;
+
+function TResamplerSource.GetSourceBitsPerSample: word;
+begin
+  if Assigned(FBaseSource) then
+    Result := FBaseSource.GetBitsPerSample
+  else
+    Result := 0;
 end;
 
 function TBitDepthConverterSource.GetSourceBitsPerSample: word;

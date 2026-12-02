@@ -120,6 +120,29 @@ begin
   PrefsScanStatus(T);
 end;
 
+{ the cue files that were read in another code page than this PC's, each once:
+  one line per file for the log }
+procedure TMainForm.LogCueCodePages;
+var
+  Notes: TStringList;
+  I, P: Integer;
+begin
+  if CueNotesWaiting = 0 then Exit;
+  Notes := TStringList.Create;
+  try
+    CueTakeCodePageNotes(Notes);
+    for I := 0 to Notes.Count - 1 do
+    begin
+      P := Pos(#9, Notes[I]);
+      if P > 0 then
+        AddLogMeasure(SafeFormat(LOG_CUE_CODE_PAGE, [Copy(Notes[I], 1, P - 1),
+          CodePageName(StrToIntDef(Copy(Notes[I], P + 1, MaxInt), 0))]));
+    end;
+  finally
+    Notes.Free;
+  end;
+end;
+
 procedure TMainForm.LibraryScanDone(Sender: TObject; HasChanges: Boolean);
 begin
   if FShuttingDown then Exit;
@@ -127,6 +150,9 @@ begin
   FLib.ShowScanning(False);
   { the scan has looked for cue sheets inside the FLAC files it knew }
   if not CueRecheckEmbedded then AppSettings.Data.CueEmbeddedChecked := True;
+  { ... and has read the cue files that are not Unicode in their code page }
+  if not CueRecheckCodePages then AppSettings.Data.CueCodePagesChecked := True;
+  LogCueCodePages;
   FStatus.Progress := -1;
   if FPlayback.State = psStopped then FStatus.StatusText := STATUS_IDLE
   else FStatus.StatusText := '';

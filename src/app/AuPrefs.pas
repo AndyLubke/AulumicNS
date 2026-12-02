@@ -85,6 +85,7 @@ const
   CARD_THREAD = 'thread';
   CARD_LOG = 'log';
   CARD_ARTISTINFO = 'artistinfo';
+  CARD_CUE = 'cue';
 
 { shows AppSettings.Data; with OK (True) its own settings are written back
   into AppSettings.Data and AFolders holds the new library folders. APage < 0
@@ -242,6 +243,7 @@ type
     FFolderMenu: TAuMenu;             // the menu of a right-clicked folder (kept until its entry ran)
     FWatch, FRescan, FCueFiles, FAccordion, FCursorFollows, FStickyHeaders, FCompactRows: TAuSwitch;
     FDblClick: TAuCombo;
+    FCuePage: TAuCombo;
     FScanning: Boolean;
     { output }
     FApi: TAuSegmented;
@@ -295,6 +297,7 @@ type
     function SumPaneText: string;
     function SumFilter: string;
     function SumRgScan: string;
+    function SumCue: string;
     function SumThread: string;
     function SumLog: string;
     function SumArtistInfo: string;
@@ -322,6 +325,9 @@ type
     procedure LoadValues;
     procedure StoreValues(var D: TAppSettingsData);
     procedure EnableControls;
+    { the description under a target rate box: what the box is for, or - for
+      a DSD rate that needs a fast computer - a warning in its place }
+    procedure ShowTargetNote(ABox: TAuCombo; const AOpts: array of TFormatDef; const AText: string);
     procedure FillDevices;
     function SelectedApi: Integer;
     { events }
@@ -372,9 +378,17 @@ const
   CARD_GAP = 8;              // between two cards
   PAGE_W = DLG_W - SIDE_W;
   TEXT_SIZES: array[0..3] of Integer = (90, 100, 110, 120);
+  { under the two target rate boxes of the Resampler page (the warning takes
+    the description's place and must not need more lines than it) }
+  TARGET_NOTE_44 = 'Output rate for files of the 44.1 kHz family: a whole multiple of it, or DSD64 to ' +
+    'DSD512 to convert the music to DSD for the DAC.';
+  TARGET_NOTE_48 = 'Output rate for files of the 48 kHz family: a whole multiple of it, or DSD64 to ' +
+    'DSD512 to convert the music to DSD for the DAC.';
+  TARGET_NOTE_WARNING = 'Note: DSD512 needs more processing power. If the sound stutters, choose a ' +
+    'lower rate.';
 
   { the keyboard shortcuts of the Shortcuts page }
-  SHORTCUTS: array[0..36, 0..1] of string = (
+  SHORTCUTS: array[0..38, 0..1] of string = (
     ('Space', 'Play / pause'),
     ('Ctrl+Left / Ctrl+Right', 'Back / forward 10 seconds'),
     ('Ctrl+Up / Ctrl+Down', 'Volume up / down'),
@@ -388,6 +402,8 @@ const
     ('Ctrl+O', 'Add files to the playlist'),
     ('Ctrl+F', 'Search the library'),
     ('Ctrl+G', 'Library as a tree / as album tiles'),
+    ('F11', 'Full screen on / off'),
+    ('F12', 'Mini player on / off'),
     ('Enter', 'Play the selection (library or playlist)'),
     ('Del', 'Remove the selected tracks from the playlist'),
     ('Ctrl+1 .. Ctrl+5', 'Rate the selected playlist tracks (a header: its whole album)'),
@@ -499,6 +515,7 @@ begin
         D.WatchFolders := ADef.WatchFolders;
         D.AutoRescanLibrary := ADef.AutoRescanLibrary;
         D.ReadCueFiles := ADef.ReadCueFiles;
+        D.CueCodePage := ADef.CueCodePage;
       end;
     PREFS_APPEARANCE:
       begin
@@ -1112,6 +1129,12 @@ begin
     ShortText(FBandwidth)]);
 end;
 
+function TPrefsForm.SumCue: string;
+begin
+  if FCueFiles.Checked then Result := 'Cue files are read  •  Code page: ' + ComboText(FCuePage)
+  else Result := 'Cue files are not read';
+end;
+
 function TPrefsForm.SumRgScan: string;
 begin
   Result := 'Tracks at the same time: ' + ComboText(FRgThreads);
@@ -1450,8 +1473,13 @@ begin
     'New and changed files show up by themselves. For network folders, press Rescan (Ctrl+F5).');
   FRescan := SwitchRow('Auto-scan on startup',
     'Check the library for changes every time Aulumic starts.');
+  BeginCard(CARD_CUE, 'Cue files', icDocument, @SumCue);
   FCueFiles := SwitchRow('Read cue files',
     'An album in one music file with a cue file beside it shows as the tracks of the cue file.');
+  FCuePage := ComboRow('Code page of cue files',
+    'For cue files that are not Unicode. Automatic finds it out for each file. Choose one when ' +
+    'the titles of older cue files show wrong letters.', CUE_CODE_PAGE_OPTIONS);
+  EndCard;
   EndPage;
 end;
 
@@ -1519,12 +1547,8 @@ begin
   NewPage('Resampler', icWave);
   FResample := SwitchRow('Enable PCM resampling',
     'Resamples PCM audio with the built-in resampler. Turn it off for bit-perfect playback.');
-  FTarget44 := ComboRow('Target rate for 44.1 kHz',
-    'Output rate for files of the 44.1 kHz family. Only whole multiples are offered, e.g. 88.2 or ' +
-    '176.4 kHz.', TARGET_RATE_44_OPTIONS);
-  FTarget48 := ComboRow('Target rate for 48 kHz',
-    'Output rate for files of the 48 kHz family. Only whole multiples are offered, e.g. 96 or ' +
-    '192 kHz.', TARGET_RATE_48_OPTIONS);
+  FTarget44 := ComboRow('Target rate for 44.1 kHz', TARGET_NOTE_44, TARGET_RATE_44_OPTIONS);
+  FTarget48 := ComboRow('Target rate for 48 kHz', TARGET_NOTE_48, TARGET_RATE_48_OPTIONS);
   FBypass := ComboRow('Exclude',
     'Sample rates that are never resampled; they play at their own rate.', BYPASS_THRESH_OPTIONS);
   FNoDsdResample := SwitchRow('Exclude DSD from resampling',
@@ -1676,8 +1700,8 @@ begin
   FLastFmKey := AddEdit(FCur, 0, 0, 300);
   FLastFmKey.OnChange := @AnyChange;
   SideRow('Last.fm API key',
-    'Optional: with a key Artist Info takes its biographies from Last.fm instead of Wikipedia. ' +
-    'A key is free: create an API account at last.fm/api and paste the "API key" here.', FLastFmKey, 300, 32);
+    'Optional: with a key of a Last.fm Pro account, Artist Info takes its biographies from Last.fm ' +
+    'instead of Wikipedia. Create an API account at last.fm/api and paste the "API key" here.', FLastFmKey, 300, 32);
   EndCard;
   EndPage;
 end;
@@ -1713,6 +1737,7 @@ begin
   FWatch.Checked := D.WatchFolders;
   FRescan.Checked := D.AutoRescanLibrary;
   FCueFiles.Checked := D.ReadCueFiles;
+  SelectOption(FCuePage, CUE_CODE_PAGE_OPTIONS, IntToStr(D.CueCodePage));
   SelectOption(FDblClick, DBLCLICK_OPTIONS, IntToStr(D.DoubleClickAction));
   FAccordion.Checked := D.AccordionEnabled;
   FCursorFollows.Checked := D.CursorFollowsPlayback;
@@ -1786,6 +1811,7 @@ begin
   D.WatchFolders := FWatch.Checked;
   D.AutoRescanLibrary := FRescan.Checked;
   D.ReadCueFiles := FCueFiles.Checked;
+  D.CueCodePage := OptionInt(FCuePage, CUE_CODE_PAGE_OPTIONS, 0);
   D.DoubleClickAction := OptionInt(FDblClick, DBLCLICK_OPTIONS, 0);
   D.AccordionEnabled := FAccordion.Checked;
   D.CursorFollowsPlayback := FCursorFollows.Checked;
@@ -1873,6 +1899,33 @@ begin
   SetRowEnabled(FSoftClip, V);
   SetRowEnabled(FDsdGain, not FDoP.Checked);
   SetRowEnabled(FDsdLowPass, not FDoP.Checked);
+  ShowTargetNote(FTarget44, TARGET_RATE_44_OPTIONS, TARGET_NOTE_44);
+  ShowTargetNote(FTarget48, TARGET_RATE_48_OPTIONS, TARGET_NOTE_48);
+end;
+
+procedure TPrefsForm.ShowTargetNote(ABox: TAuCombo; const AOpts: array of TFormatDef; const AText: string);
+var
+  I: Integer;
+  Warn: Boolean;
+begin
+  { DSD512: the modulator runs at 22 million samples a second for each
+    channel, twice the work of DSD256 }
+  Warn := ABox.Enabled and (DsdTargetMultiple(OptionInt(ABox, AOpts, 0)) >= 512);
+  for I := 0 to High(FRows) do
+    if (FRows[I].Ctrl = ABox) and (FRows[I].Desc <> nil) then
+    begin
+      if Warn then
+      begin
+        FRows[I].Desc.Caption := TARGET_NOTE_WARNING;
+        FRows[I].Desc.TextRole := crWarn;
+      end
+      else
+      begin
+        FRows[I].Desc.Caption := AText;
+        if ABox.Enabled then FRows[I].Desc.TextRole := crTextDim else FRows[I].Desc.TextRole := crTextFaint;
+      end;
+      FRows[I].Desc.Invalidate;
+    end;
 end;
 
 function TPrefsForm.SelectedApi: Integer;
@@ -2038,7 +2091,8 @@ procedure TPrefsForm.AnyChange(Sender: TObject);
 var
   I: Integer;
 begin
-  if (Sender = FResample) or (Sender = FLockVolume) or (Sender = FDoP) then EnableControls;
+  if (Sender = FResample) or (Sender = FLockVolume) or (Sender = FDoP) or (Sender = FTarget44) or
+     (Sender = FTarget48) then EnableControls;
   { the cards' summary lines show the settings }
   for I := 0 to High(FCards) do FCards[I].Head.Invalidate;
 end;

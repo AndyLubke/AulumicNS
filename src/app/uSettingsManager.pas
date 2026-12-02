@@ -58,6 +58,9 @@ type
     LeftPanelWidthTiles : integer;   // the library pane's width with tiles (0: as with the tree)
     ToneWinLeft         : integer;
     ToneWinTop          : integer;
+    MiniLeft            : integer;   // where the mini player was
+    MiniTop             : integer;
+    FullScreenView      : boolean;   // closed in the full screen view: it starts in it
     // The sizes of the cover viewer and Artist Info, in 96-DPI
     // units (their client area below the title bar; 0 = the default)
     CoverWinW, CoverWinH   : integer;
@@ -127,6 +130,8 @@ type
     // a scan has looked into the FLAC files the library knew for a cue sheet
     // in their tags (False: the next scan does)
     CueEmbeddedChecked  : boolean;
+    CueCodePage         : integer;   // the code page of cue files that are not UTF-8 (0 = found out per file)
+    CueCodePagesChecked : boolean;   // a scan has read the tracks of such cue files with the code page as it is found now
     // Where Preferences was left, until the program closes (not stored): the
     // page, and the cards that are open (ids, comma separated)
     PrefsPage           : integer;
@@ -286,6 +291,9 @@ const
   KEY_TONE_HIGHMIDWIDTH   = 'ToneHighMidWidth';
   KEY_TONE_WIN_LEFT       = 'ToneWinLeft';
   KEY_TONE_WIN_TOP        = 'ToneWinTop';
+  KEY_MINI_LEFT           = 'MiniPlayerLeft';
+  KEY_MINI_TOP            = 'MiniPlayerTop';
+  KEY_FULL_SCREEN_VIEW    = 'FullScreenView';
   KEY_COVER_WIN_W         = 'CoverWinWidth';
   KEY_COVER_WIN_H         = 'CoverWinHeight';
   KEY_ARTIST_WIN_W        = 'ArtistWinWidth';
@@ -306,6 +314,8 @@ const
   KEY_WATCH_FOLDERS       = 'WatchFolders';
   KEY_READ_CUE_FILES      = 'ReadCueFiles';
   KEY_CUE_EMBEDDED_CHECKED = 'CueEmbeddedChecked';
+  KEY_CUE_CODE_PAGE        = 'CueCodePage';
+  KEY_CUE_CODE_PAGES_CHECKED = 'CueCodePagesChecked';
   KEY_RG_SCAN_THREADS     = 'ReplayGainScanThreads';
   KEY_ALWAYS_SAVE_LOG     = 'AlwaysSaveLog';
   KEY_DETAILED_LOG        = 'DetailedLog';
@@ -697,6 +707,9 @@ begin
 
   Data.ToneWinLeft       := FIniFile.ReadInteger(SEC_WINDOW, KEY_TONE_WIN_LEFT, VAL_UNINITIALIZED_POS);
   Data.ToneWinTop        := FIniFile.ReadInteger(SEC_WINDOW, KEY_TONE_WIN_TOP,  VAL_UNINITIALIZED_POS);
+  Data.MiniLeft          := FIniFile.ReadInteger(SEC_WINDOW, KEY_MINI_LEFT, VAL_UNINITIALIZED_POS);
+  Data.MiniTop           := FIniFile.ReadInteger(SEC_WINDOW, KEY_MINI_TOP,  VAL_UNINITIALIZED_POS);
+  Data.FullScreenView    := FIniFile.ReadBool(SEC_WINDOW, KEY_FULL_SCREEN_VIEW, False);
   Data.CoverWinW         := FIniFile.ReadInteger(SEC_WINDOW, KEY_COVER_WIN_W, 0);
   Data.CoverWinH         := FIniFile.ReadInteger(SEC_WINDOW, KEY_COVER_WIN_H, 0);
   Data.ArtistWinW        := FIniFile.ReadInteger(SEC_WINDOW, KEY_ARTIST_WIN_W, 0);
@@ -849,6 +862,8 @@ begin
   Data.WatchFolders := FIniFile.ReadBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, True);
   Data.ReadCueFiles := FIniFile.ReadBool(SEC_LIBRARY, KEY_READ_CUE_FILES, True);
   Data.CueEmbeddedChecked := FIniFile.ReadBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, False);
+  Data.CueCodePage := FIniFile.ReadInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, 0);
+  Data.CueCodePagesChecked := FIniFile.ReadBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, False);
   Data.RGScanThreads := FIniFile.ReadInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, 1);
   Data.AlwaysSaveLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, False);
   Data.DetailedLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_DETAILED_LOG, False);
@@ -975,6 +990,14 @@ begin
     FitWindowToWorkAreas(MonitorWorkAreas, Data.ToneWinLeft, Data.ToneWinTop, ToneW, ToneH);
   end;
 
+  // The mini player: both or none; the main window fits it onto a monitor
+  // with its real size when it is shown
+  if (Data.MiniLeft = VAL_UNINITIALIZED_POS) or (Data.MiniTop = VAL_UNINITIALIZED_POS) then
+  begin
+    Data.MiniLeft := VAL_UNINITIALIZED_POS;
+    Data.MiniTop := VAL_UNINITIALIZED_POS;
+  end;
+
   // The remembered sizes of the tool windows (96-DPI units; 0 = none): a
   // size that cannot be right is forgotten, the window opens at its default
   SaneToolSize(Data.CoverWinW, Data.CoverWinH);
@@ -1010,6 +1033,8 @@ begin
 
   if not IsValidIntOption(Data.RGScanThreads, RG_THREADS_OPTIONS) then
     Data.RGScanThreads := 1;
+  if not IsValidIntOption(Data.CueCodePage, CUE_CODE_PAGE_OPTIONS) then
+    Data.CueCodePage := 0;
 
   Data.Audio.PreampDB := Round(Data.Audio.PreampDB);
   if not IsValidIntOption(Round(Data.Audio.PreampDB), PREAMP_DB_OPTIONS) then
@@ -1127,6 +1152,9 @@ begin
 
   FIniFile.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_LEFT, Data.ToneWinLeft);
   FIniFile.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_TOP,  Data.ToneWinTop);
+  FIniFile.WriteInteger(SEC_WINDOW, KEY_MINI_LEFT,     Data.MiniLeft);
+  FIniFile.WriteInteger(SEC_WINDOW, KEY_MINI_TOP,      Data.MiniTop);
+  FIniFile.WriteBool(SEC_WINDOW, KEY_FULL_SCREEN_VIEW, Data.FullScreenView);
   FIniFile.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_W,   Data.CoverWinW);
   FIniFile.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_H,   Data.CoverWinH);
   FIniFile.WriteInteger(SEC_WINDOW, KEY_ARTIST_WIN_W,  Data.ArtistWinW);
@@ -1233,6 +1261,8 @@ begin
   FIniFile.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
   FIniFile.WriteBool(SEC_LIBRARY, KEY_READ_CUE_FILES, Data.ReadCueFiles);
   FIniFile.WriteBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, Data.CueEmbeddedChecked);
+  FIniFile.WriteInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, Data.CueCodePage);
+  FIniFile.WriteBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, Data.CueCodePagesChecked);
   FIniFile.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
   FIniFile.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);

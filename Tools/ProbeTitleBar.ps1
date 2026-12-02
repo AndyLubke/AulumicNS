@@ -1,4 +1,4 @@
-﻿# Starts AulumicNS (debug build), checks the custom title bar from outside:
+# Starts AulumicNS (debug build), checks the custom title bar from outside:
 # the hit test codes Windows gets (caption, icon, buttons, resize edges) and
 # the client area in the normal and the maximized state. Closes it again.
 # Usage: powershell -ExecutionPolicy Bypass -File Tools\ProbeTitleBar.ps1 [-Exe <path>]
@@ -67,11 +67,13 @@ function Probe([string]$state) {
   Check 'minimize' ($right - [int](46 * 2.5 * $k)) $ty 1
   Check 'maximize' ($right - [int](46 * 1.5 * $k)) $ty 9
   Check 'close' ($right - [int](23 * $k)) $ty 1
-  # AulumicNS: Preferences left of minimize (42 wide, 6 gap); the main menu next to the icon (from 42, 42 wide)
+  # AulumicNS: Preferences left of minimize (42 wide, 6 gap), the mini player button left of it (42 wide);
+  # the main menu next to the icon (from 42, 42 wide)
   Check 'preferences button' ($right - [int]((3 * 46 + 6 + 21) * $k)) $ty 1
   Check 'main menu button' ($o.X + [int](63 * $k)) $ty 1
   Check 'caption right of it' ($o.X + [int](110 * $k)) $ty 2
-  Check 'caption left of it' ($right - [int]((3 * 46 + 6 + 63) * $k)) $ty 2
+  Check 'mini player button' ($right - [int]((3 * 46 + 6 + 63) * $k)) $ty 1
+  Check 'caption left of it' ($right - [int]((3 * 46 + 6 + 105) * $k)) $ty 2
   Check 'banner' $cx ($o.Y + [int](120 * $k)) 1
   if ($state -eq 'normal') {
     Check 'top edge' $cx ($o.Y + 1) 12
