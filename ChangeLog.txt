@@ -6,6 +6,55 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.26 (2 December 2026)
+-------------------------------------------------------------------------------
+
+Important: Last.fm changed its policy on 1 December 2026
+  - Last.fm now gives artist biographies only to API keys whose owner has a
+    Last.fm Pro subscription (paid); a free key no longer works for them.
+    Without such a key Artist Info takes its biographies from Wikipedia, as
+    it does without a key. Saved biographies stay.
+  - Artist Info now says so plainly when neither Last.fm nor Wikipedia has a
+    biography, and no longer asks Last.fm again for every artist.
+
+Playback
+  - Aulumic can now convert PCM to DSD while playing, for DACs that treat
+    DSD differently from PCM: choose DSD64 to DSD512 as the target rate in
+    Preferences > Resampler. Volume, ReplayGain and the Tone Control keep
+    working. DSD512 needs more processing power.
+  - A DSD file can now be converted to a higher DSD rate the same way: with
+    Play DSD natively and Exclude DSD from resampling both off.
+  - The peak meter now also shows music that is converted to DSD.
+  - Music converted to DSD now keeps peaks up to 1.5 dB above full scale, so
+    loud albums are lowered less or not at all.
+  - Fixed: with ReplayGain on, a DSD file without ReplayGain tags played
+    6 dB quieter when converted to PCM.
+  - Fixed: the Tone Control acted at the wrong frequencies while music was
+    converted to DSD.
+
+File formats
+  - Cue files of older rips that are not Unicode are now read in their own
+    code page (Cyrillic, Japanese, Chinese, Korean, Western or Central
+    European), so their titles show right and an album whose file name is
+    in such letters is split into its tracks.
+  - How it is recognized: the code page in which the cue file names a
+    music file that is in its folder; else the one the titles fit best;
+    else the code page of Windows, as before. Unicode cue files are not
+    touched.
+  - New setting: Preferences > Library > Cue files > Code page of cue
+    files. Automatic is the default; choose a code page when the titles of
+    older cue files still show wrong letters.
+  - Needed once after this update: press Rescan (Ctrl+F5), so the cue
+    files already in the library are read again.
+
+General
+  - Aulumic now has a full screen view of what plays (F11).
+  - Aulumic now has a mini player that stays on top of other programs (F12).
+  - Fixed: the Signal Path showed 32 bit for the source file while resampling.
+  - Text fields now have a right-click menu: Cut, Copy, Paste, Delete, Select all.
+  - The picture in Artist Info now has a right-click menu, with Copy picture.
+
+
 Version 1.1.0.25 (1 December 2026)
 -------------------------------------------------------------------------------
 

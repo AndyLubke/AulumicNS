@@ -26,8 +26,8 @@
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="1"/>
       <MinorVersionNr Value="1"/>
-      <BuildNr Value="25"/>
-      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 André Lubke" ProductName="Aulumic" ProductVersion="1.1.0.25"/>
+      <BuildNr Value="26"/>
+      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 André Lubke" ProductName="Aulumic" ProductVersion="1.1.0.26"/>
     </VersionInfo>
     <BuildModes Count="2">
       <Item1 Name="Debug" Default="True"/>
@@ -649,6 +649,26 @@
         <Filename Value="src/audio/ALCueSheet.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit141>
+      <Unit142>
+        <Filename Value="src/app/AuNowView.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit142>
+      <Unit143>
+        <Filename Value="src/app/uSignalText.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit143>
+      <Unit144>
+        <Filename Value="src/audio/AuDsdModulator.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit144>
+      <Unit145>
+        <Filename Value="src/audio/ALPcmToDsdSource.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit145>
+      <Unit146>
+        <Filename Value="src/audio/ALCueCodePage.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit146>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

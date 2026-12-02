@@ -24,8 +24,9 @@ unit TestAudioRules;
                        passes within 0.1 dB at every DSD rate (DsdDcBlockPole),
                        the fade-in lasts DSD_FADE_IN_MS at every rate
   File names are passed as they are (UTF-8), as uPlaybackIOWorker does.
-  Resampling is tested in TestResampler; the DSD gain correction is not
-  tested here (it needs a tagged DSF file).
+  Resampling is tested in TestResampler. The DSD gain correction of a DSD
+  file's ReplayGain value is tested on DSF files tagged by
+  TestHelpers.AddDsfId3Tag.
   =============================================================================}
 
 interface
@@ -71,6 +72,8 @@ type
     procedure TheTestsRunInUtf8LikeTheProgram;
     procedure NonAsciiNameReadsTheReplayGainTags;
     procedure NonAsciiNameIsPrepared;
+    procedure ATaggedDsdFileLosesTheDsdGainOnce;
+    procedure AnUntaggedDsdFileKeepsTheDsdGain;
   end;
 
   TTestDsdToPcm = class(TTestCase)
@@ -303,6 +306,32 @@ begin
   CalcReplayGainForFile(Config(1), 0, FDir + 'Untagged.wav', Gain, Peak);
   AssertEquals('Untagged file: no gain', 0.0, Gain, DELTA);
   AssertEquals('Untagged file: no peak', 0.0, Peak, DELTA);
+end;
+
+{ a DSD file converted to PCM with a DSD gain of +6 dB: its ReplayGain value
+  (measured at 0 dB) gets the DSD gain taken off, so it is not applied twice }
+procedure TTestTrackSource.ATaggedDsdFileLosesTheDsdGainOnce;
+var
+  Gain, Peak: Double;
+  Has: Boolean;
+begin
+  WriteTestDsf(FDir + 'Tagged.dsf', 4096 * 4);
+  AddDsfId3Tag(FDir + 'Tagged.dsf', ['TXXX', 'REPLAYGAIN_TRACK_GAIN'#0'-2.00 dB']);
+  CalcReplayGainForFile(Config(1), 6, FDir + 'Tagged.dsf', Gain, Peak, Has);
+  AssertTrue('the value is found', Has);
+  AssertEquals('-2 dB less the DSD gain', -8.0, Gain, DELTA);
+end;
+
+{ without a ReplayGain value the DSD gain stays: nothing to take it off }
+procedure TTestTrackSource.AnUntaggedDsdFileKeepsTheDsdGain;
+var
+  Gain, Peak: Double;
+  Has: Boolean;
+begin
+  WriteTestDsf(FDir + 'Untagged.dsf', 4096 * 4);
+  CalcReplayGainForFile(Config(1), 6, FDir + 'Untagged.dsf', Gain, Peak, Has);
+  AssertFalse('no value', Has);
+  AssertEquals('no gain', 0.0, Gain, DELTA);
 end;
 
 procedure TTestTrackSource.TagGainIsLimited;

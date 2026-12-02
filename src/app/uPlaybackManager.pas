@@ -145,6 +145,11 @@ type
     // at these rates are raised to a rate it takes (LowRateTarget)
     FLowRaised         : array of Integer;
     FLowRaisedDevice   : string;
+    // > 0: the device refused a DSD rate for converted PCM; the highest one
+    // it took (a multiple of 44.1 kHz) plus 1 - nothing higher is asked of
+    // this device again. Forgotten with FLowRaised (another device).
+    FDsdCap            : Integer;
+    FDsdCapKey         : string;   // the device and the targets it was learned with
 
     // The "Two-List" Memory System
     FOriginalQueue   : TList;
@@ -1991,6 +1996,7 @@ var
   Maps    : array of TRateMap;
   I       : Integer;
   ToneCfg : TToneState;
+  Dsd44, Dsd48: Integer;
 begin
   Maps := nil;
 
@@ -1999,6 +2005,15 @@ begin
   begin
     FLowRaised       := nil;
     FLowRaisedDevice := IntToStr(FConfig.OutputApi) + '|' + FConfig.DeviceID;
+  end;
+  // ... and a DSD rate it refused is asked of it again when the device or a
+  // target rate was changed (the user wants it tried)
+  if FDsdCapKey <> SafeFormat('%d|%s|%d|%d', [FConfig.OutputApi, FConfig.DeviceID,
+       FConfig.TargetSampleRate44, FConfig.TargetSampleRate48]) then
+  begin
+    FDsdCap    := 0;
+    FDsdCapKey := SafeFormat('%d|%s|%d|%d', [FConfig.OutputApi, FConfig.DeviceID,
+      FConfig.TargetSampleRate44, FConfig.TargetSampleRate48]);
   end;
 
   if FConfig.VolumeLocked then
@@ -2118,6 +2133,33 @@ begin
       Maps[I].OutRate := Maps[I].InRate;
   end;
 
+  // A DSD rate as the target: PCM files are converted to DSD by the engine
+  // (ALPcmToDsdSource), at the rate of their family; the rates that are left
+  // alone stay PCM. In the rate map such a target means "as it is" (a DSD file
+  // converted to PCM is not resampled to it).
+  Dsd44 := 0;
+  Dsd48 := 0;
+  if FConfig.ResamplePCM then
+  begin
+    Dsd44 := DsdTargetMultiple(FConfig.TargetSampleRate44);
+    Dsd48 := DsdTargetMultiple(FConfig.TargetSampleRate48);
+  end;
+  if FDsdCap > 0 then
+  begin
+    Dsd44 := Min(Dsd44, FDsdCap - 1);
+    Dsd48 := Min(Dsd48, FDsdCap - 1);
+  end;
+  for I := 0 to High(Maps) do
+    if IsDsdTargetRate(Maps[I].OutRate) then
+      Maps[I].OutRate := Maps[I].InRate;
+  FAudioEngine.PcmToDsd44    := Dsd44;
+  FAudioEngine.PcmToDsd48    := Dsd48;
+  FAudioEngine.PcmToDsdBelow := FConfig.BypassThreshold;
+  // What goes to the DAC as DSD gets the DSD buffer: a dropout there is a pop
+  // (ResamplePCM is off here for a DSD file that is sent as DSD or excluded)
+  if ((Dsd44 > 0) or (Dsd48 > 0)) and FAudioEngine.ResamplePCM then
+    FAudioEngine.BufferSizeMs := Max(FConfig.PCMBufferMs, FConfig.DSDBufferMs);
+
   // With the resampler off, the low rates this device refused are still
   // raised, and nothing else is: every other rate goes out as it is
   if (not FConfig.ResamplePCM) and (Length(FLowRaised) > 0) and (not IsDSDFile(AFilePath)) then
@@ -2145,6 +2187,8 @@ function TPlaybackManager.GetSignalInfo: TSignalInfo;
 begin
   if Assigned(FAudioEngine) then Result := FAudioEngine.GetSignalInfo
   else Result := Default(TSignalInfo);
+  // a DSD rate this device refused is not asked of it again
+  if Result.PcmToDsdCap > 0 then FDsdCap := Result.PcmToDsdCap;
 end;
 
 function TPlaybackManager.GetEngineStats: TAudioStats;

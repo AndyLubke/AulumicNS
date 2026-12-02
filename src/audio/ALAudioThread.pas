@@ -21,7 +21,7 @@ unit ALAudioThread;
 interface
 
 uses
-  Classes, SysUtils, Windows, ActiveX, ComObj, Dialogs, ALReaders,
+  Classes, SysUtils, Windows, ActiveX, ComObj, Dialogs, ALReaders, ALPcmToDsdSource,
   Math, ALAudioTypes, AuLog, uToneControl,
   ALSourceFactory,  // TPlayThreadConfig, source building
   ALAudioOutput,    // TAudioOutputFactory
@@ -81,6 +81,9 @@ type
     FBitPerfect       : integer;
     // 1 = the open output sends DSD as DSD (ASIO), Interlocked
     FNativeDsdOut     : integer;
+    // > 0: the device refused a DSD rate and PCM is converted to a lower
+    // one since - that rate's multiple of 44.1 kHz plus 1 (1 = it stays PCM)
+    FPcmToDsdLowered  : integer;
     // A retired source handed from the render thread to the
     // UI thread (freed in ReadAndClearSwapFlag) so file handles, decoders and
     // resampler states are normally not torn down on the MMCSS thread.
@@ -126,6 +129,9 @@ type
     FNextReplayGainDB   : double;
     FNextReplayGainPeak : double;
     FNextRGFactor       : double;
+    { the file has a ReplayGain gain value: only then does a change of the DSD
+      gain move its ReplayGain gain the other way }
+    FReplayGainHasTag, FNextReplayGainHasTag: Boolean;
     { The DSD gain (FConfig.DsdGainDB) as a factor, applied by
       ApplyDSP / ApplyResamplerFloatDSP to DSD converted to PCM (also with the
       volume locked); the converter itself works at 0 dB }
@@ -162,6 +168,9 @@ type
     FToneLevels         : array of Double;
     FHeadOverCap        : double;
     FBlockOutPeak       : double;
+    { how far above full scale the samples of the block in work may go (1 =
+      none; PCM_TO_DSD_ROOM on the way to DSD), set by RunGain }
+    FGainRoom           : double;
     FVolatileHeadroom   : integer;
     // the dropouts of the stream that plays, for GetSignalInfo (the count
     // itself lives in RunOutput)
@@ -185,8 +194,13 @@ type
     FSliceMaxR       : Int64;
 
     procedure ScanMeterSlices(Buffer: Pointer; BytesRead: integer);
+    { the same for PCM on its way to DSD (TPcmToDsdSource.OnMeter), and the
+      hook that connects a new source to it }
+    procedure ScanMeterUnit(ASamples: PDouble; AFrames: Integer);
+    procedure HookConversion(ASource: TAudioSource);
 
-    procedure CalculateReplayGainForFile(const AFileName: string; out OutGain, OutPeak: double);
+    procedure CalculateReplayGainForFile(const AFileName: string; out OutGain, OutPeak: double;
+      out OutHasGain: Boolean);
     function  CalculateRGFactor(GainDB, Peak: double): double;
     procedure DeferFreeSource(var ASource: TAudioSource);
 
@@ -194,6 +208,15 @@ type
     procedure ApplyDSP(Buffer: Pointer; BytesRead: integer);
     procedure ApplyResamplerFloatDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
                                          out OutClipped: Boolean);
+    // the same for PCM on its way to DSD: at the converter's rate, with the
+    // converter's room above full scale
+    procedure ApplyToDsdFloatDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
+                                 out OutClipped: Boolean);
+    // (a chain whose resampler rounds to integers: no room above full scale)
+    procedure ApplyToDsdIntDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
+                               out OutClipped: Boolean);
+    // the rate the gain stage and the tone control work at
+    function  GainRateOf(ASource: TAudioSource; ADeviceRate: Integer): Integer;
     // The two above hand the samples to RunGain (the glide to
     // a new gain, the automatic headroom), and that to these, which work
     // with the one gain FGainNow
@@ -203,7 +226,7 @@ type
     function  TargetGain: Double;
     procedure UpdateMixGain;
     procedure RunGain(AKind: TGainKind; ABuffer: Pointer;
-                      AFrames, AChannels, ABits, ARate: Integer; out AClipped: Boolean);
+                      AFrames, AChannels, ABits, ARate: Integer; ARoom: Double; out AClipped: Boolean);
     procedure HeadroomForTrack(const AKey: string);
     procedure SyncToneSettings;
     function  ToneLevelsOf(AKind: TGainKind; ABuffer: Pointer; AFrames, AChannels, ABits: Integer): Double;
@@ -218,6 +241,13 @@ type
     function  FillBlock(PData: PByte; ABytes, ABlockAlign: Integer;
                         AUpdateProgress: Boolean): Integer;
     procedure LogEvent(EventCode: integer; HRes: HRESULT = 0);
+    // The device refused the DSD rate PCM was converted to: the source is
+    // built again for the next lower one (below DSD64: as PCM). False: the
+    // source is not such a conversion, or it could not be built again.
+    function LowerPcmToDsd: Boolean;
+    // ASource hands out a DSD file's own stream (DoP frames that were not
+    // made from PCM)
+    function DsdAsItIs(ASource: TAudioSource): Boolean;
     // A log event with a 64-bit value (the LPARAM on Win64)
     procedure LogEvent64(EventCode: integer; AValue: Int64);
 
@@ -458,6 +488,7 @@ begin
   FDsdGainLin          := Power(10.0, FConfig.DsdGainDB / 20.0);
   FMixGainLin          := 1.0;
   FGainNow             := 1.0;
+  FGainRoom            := 1.0;
   FGainCur             := -1.0;   // the first block starts at its gain, no glide
   FRampFrom            := 1.0;
   FRampTo              := 1.0;
@@ -506,7 +537,7 @@ end;
 
 // The body is CalcReplayGainForFile (shared with PrepareNextSource)
 procedure TPlayThread.CalculateReplayGainForFile(const AFileName: string;
-  out OutGain, OutPeak: double);
+  out OutGain, OutPeak: double; out OutHasGain: Boolean);
 var
   LocalDsdGainDB : Integer;
 begin
@@ -518,7 +549,7 @@ begin
     LeaveCriticalSection(FLock);
   end;
 
-  CalcReplayGainForFile(FConfig, LocalDsdGainDB, AFileName, OutGain, OutPeak);
+  CalcReplayGainForFile(FConfig, LocalDsdGainDB, AFileName, OutGain, OutPeak, OutHasGain);
 end;
 
 destructor TPlayThread.Destroy;
@@ -718,7 +749,7 @@ begin
     if Assigned(FSource) then
     begin
       // Keep ReplayGain compensation in sync during live DSD gain changes
-      if FCurrentIsDSD and (not FSource.IsDoP) and (FConfig.ReplayGainMode > 0) and (DeltaDB <> 0) then
+      if FCurrentIsDSD and FReplayGainHasTag and (not DsdAsItIs(FSource)) and (FConfig.ReplayGainMode > 0) and (DeltaDB <> 0) then
       begin
         FReplayGainDB := EnsureRange(FReplayGainDB - DeltaDB, RG_MIN_GAIN_DB, RG_MAX_GAIN_DB);
         if FReplayGainPeak > 0.0 then
@@ -729,7 +760,7 @@ begin
 
     if Assigned(FNextSource) then
     begin
-      if FNextIsDSD and (not FNextSource.IsDoP) and (FConfig.ReplayGainMode > 0) and (DeltaDB <> 0) then
+      if FNextIsDSD and FNextReplayGainHasTag and (not DsdAsItIs(FNextSource)) and (FConfig.ReplayGainMode > 0) and (DeltaDB <> 0) then
       begin
         FNextReplayGainDB := EnsureRange(FNextReplayGainDB - DeltaDB, RG_MIN_GAIN_DB, RG_MAX_GAIN_DB);
         if FNextReplayGainPeak > 0.0 then
@@ -921,7 +952,7 @@ begin
       DeltaDB := FConfig.DsdGainDB - APrep.DsdGainDB;
       if DeltaDB <> 0 then
       begin
-        if APrep.IsDSD and (not NewSource.IsDoP) and (FConfig.ReplayGainMode > 0) then
+        if APrep.IsDSD and APrep.HasGain and (not DsdAsItIs(NewSource)) and (FConfig.ReplayGainMode > 0) then
         begin
           APrep.GainDB := EnsureRange(APrep.GainDB - DeltaDB, RG_MIN_GAIN_DB, RG_MAX_GAIN_DB);
           if APrep.Peak > 0.0 then
@@ -930,6 +961,7 @@ begin
         end;
       end;
 
+      HookConversion(NewSource);
       OldSource           := FNextSource;
       FNextSource         := NewSource;
       FNextIsDSD          := APrep.IsDSD;
@@ -937,6 +969,7 @@ begin
       FNextOutputRate     := APrep.OutRate;
       FNextReplayGainDB   := APrep.GainDB;
       FNextReplayGainPeak := APrep.Peak;
+      FNextReplayGainHasTag := APrep.HasGain;
       FNextRGFactor       := APrep.RGFactor;
       FNextHeadKey        := APrep.HeadKey;
     end;
@@ -1436,9 +1469,9 @@ end;
 // AFrames frames of the block in work through the block routine of AKind,
 // with the gain, its glide and the headroom (see above)
 procedure TPlayThread.RunGain(AKind: TGainKind; ABuffer: Pointer;
-  AFrames, AChannels, ABits, ARate: Integer; out AClipped: Boolean);
+  AFrames, AChannels, ABits, ARate: Integer; ARoom: Double; out AClipped: Boolean);
 var
-  Target, Eff, Bound, Pk, Lv, GMax: Double;
+  Target, Eff, Bound, Pk, Lv, GMax, Ceil: Double;
   FrameBytes, K, S, L, N, J: Integer;
   Head, ToneOn, ToneChanged: Boolean;
 
@@ -1495,8 +1528,8 @@ var
           A := BlockLevel(AKind, PDouble(ABuffer) + I * AChannels, AChannels, ABits)
         else
           A := BlockLevel(AKind, PByte(ABuffer) + I * FrameBytes, AChannels, ABits);
-        if G * A > HEADROOM_CEILING then
-          G := HEADROOM_CEILING / A;
+        if G * A > Ceil then
+          G := Ceil / A;
       end;
       FGainNow := G;
       Call(I, 1);
@@ -1514,6 +1547,11 @@ begin
   AClipped   := False;
   FrameBytes := AChannels * (ABits div 8);
   Target     := TargetGain;
+  // the highest level the samples may reach: full scale, or above it where
+  // the converter to DSD takes more
+  if ARoom < 1.0 then ARoom := 1.0;
+  FGainRoom  := ARoom;
+  Ceil       := HEADROOM_CEILING * ARoom;
   // The tone control (it works before the gain, inside the block routines):
   // its settings now, so the block can be looked at behind it. A new
   // setting: what it adds is learned again, from the album's own peak.
@@ -1542,8 +1580,8 @@ begin
   Eff := Target;
   if Head then
   begin
-    if (FHeadUse > 0.0) and (Eff * FHeadUse > HEADROOM_CEILING) then
-      Eff := HEADROOM_CEILING / FHeadUse;
+    if (FHeadUse > 0.0) and (Eff * FHeadUse > Ceil) then
+      Eff := Ceil / FHeadUse;
     if Eff > FHeadOverCap then
       Eff := FHeadOverCap;
   end;
@@ -1589,23 +1627,23 @@ begin
       Bound := FGainCur;
       if FRampTo > Bound then
         Bound := FRampTo;
-      if Bound * Lv > HEADROOM_CEILING then
+      if Bound * Lv > Ceil then
       begin
         if ToneOn then
         begin
           for J := 0 to AFrames - 1 do
-            if FToneLevels[J] * Bound > HEADROOM_CEILING then
+            if FToneLevels[J] * Bound > Ceil then
             begin
               K := J;
               Break;
             end;
         end
         else
-          K := FirstFrameAbove(AKind, ABuffer, AFrames, AChannels, ABits, HEADROOM_CEILING / Bound);
+          K := FirstFrameAbove(AKind, ABuffer, AFrames, AChannels, ABits, Ceil / Bound);
       end;
       FHeadUse := Lv;
-      if Eff * FHeadUse > HEADROOM_CEILING then
-        Eff := HEADROOM_CEILING / FHeadUse;
+      if Eff * FHeadUse > Ceil then
+        Eff := Ceil / FHeadUse;
     end;
   end;
 
@@ -1645,9 +1683,9 @@ begin
   begin
     // Still over full scale (nothing known does that: a last line of
     // defence): the gain that would have kept it below, from the next block on
-    if (FBlockOutPeak > 1.0) and (GMax > 0.0) and
-       (GMax * HEADROOM_CEILING / FBlockOutPeak < FHeadOverCap) then
-      FHeadOverCap := GMax * HEADROOM_CEILING / FBlockOutPeak;
+    if (FBlockOutPeak > ARoom) and (GMax > 0.0) and
+       (GMax * Ceil / FBlockOutPeak < FHeadOverCap) then
+      FHeadOverCap := GMax * Ceil / FBlockOutPeak;
 
     // for the signal path: what the headroom takes off now (1/1000 dB)
     if (Target > 0.0) and (Eff < Target * (1.0 - 1e-6)) then
@@ -1695,7 +1733,7 @@ begin
   end;
 
   RunGain(gkInt, Buffer, BytesRead div FrameBytes, FSource.GetChannels, Bits,
-    FSource.GetSampleRate, Clipped);
+    FSource.GetSampleRate, 1.0, Clipped);
 end;
 
 procedure TPlayThread.ApplyResamplerFloatDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
@@ -1705,7 +1743,33 @@ begin
   if (FrameCount <= 0) or (Channels <= 0) or (Buffer = nil) then
     Exit;
 
-  RunGain(gkFloat, Buffer, FrameCount, Channels, OutBits, FOutputSampleRate, OutClipped);
+  RunGain(gkFloat, Buffer, FrameCount, Channels, OutBits, FOutputSampleRate, 1.0, OutClipped);
+end;
+
+procedure TPlayThread.ApplyToDsdFloatDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
+  out OutClipped: Boolean);
+begin
+  OutClipped := False;
+  if (FrameCount <= 0) or (Channels <= 0) or (Buffer = nil) then
+    Exit;
+  RunGain(gkFloat, Buffer, FrameCount, Channels, OutBits, PCM_TO_DSD_INPUT_RATE, PCM_TO_DSD_ROOM, OutClipped);
+end;
+
+procedure TPlayThread.ApplyToDsdIntDSP(Buffer: PDouble; FrameCount, Channels, OutBits: Integer;
+  out OutClipped: Boolean);
+begin
+  OutClipped := False;
+  if (FrameCount <= 0) or (Channels <= 0) or (Buffer = nil) then
+    Exit;
+  RunGain(gkFloat, Buffer, FrameCount, Channels, OutBits, PCM_TO_DSD_INPUT_RATE, 1.0, OutClipped);
+end;
+
+function TPlayThread.GainRateOf(ASource: TAudioSource; ADeviceRate: Integer): Integer;
+begin
+  if (ASource <> nil) and (ASource.FindLayer(TPcmToDsdSource) <> nil) then
+    Result := PCM_TO_DSD_INPUT_RATE
+  else
+    Result := ADeviceRate;
 end;
 
 procedure TPlayThread.ApplyDSPBlock(Buffer: Pointer; BytesRead: integer);
@@ -1762,7 +1826,11 @@ begin
   // set, DoP itself is untouched
   if FSource.IsDoP then
   begin
-    InterlockedExchange(FBitPerfect, 1);
+    // (PCM converted to DSD is DoP too, and anything but the file's samples)
+    if FSource.FindLayer(TPcmToDsdSource) <> nil then
+      InterlockedExchange(FBitPerfect, 0)
+    else
+      InterlockedExchange(FBitPerfect, 1);
     Exit; // DoP strictly bypassed
   end;
 
@@ -2368,6 +2436,68 @@ begin
   end;
 end;
 
+// A stream converted to DSD leaves the chain as DoP, which is never scanned:
+// its PCM is measured where the converter gets it (after the gain stage), on
+// a scale of -1 .. +1 at the converter's rate, into the same slices
+procedure TPlayThread.ScanMeterUnit(ASamples: PDouble; AFrames: Integer);
+const
+  FULL = 2147483648.0;
+var
+  I, Idx: Integer;
+  VL, VR: Int64;
+begin
+  if (ASamples = nil) or (AFrames <= 0) then Exit;
+  if FSliceRate <> PCM_TO_DSD_INPUT_RATE then
+  begin
+    FSliceRate   := PCM_TO_DSD_INPUT_RATE;
+    FSliceFrames := Max(1, Integer((PCM_TO_DSD_INPUT_RATE * METER_SLICE_MS) div 1000));
+    FSliceFill   := 0;
+    FSliceMaxL   := 0;
+    FSliceMaxR   := 0;
+  end;
+  for I := 0 to AFrames - 1 do
+  begin
+    { above full scale is shown as full scale (the slice is limited to 1) }
+    VL := Round(Min(1.0, Abs(ASamples[I * 2])) * FULL);
+    VR := Round(Min(1.0, Abs(ASamples[I * 2 + 1])) * FULL);
+    if VL > FSliceMaxL then FSliceMaxL := VL;
+    if VR > FSliceMaxR then FSliceMaxR := VR;
+    Inc(FSliceFill);
+    if FSliceFill >= FSliceFrames then
+    begin
+      Idx := FMeterWriteCount and (METER_RING_SIZE - 1);
+      FMeterRing[Idx].PeakL := Min(1.0, FSliceMaxL / FULL);
+      FMeterRing[Idx].PeakR := Min(1.0, FSliceMaxR / FULL);
+      InterlockedIncrement(FMeterWriteCount);
+      FSliceFill := 0;
+      FSliceMaxL := 0;
+      FSliceMaxR := 0;
+    end;
+  end;
+end;
+
+// A chain that ends in the converter to DSD: its meter feed, and its gain
+// stage at the converter's rate - with the room above full scale where the
+// samples reach the converter unrounded
+procedure TPlayThread.HookConversion(ASource: TAudioSource);
+var
+  L, R: TAudioSource;
+  C: TPcmToDsdSource;
+begin
+  if ASource = nil then Exit;
+  L := ASource.FindLayer(TPcmToDsdSource);
+  if L = nil then Exit;
+  C := TPcmToDsdSource(L);
+  C.OnMeter := @ScanMeterUnit;
+  R := C.FindLayer(TResamplerSource);
+  if R = nil then
+    C.FloatDSP := @ApplyToDsdFloatDSP
+  else if C.FloatIn then
+    TResamplerSource(R).OnFloatDSP := @ApplyToDsdFloatDSP
+  else
+    TResamplerSource(R).OnFloatDSP := @ApplyToDsdIntDSP;
+end;
+
 procedure TPlayThread.FadeOutLastBlock(Buffer: Pointer; BytesRead: integer;
   BitDepth: integer);
 var
@@ -2447,6 +2577,55 @@ begin
     PostMessage(FNotifyHandle, WM_AUDIO_ENGINE_LOG, EventCode, LPARAM(AValue));
 end;
 
+function TPlayThread.DsdAsItIs(ASource: TAudioSource): Boolean;
+begin
+  Result := (ASource <> nil) and ASource.IsDoP and (ASource.FindLayer(TPcmToDsdSource) = nil);
+end;
+
+function TPlayThread.LowerPcmToDsd: Boolean;
+var
+  Old, NewSource: TAudioSource;
+  Conv: TPcmToDsdSource;
+  Lower, InR, OutR: Integer;
+  Pos: Double;
+begin
+  Result := False;
+  EnterCriticalSection(FLock);
+  try
+    if FSource = nil then Exit;
+    Conv := TPcmToDsdSource(FSource.FindLayer(TPcmToDsdSource));
+    if Conv = nil then Exit;
+    Lower := LowerPcmToDsdMultiple(Conv.Multiple);
+    Pos := FSource.GetProgress;
+    { a device that refuses this rate refuses it for both families }
+    if FConfig.PcmToDsd44 > Lower then FConfig.PcmToDsd44 := Lower;
+    if FConfig.PcmToDsd48 > Lower then FConfig.PcmToDsd48 := Lower;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  try
+    NewSource := CreateSource(FFileName, InR, OutR);
+  except
+    NewSource := nil;
+  end;
+  if NewSource = nil then Exit;
+  if NewSource.GetChannels = 1 then NewSource := TMonoToStereoSource.Create(NewSource);
+  if Pos > 0 then NewSource.Seek(Pos);
+  EnterCriticalSection(FLock);
+  try
+    Old := FSource;
+    FSource := NewSource;
+    FInputSampleRate := InR;
+    FOutputSampleRate := OutR;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Old.Free;
+  InterlockedExchange(FPcmToDsdLowered, Lower + 1);
+  LogEvent(ord(alPcmToDsdLowered), HRESULT(Lower));
+  Result := True;
+end;
+
 // The body is CreateSourceFor (shared with PrepareNextSource)
 function TPlayThread.CreateSource(const Filename: string; out InRate, OutRate: integer): TAudioSource;
 var
@@ -2462,6 +2641,7 @@ begin
 
   Result := CreateSourceFor(FConfig, LocalDsdGainDB, @ApplyResamplerFloatDSP,
               Filename, InRate, OutRate);
+  HookConversion(Result);
 end;
 
 // =============================================================================
@@ -2557,6 +2737,14 @@ begin
     ClipTh    := PCM32_CLIP_TH;
     ClipHr    := PCM32_CLIP_HR;
     UseDither := False;
+  end;
+  // room above full scale (PCM on its way to DSD): the rails move out with it
+  if FGainRoom > 1.0 then
+  begin
+    MaxRail := MaxRail * FGainRoom;
+    MinRail := MinRail * FGainRoom;
+    ClipTh  := ClipTh * FGainRoom;
+    ClipHr  := ClipHr * FGainRoom;
   end;
 
   LocalSeed := FDitherSeed;
@@ -2817,7 +3005,7 @@ begin
         begin
           if FConfig.ReplayGainMode > 0 then
           begin
-            CalculateReplayGainForFile(FFileName, FReplayGainDB, FReplayGainPeak);
+            CalculateReplayGainForFile(FFileName, FReplayGainDB, FReplayGainPeak, FReplayGainHasTag);
           end;
           FRGFactor := CalculateRGFactor(FReplayGainDB, FReplayGainPeak);
           // Automatic headroom: the album's peak so far
@@ -3020,6 +3208,7 @@ var
     FOutputSampleRate := FNextOutputRate;
     FReplayGainDB     := FNextReplayGainDB;
     FReplayGainPeak   := FNextReplayGainPeak;
+    FReplayGainHasTag := FNextReplayGainHasTag;
     FRGFactor         := FNextRGFactor;
     FCurrentIsDSD     := FNextIsDSD;
     UpdateMixGain;
@@ -3045,6 +3234,7 @@ var
     FOutputSampleRate    := FNextOutputRate;
     FReplayGainDB        := FNextReplayGainDB;
     FReplayGainPeak      := FNextReplayGainPeak;
+    FReplayGainHasTag    := FNextReplayGainHasTag;
     FRGFactor            := FNextRGFactor;
 
     FCurrentIsDSD        := FNextIsDSD;
@@ -3407,7 +3597,11 @@ begin
         Output := FOutputFactory()
       // ASIO (same TAudioOutput contract)
       else if FConfig.OutputApi = 1 then
-        Output := TAsioOutput.Create(FConfig.AsioNativeDsd)
+        // (PCM converted to DSD goes out as native DSD wherever the driver
+        // can: AsioNativeDsd is the user's choice for DSD FILES, and off it
+        // would send the converted stream as DoP at a PCM rate of up to
+        // 1411.2 kHz, which few drivers take)
+        Output := TAsioOutput.Create(FConfig.AsioNativeDsd or (FSource.FindLayer(TPcmToDsdSource) <> nil))
       else
         Output := TWasapiOutput.Create;
       OpenResult := Output.Open(FConfig.DeviceId, FOutputSampleRate, FSource.GetChannels,
@@ -3454,6 +3648,13 @@ begin
                 Break;
               Continue;
             end;
+            // PCM that was to go out as DSD: the next lower DSD rate, in the
+            // end PCM, instead of a message
+            if LowerPcmToDsd then
+            begin
+              FormatRetries := 0;
+              Continue;
+            end;
             LogEvent(ord(alWasapiInitFailed), HR);
             raise EAudioEngineError.CreateTyped(aeSampleRateUnsupported, OpenErrorText,
               FOutputSampleRate);
@@ -3495,6 +3696,13 @@ begin
               Inc(FormatRetries);
               if WaitForSingleObject(FStopEvent, FORMAT_RETRY_MS) = WAIT_OBJECT_0 then
                 Break;
+              Continue;
+            end;
+            // PCM that was to go out as DSD: the next lower DSD rate, in the
+            // end PCM, instead of a message
+            if LowerPcmToDsd then
+            begin
+              FormatRetries := 0;
               Continue;
             end;
             LogEvent(ord(alWasapiInitFailed), HR);
@@ -3544,7 +3752,7 @@ begin
         // Log the full output format. The source note
         // (resampled / converted from DSD) is posted first; the log keeps it for
         // the "Output to DAC" line that follows.
-        if FCurrentIsDSD and (not FSource.IsDoP) then
+        if FCurrentIsDSD and (not DsdAsItIs(FSource)) then
           LogEvent(ord(alStreamSource), HRESULT(2))
         else if (not FCurrentIsDSD) and (FInputSampleRate > 0) and
                 (FInputSampleRate <> FOutputSampleRate) then
@@ -3562,8 +3770,10 @@ begin
           LogEvent(ord(alWasapiFormatAccepted),
             PackFormatCode(OutFmt.SampleRate, OutFmt.Bits, OutFmt.ValidBits));
 
+        // (a stream converted to DSD is PCM at the converter's rate where the
+        // tone control works)
         if Assigned(FToneControl) then
-          FToneControl.SetSampleRate(OutFmt.SampleRate);
+          FToneControl.SetSampleRate(GainRateOf(FSource, OutFmt.SampleRate));
 
         BTR := Output.BufferBytes;
 
@@ -3889,7 +4099,9 @@ begin
     Result.DoP := FSource.IsDoP;
     Result.NativeDsd := Result.DoP and (InterlockedCompareExchange(FNativeDsdOut, 0, 0) = 1);
     if Result.NativeDsd then Result.DoP := False;
-    Result.DsdToPcm := FCurrentIsDSD and not FSource.IsDoP;
+    Result.DsdToPcm := FCurrentIsDSD and not DsdAsItIs(FSource);
+    Result.PcmToDsd := FSource.FindLayer(TPcmToDsdSource) <> nil;
+    Result.PcmToDsdCap := InterlockedCompareExchange(FPcmToDsdLowered, 0, 0);
     Result.Resampled := FSource.FindLayer(TResamplerSource) <> nil;
     Result.InRate := FInputSampleRate;
     Result.OutRate := FOutputSampleRate;
@@ -3897,6 +4109,11 @@ begin
     Result.SourceBits := Result.OutBits;
     Conv := FSource.FindLayer(TBitDepthConverterSource);
     if Assigned(Conv) then Result.SourceBits := TBitDepthConverterSource(Conv).GetSourceBitsPerSample;
+    // behind a resampler the chain runs at the device's depth: the file's
+    // own depth is that of the resampler's source
+    Conv := FSource.FindLayer(TResamplerSource);
+    if Assigned(Conv) and (TResamplerSource(Conv).GetSourceBitsPerSample > 0) then
+      Result.SourceBits := TResamplerSource(Conv).GetSourceBitsPerSample;
     Result.Channels := FSource.GetChannels;
     Result.DownmixFrom := DownmixOf(FSource, Result.DownmixBits, Makeup);
     // What the mix is played at before volume and headroom: its safe level,

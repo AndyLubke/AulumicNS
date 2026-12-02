@@ -1,0 +1,108 @@
+===============================================================================
+                 AulumicNS - PCM to DSD, measurements
+===============================================================================
+The converter is src\audio\AuDsdModulator.pas; the measuring is done by the
+AudioSim tool (Tools\AudioSim\DsdMeasure.inc). The player uses DSD64 with
+"order 5" and DSD128 to DSD512 with "order 7".
+
+How to repeat:  Tools\AudioSim\bin\AudioSim-Release.exe dsdmod <64|128|256|512>
+                --order=5 --gain=1.4   (or --order=7 --gain=1.3)
+                [--affinity=<mask> pins it to one core for the speed]
+What is measured: test signals at 352.8 kHz go through the converter; the
+1-bit stream itself is analysed at its own rate (one long FFT with a Kaiser
+window, no decimation filter in between). All levels in dB relative to a PCM
+sine at full scale, which the converter puts 6 dB below the full modulation.
+
+Two modulators, both single bit, feed-forward, zeros spread over 0 - 20 kHz:
+  "order 5": 5th order, shaping gain 1.4
+  "order 7": 7th order, shaping gain 1.3
+
+                 noise in 20 Hz - 20 kHz    harmonics  noise above the band    strongest   highest stable level   speed, one
+                 -60 dB tone   0 dB tone    of 1 kHz   20-50 kHz  50-100 kHz   idle line   1 kHz / 15 kHz / DC    slow core
+DSD64   order 5    -117.8       -115.4       -122.2      -54.9      -25.0       -136.7     +2.5 / +3.5 / +2.0       17.9 x
+DSD64   order 7    -123.1       -122.2       -126.1      -35.4      -22.7       -142.5     +3.5 / +4.5 / +3.0       17.7 x
+DSD128  order 5    -150.9       -144.9 *     -153.0      -88.3      -53.6       -165.7     +2.0 / +3.0 / +2.0        9.2 x
+DSD128  order 7    -167.5       -147.3 *     -167.7      -80.9      -32.2       -180.1     +3.5 / +3.5 / +3.0        9.2 x
+DSD256  order 5    -183.5       -154.4 *     -177.6     -121.4      -86.6       -190.0     +2.0 / +2.5 / +2.0        4.6 x
+DSD256  order 7    -208.7       -154.4 *     -178.9     -126.1      -78.8       -216.7     +3.0 / +3.5 / +3.0        4.6 x
+DSD512  order 5    -216.2       -172.4 *     -203.5     -154.6     -119.9       -214.0     +2.0 / +2.5 / +2.0        2.4 x
+DSD512  order 7    -232.4       -172.4 *     -203.8     -171.2     -124.2       -247.3     +3.0 / +3.5 / +3.0        2.4 x
+  * the limit of the measurement with a full-scale tone (the analyser shows
+    the same for an ideal sine), not of the modulator
+  "harmonics": the power in the places of the harmonics 2 .. 20 of a 1 kHz
+    tone at full scale; no harmonic stands out of the noise there
+  "strongest idle line": the strongest single line inside 20 kHz with a small
+    constant input (-80 dB), without dither
+  "highest stable level": how far above PCM full scale a signal may go
+    before the modulator runs away (it is then reset); music after upsampling
+    can peak 1 to 3 dB above full scale
+  "speed": times real time for stereo on one efficiency core of the
+    a current Intel desktop processor, plain Pascal, both channels one after the other.
+    With the assembler loop (both channels side by side in SSE2, the same
+    bits as the Pascal loop - compared in the tests and by the hash of
+    "todsd" with --simd=pascal and without): 47.9 x at DSD64, 13.7 x at
+    DSD256, 7.0 x at DSD512, for either order.
+
+What the numbers say:
+  - For comparison: 16 bit audio has its noise at -98 dB, 24 bit at -146 dB.
+    DSD64 with either modulator is cleaner than a CD inside the audible
+    range; from DSD128 on the modulator is below 24 bit.
+  - The difference between the two orders is real at DSD64 (5 dB less noise
+    in the band for order 7, but 20 dB MORE just above it, 20 - 50 kHz). From
+    DSD128 on both are far below anything a DAC can show.
+  - Order 7 at gain 1.3 takes about 1 dB more level than order 5 at gain 1.4.
+  - No idle tones worth the name, without dither.
+  - Five whole tracks (16 and 24 bit, 44.1 kHz, two of them mastered to full
+    scale) converted without a single reset.
+  - Speed: with the assembler loop DSD256 needs about 7 % of one slow core
+    and DSD512 about 14 %. (The resampler in front of it comes on top.)
+    AVX would bring nothing for two channels; the combined multiply-add of
+    newer processors is left out on purpose - it rounds differently, and
+    the same file would give other bits on another PC.
+
+The whole chain, from a file to a DSF file (added the same day)
+How to repeat:  AudioSim dsdtones <folder>          (997 Hz at -1 dB, 24 bit)
+                AudioSim todsd <wav> --out=<dsf> --dsd=256 --order=7 --gain=1.3
+                AudioSim dsdfile <dsf> --tone=997
+The file goes through the player's own chain to 352.8 kHz (the resampler
+with its default settings) and then through the converter. The 44.1 kHz
+family gets there by a whole factor, the 48 kHz family by a fraction
+(48 kHz: 147 : 20).
+
+  source         noise 20 Hz - 20 kHz   harmonics   strongest other line   speed, one slow core
+   44.1 kHz           -146.3             -157.9          -164.9                 14.1 x
+   48   kHz           -146.8             -158.2          -166.4                 14.4 x
+   88.2 kHz           -148.7             -161.0          -167.0                 14.3 x
+   96   kHz           -149.1             -161.1          -166.7                 14.0 x
+  176.4 kHz           -150.9             -163.2          -166.9                 14.3 x
+  192   kHz           -151.1             -164.1          -166.4                 11.7 x
+  (all to DSD256, order 7; the speed includes decoding and the resampler)
+
+What it says: the 48 kHz family comes out as clean as the 44.1 kHz family.
+The noise here is that of the 24 bit test file itself (-146 dB at 44.1 kHz,
+less in the band the higher the file's rate) - resampler and modulator
+together add nothing that can be seen above it. No line stands out: the
+strongest lies 165 dB down, next to the tone.
+
+Twin tone (dsdmod): 19 kHz and 20 kHz together, each at -7 dB. A stage that
+is not linear would put a tone at their difference (1 kHz) and beside them
+(18 kHz). What is found there:
+                    at 1 kHz    at 18 kHz
+  DSD64   order 5    -149.5      -146.3
+  DSD64   order 7    -151.3      -132.1
+  DSD256  order 5    -206.5      -187.2
+  DSD256  order 7    -206.8      -187.3
+That is the noise in those places, nothing more: no intermodulation.
+
+Null test on music (todsd --null=60): three quarters of a second of a real
+track (24 bit / 44.1 kHz, the music at -16.6 dB there), the modulator's
+output less its input, inside 20 Hz - 20 kHz:
+  DSD64   order 5    -114.9 dB
+  DSD64   order 7    -119.4 dB
+  DSD128  order 7    -163.9 dB
+  DSD256  order 5    -180.8 dB
+  DSD256  order 7    -205.9 dB
+The same as the noise measured with test tones: with music the modulator
+adds its noise floor and nothing that depends on the music.
+
+Not measured: real DACs.

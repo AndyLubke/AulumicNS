@@ -54,6 +54,9 @@ type
     // this scan looks into the long FLAC files it knows for a cue sheet in
     // their tags (ALCueSheet.CueRecheckEmbedded at its start)
     FRecheckCue       : boolean;
+    // this scan reads the tracks of the cue sheets that are in a code page
+    // again (ALCueSheet.CueRecheckCodePages at its start)
+    FRecheckCuePages  : boolean;
     FExistingDBRef    : TList;
     FHasChanges       : boolean;
     FTracksAdded      : integer;
@@ -779,7 +782,7 @@ var
             Existing := PTrackInfo(FExistingDict.Objects[DictIdx]);
             FLock.Enter;
             try
-              if ATime <= Existing^.LastModified then
+              if (ATime <= Existing^.LastModified) and not (FRecheckCuePages and (ASheet.CodePage > 0)) then
               begin
                 New(Clone);
                 Clone^ := Existing^;
@@ -1214,6 +1217,7 @@ begin
   // (a repair empties the cache anyway)
   FThumbUpgrade       := FIsRefresh and not ThumbCacheIsCurrent;
   FRecheckCue         := FIsRefresh and CueFilesEnabled and CueRecheckEmbedded;
+  FRecheckCuePages    := FIsRefresh and CueFilesEnabled and CueRecheckCodePages;
 
   OfflineRoots := TStringList.Create;
   try
@@ -1391,6 +1395,8 @@ begin
         // rebuild reads all tags anyway)
         if FRecheckCue or not FIsRefresh then
           CueRecheckEmbedded := False;
+        if FRecheckCuePages or not FIsRefresh then
+          CueRecheckCodePages := False;
       end;
 
     except

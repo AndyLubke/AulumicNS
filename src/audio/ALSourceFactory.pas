@@ -43,6 +43,15 @@ type
     AsioNativeDsd     : boolean;
     UseDoP            : boolean;
     ResamplePCM       : boolean;
+    // PCM to DSD: the DSD rate (64, 128, 256 or 512 times 44.1 kHz; 0 = PCM
+    // stays PCM) for files of the 44.1 kHz family and of the 48 kHz family.
+    // A DSD file sent as DSD is not touched by it; one that is converted to
+    // PCM and resampled (ResamplePCM) is PCM of the 44.1 kHz family.
+    PcmToDsd44        : integer;
+    PcmToDsd48        : integer;
+    // > 0: files of this rate and above stay PCM (the rates the resampler
+    // leaves alone)
+    PcmToDsdBelow     : integer;
     TargetSampleRate  : integer;
     ResampleQuality   : integer;
     BufferMs          : integer;
@@ -119,6 +128,7 @@ type
     OutRate   : Integer;
     GainDB    : Double;
     Peak      : Double;
+    HasGain   : Boolean;   // the file has a ReplayGain gain value
     RGFactor  : Double;
     DsdGainDB : Integer;
     IsDSD     : Boolean;
@@ -128,6 +138,10 @@ type
 // The output sample rate of a track: its entry in RateMaps, else
 // TargetSampleRate (0 = the input rate)
 function  CalcTargetRate(const ACfg: TPlayThreadConfig; AInputRate: integer): integer;
+// The DSD rate a PCM file of AInputRate is converted to (a multiple of
+// 44.1 kHz; 0 = it stays PCM): PcmToDsd48 for the multiples of 48 kHz,
+// PcmToDsd44 for every other rate
+function  PcmToDsdFor(const ACfg: TPlayThreadConfig; AInputRate: integer): integer;
 // The volume factor of a ReplayGain value: PreampDB plus GainDB (when
 // ReplayGainMode > 0), limited to RG_MIN_GAIN_DB..RG_MAX_GAIN_DB; with a
 // peak, the loudest sample never above the preamp's level (a negative
@@ -135,10 +149,13 @@ function  CalcTargetRate(const ACfg: TPlayThreadConfig; AInputRate: integer): in
 function  CalcRGFactor(const ACfg: TPlayThreadConfig; GainDB, Peak: double): double;
 // The ReplayGain gain / peak of a file from its tags (track or album mode,
 // album falls back to track), limited; a DSD file converted to PCM with a
-// DSD gain gets that gain taken off (it is not applied twice). 0 / 0 when
-// ReplayGainMode = 0.
+// DSD gain gets that gain taken off when it has a ReplayGain value (it is
+// not applied twice). 0 / 0 when ReplayGainMode = 0. OutHasGain: the file
+// has a ReplayGain gain value.
 procedure CalcReplayGainForFile(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
-  const AFileName: string; out OutGain, OutPeak: double);
+  const AFileName: string; out OutGain, OutPeak: double); overload;
+procedure CalcReplayGainForFile(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
+  const AFileName: string; out OutGain, OutPeak: double; out OutHasGain: Boolean); overload;
 // The key of a file's peak in the headroom book (ALHeadroom):
 // its album (folder, album artist and album from its tags) and the chain
 // that makes the peak - HeadroomChainKey. '' when ACfg.AutoHeadroom is off.
@@ -177,7 +194,8 @@ procedure FreePreparedNext(var APrep: TPreparedNext);
 implementation
 
 uses
-  SysUtils, Math, ALMetadata, ALHeadroom, ALReaderAAC, ALCueSheet, AuAudioTypes, uAppStrings, uAudioUtils, uMetaUtils;
+  SysUtils, Math, ALMetadata, ALHeadroom, ALReaderAAC, ALCueSheet, AuAudioTypes, uAppStrings, uAudioUtils, uMetaUtils,
+  ALPcmToDsdSource;
 
 // =============================================================================
 // Source building as plain functions of a config snapshot (not
@@ -256,11 +274,22 @@ end;
 procedure CalcReplayGainForFile(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
   const AFileName: string; out OutGain, OutPeak: double);
 var
+  HasGain: Boolean;
+begin
+  CalcReplayGainForFile(ACfg, ADsdGainDB, AFileName, OutGain, OutPeak, HasGain);
+end;
+
+procedure CalcReplayGainForFile(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
+  const AFileName: string; out OutGain, OutPeak: double; out OutHasGain: Boolean);
+var
   CachedTags     : string;
   IsDSD          : Boolean;
+  HasGain        : Boolean;
 begin
   OutGain := 0.0;
   OutPeak := 0.0;
+  HasGain := False;
+  OutHasGain := False;
 
   IsDSD := IsDSDFile(AFileName);
 
@@ -271,18 +300,18 @@ begin
 
     if ACfg.ReplayGainMode = 2 then // Album Mode
     begin
-      OutGain := ExtractReplayGain(CachedTags, ACfg.RGAlbumTags);
+      HasGain := FindReplayGain(CachedTags, ACfg.RGAlbumTags, OutGain);
       OutPeak := ExtractReplayGain(CachedTags, ACfg.RGAlbumPeakTags);
 
       if (OutGain = 0.0) and (OutPeak = 0.0) then
       begin
-        OutGain := ExtractReplayGain(CachedTags, ACfg.RGTrackTags);
+        HasGain := FindReplayGain(CachedTags, ACfg.RGTrackTags, OutGain);
         OutPeak := ExtractReplayGain(CachedTags, ACfg.RGTrackPeakTags);
       end;
     end
     else // Track Mode
     begin
-      OutGain := ExtractReplayGain(CachedTags, ACfg.RGTrackTags);
+      HasGain := FindReplayGain(CachedTags, ACfg.RGTrackTags, OutGain);
       OutPeak := ExtractReplayGain(CachedTags, ACfg.RGTrackPeakTags);
     end;
 
@@ -296,9 +325,13 @@ begin
       OutPeak := 0.0;
 
     // =========================================================================
-    // DSD Double-Amplification Shield
+    // DSD Double-Amplification Shield. A DSD file's ReplayGain value is
+    // measured at the converter's own level (0 dB), so it already lifts the
+    // music; the DSD gain on top would lift it twice. Only for a file that has
+    // a value: without one, the DSD gain stays, as the level of a PCM file
+    // without tags stays.
     // =========================================================================
-    if IsDSD and (ADsdGainDB <> 0) and (not DsdGoesOutAsDsd(ACfg.UseDoP, AFileName)) then
+    if IsDSD and HasGain and (ADsdGainDB <> 0) and (not DsdGoesOutAsDsd(ACfg.UseDoP, AFileName)) then
     begin
       // 1. Subtract the DSD->PCM pre-amp gain so we don't double-boost
       OutGain := EnsureRange(OutGain - ADsdGainDB, RG_MIN_GAIN_DB, RG_MAX_GAIN_DB);
@@ -307,6 +340,7 @@ begin
       if OutPeak > 0.0 then
         OutPeak := OutPeak * Power(10.0, ADsdGainDB / 20.0);
     end;
+    OutHasGain := HasGain;
   end;
 end;
 
@@ -359,12 +393,20 @@ begin
             HeadroomChainKey(ACfg, AFileName, AInRate, AOutRate);
 end;
 
+function PcmToDsdFor(const ACfg: TPlayThreadConfig; AInputRate: integer): integer;
+begin
+  if (AInputRate > 0) and (AInputRate mod 48000 = 0) then Result := ACfg.PcmToDsd48
+  else Result := ACfg.PcmToDsd44;
+  if (ACfg.PcmToDsdBelow > 0) and (AInputRate >= ACfg.PcmToDsdBelow) then Result := 0;
+  if not IsPcmToDsdMultiple(Result) then Result := 0;
+end;
+
 function CreateSourceFor(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
   AFloatDSP: TResamplerFloatDSPProc; const Filename: string;
   out InRate, OutRate: integer): TAudioSource;
 var
   Res, TempResampler: TAudioSource;
-  FinalRate, DsdChannels: integer;
+  FinalRate, DsdChannels, ToDsd: integer;
   ResamplerCfg: TResamplerConfig;
   CueSheet: TCueSheet;
   CueFile, CueTrack: Integer;
@@ -488,10 +530,20 @@ begin
   if Res.GetChannels > 2 then
     Res := TDownmixSource.Create(Res);
 
+  // PCM that is to go out as DSD: the chain ends at 352.8 kHz, whatever the
+  // resampler's own settings say, and the converter follows below. A DSD file
+  // that is converted to PCM is PCM here, and goes the same way when it is
+  // resampled at all (ResamplePCM: the caller leaves it off for DSD that is
+  // excluded from resampling); sent as DSD it stays what it is.
+  ToDsd := 0;
+  if (not IsDSDFile(Filename)) or ((not (Res is TDsfSource)) and ACfg.ResamplePCM) then
+    ToDsd := PcmToDsdFor(ACfg, InRate);
+
   // 2. Apply the Resampler if required
-  if (not (Res is TDsfSource)) and ACfg.ResamplePCM then
+  if (not (Res is TDsfSource)) and (ACfg.ResamplePCM or (ToDsd > 0)) then
   begin
-    FinalRate := CalcTargetRate(ACfg, InRate);
+    if ToDsd > 0 then FinalRate := PCM_TO_DSD_INPUT_RATE
+    else FinalRate := CalcTargetRate(ACfg, InRate);
 
     // =========================================================================
     // THE BIT-PERFECT GATEKEEPER
@@ -520,6 +572,10 @@ begin
   // mono-to-stereo allocation never happens inside FLock on the render thread.
   if Res.GetChannels = 1 then
     Res := TMonoToStereoSource.Create(Res);
+
+  // PCM to DSD: the last stage (it owns Res from its first statement on)
+  if ToDsd > 0 then
+    Res := TPcmToDsdSource.Create(Res, ToDsd, AFloatDSP);
 
   // 3. Finalize and return
   OutRate := Res.GetSampleRate;
@@ -554,7 +610,7 @@ begin
 
   // Protect NewSource against exceptions during ReplayGain parsing
   try
-    CalcReplayGainForFile(AParams.Config, AParams.DsdGainDB, AFileName, TempGain, TempPeak);
+    CalcReplayGainForFile(AParams.Config, AParams.DsdGainDB, AFileName, TempGain, TempPeak, APrep.HasGain);
     APrep.RGFactor := CalcRGFactor(AParams.Config, TempGain, TempPeak);
     APrep.HeadKey  := CalcHeadroomKey(AParams.Config, AFileName, TempIn, TempOut);
 

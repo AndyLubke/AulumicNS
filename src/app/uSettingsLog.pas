@@ -127,8 +127,8 @@ function ResamplerItems(const A: TManagerConfig): TSettingItems;
 begin
   Result := nil;
   AddItem(Result, LBL_SET_RS_QUALITY,  OptionName(RESAMPLE_QUAL_OPTIONS, A.ResampleQuality));
-  AddItem(Result, LBL_SET_RS_TARGET44, FormatRateKHz(A.TargetSampleRate44));
-  AddItem(Result, LBL_SET_RS_TARGET48, FormatRateKHz(A.TargetSampleRate48));
+  AddItem(Result, LBL_SET_RS_TARGET44, TargetRateName(A.TargetSampleRate44));
+  AddItem(Result, LBL_SET_RS_TARGET48, TargetRateName(A.TargetSampleRate48));
   AddItem(Result, LBL_SET_RS_UPPHASE,  OptionName(PHASE_OPTIONS, A.UpsamplePhase));
   AddItem(Result, LBL_SET_RS_DOWNPHASE, OptionName(PHASE_OPTIONS, A.DownsamplePhase));
   AddItem(Result, LBL_SET_RS_EXCLUDE,  OptionName(BYPASS_THRESH_OPTIONS, A.BypassThreshold));

@@ -47,6 +47,16 @@ program AudioSim;
     tonecheck <rate>         how clean the tone control is: its own error on
                              sines, silence after music, the time of five bands
     waitdevice               shows when a WASAPI endpoint is listed (device=)
+    dsdmod <64|128|256|512>  PCM to DSD at that DSD rate, measured (DsdMeasure.inc):
+                             the noise in and above the audio band, distortion,
+                             idle tones on silence, the highest level that stays
+                             stable and the speed (order=5|7 gain=1.5
+                             band=20000 dither=0 level=0.5 affinity=<mask>)
+    todsd <file>             a PCM file into a DSF file, through the engine's chain
+                             (out=<file.dsf> dsd=256 order=7 gain=1.4 secs=0)
+    dsdtones <folder>        sine files (997 Hz, 24 bit, six rates) for todsd
+    dsdfile <file.dsf>       the stream of a DSF file analysed as dsdmod does
+                             (tone=997 level=0.5 channel=0)
 
   Options (--name=value):
     secs=20          bench: audio seconds (0 = the whole file); rt: run time
@@ -58,6 +68,7 @@ program AudioSim;
     simd=auto        the resampler's inner loop: auto | pascal | sse2 | avx (the output
                      is the same bit for bit; bench prints the one used: simd=)
     dop=1            DSD as DoP (0: DSD to PCM); dsdresample=0; lpf=1 (the 30 kHz DSD low-pass)
+    todsd=0          64 | 128 | 256 | 512: PCM files are converted to DSD at that rate
     vol=1000         0..1000 (1000 = 100 %, untouched)
     out=wasapi       wasapi | asio | realasio | realwasapi (the real devices: SILENT files only)
     driver=          realasio: a part of the ASIO driver's name or its CLSID ('' = the first)
@@ -89,7 +100,8 @@ uses
   Interfaces, Forms, Classes, SysUtils, Windows, Math, uAppLifetime,
   ALAudioTypes, ALSourceFactory, ALReaders, ALAudioThread, ALAudioEngine, ALOutputRing, ALOutputAsio,
   AuDemoLibrary, AuLog, SimOutputs, AuResample, uAppConsts, AuLoudness, ALReaderFLAC, ALReaderWAV,
-  uAudioUtils, ALMetadata, uMetaUtils, RegExpr, uToneControl, uReplayGainScan, uReplayGainThread;
+  uAudioUtils, ALMetadata, uMetaUtils, RegExpr, uToneControl, uReplayGainScan, uReplayGainThread,
+  AuDsdModulator;
 
 function Opt(const AName, ADefault: string): string;
 var
@@ -167,6 +179,9 @@ begin
   C := Default(TPlayThreadConfig);
   C.FileName := AFile;
   C.UseDoP := OptInt('dop', 1) = 1;
+  { --todsd=64|128|256|512: PCM files go out as DSD at that rate }
+  C.PcmToDsd44 := OptInt('todsd', 0);
+  C.PcmToDsd48 := C.PcmToDsd44;
   if Opt('out', 'wasapi') <> 'wasapi' then C.OutputApi := 1 else C.OutputApi := 0;
   C.AsioNativeDsd := OptInt('native', 1) = 1;
   C.ResampleQuality := OptInt('q', VAL_DEF_RESAMPLE_QUAL);
@@ -2288,6 +2303,8 @@ begin
   end;
 end;
 
+{$I DsdMeasure.inc}
+
 var
   Mode, F: string;
 begin
@@ -2301,6 +2318,8 @@ begin
   begin
     Mode := ParamStr(1);
     F := ParamStr(2);
+    { (pascal: also the PCM to DSD loop) }
+    SetDsdModSimd(Opt('simd', 'auto') <> 'pascal');
     if Opt('simd', 'auto') = 'pascal' then SetResampleSimd(rsPascal)
     else if Opt('simd', 'auto') = 'sse2' then SetResampleSimd(rsSSE2)
     else if Opt('simd', 'auto') = 'avx' then SetResampleSimd(rsAVX);
@@ -2322,6 +2341,10 @@ begin
       else if Mode = 'tonebench' then ToneBench(StrToIntDef(F, 705600))
   else if Mode = 'tonecheck' then ToneCheck(StrToIntDef(F, 705600))
       else if Mode = 'rgbench' then RgBench(F)
+      else if Mode = 'dsdmod' then DsdModMeasure(StrToIntDef(F, 64))
+      else if Mode = 'todsd' then PcmToDsdFile(F)
+      else if Mode = 'dsdtones' then MakeDsdTones(F)
+      else if Mode = 'dsdfile' then AnalyzeDsfFile(F)
       else WriteLn('unknown mode ', Mode);
     except
       on E: Exception do

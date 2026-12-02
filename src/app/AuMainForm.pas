@@ -26,7 +26,8 @@ unit AuMainForm;
   play queue; AuMainForm_library.inc is the library's side (scans, the
   tree's actions, the folder watcher, play counts); AuMainForm_playlist.inc
   the playlists (the selector, the View menu, drag and drop, M3U);
-  AuMainForm_dialogs.inc Properties, the tag writer and the ReplayGain scan.
+  AuMainForm_dialogs.inc Properties, the tag writer and the ReplayGain scan;
+  AuMainForm_nowview.inc the full screen view and the mini player.
 
   The engine has built-in decoders and a built-in resampler and plays over
   WASAPI and ASIO; the library is the library manager, stored by uDbStore;
@@ -41,12 +42,12 @@ uses
   Windows, Classes, SysUtils, Math, Controls, Forms, ExtCtrls, LCLType, LMessages, Dialogs,
   AuGfx, AuAnim, AuTheme, AuIcons, AuControls, AuMenus, AuForms, AuExtra, AuTree, AuGroupList,
   AuAppIcon, AuTitleBar, AuSingle, AuSettings, AuBanner, AuTransport, AuLibraryPane, AuLibraryTiles, AuLibraryCheck, AuTileGrid, AuPlaylistPane,
-  AuToneForm, AuVolumePopup, AuLog, AuDialogs, AuPrefs, AuPlaylistManager, AuPlaylistEditor, uPlaylistFormat,
+  AuToneForm, AuVolumePopup, AuNowView, AuLog, AuDialogs, AuPrefs, AuPlaylistManager, AuPlaylistEditor, uPlaylistFormat,
   ALAudioTypes, ALMetadata, uAppConsts, uAppStrings, uSettingsManager, uPlaybackManager,
   uAudioUtils, uMetaUtils, uOSUtils, uLibraryTypes, uLibraryManager, uUserStatsManager,
   uLibraryWatcher, uEngineStateManager, uPlaylistStore, uPlaylistFile, uPlaylistRows,
   uPlaylistImport, uAutoPlaylist, uMetadataCustodian, AuTagLoader, AuPropertiesForm, AuReplayGainForm, AuVirtualFolderForm,
-  AuSignalPath, uCrashTracer, AuResample, uTonePresets, uUpdateCheck{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
+  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
   { TMainForm }
@@ -68,6 +69,11 @@ type
     FIconBig, FIconSmall: HICON;
     FTone: TAuToneForm;
     FVolPopup: TVolumePopup;
+    FRateMenu44: Boolean;             // the rate menu was opened for a track of the 44.1 kHz family
+    FDsdCapSeen: Integer;             // TSignalInfo.PcmToDsdCap as the status line last saw it
+    FDsdCapTick: QWord;               // ... and when it changed
+    FFull: TFullScreenForm;           // Now Playing over the whole monitor (nil: not shown)
+    FMini: TMiniPlayerForm;           // the mini player; the main window is hidden meanwhile
     FShuttingDown: Boolean;
     { playback }
     FPlayback: TPlaybackManager;
@@ -174,6 +180,12 @@ type
     { --test-drive-wait=<report>: waits for a made-up slow drive, see
       DriveWaitTestAsync }
     FWaitTestFile: string;
+    { --test-views=<report>: through the full screen view and the mini player,
+      see ViewTestTick }
+    FViewTestFile: string;
+    FViewTestTimer: TTimer;
+    FViewTestStep, FViewTestFails: Integer;
+    FViewTestLog: TStringList;
     FWaitTestTimer: TTimer;
     FWaitTestStep, FWaitTestTicks: Integer;
     FWaitTestBusy, FWaitTestPopup: Boolean;
@@ -184,6 +196,7 @@ type
     procedure UiBenchTimer(Sender: TObject);
     procedure ShotTick(Sender: TObject);
     function ShotDialog(AIndex: Integer; out AName: string): TAuForm;
+    procedure ViewTestTick(Sender: TObject);
     procedure CaptureWindow(const AName: string);
     {$ENDIF}
     procedure BuildUI;
@@ -239,6 +252,21 @@ type
     procedure ManagerModeChange(RepeatMode: TRepeatMode; ShuffleMode: TShuffleMode);
     procedure ManagerSampleRateError(AttemptedRate: Integer; AIsDSD: Boolean);
     procedure ManagerBackgroundRequest(Sender: TObject);
+    { the full screen view and the mini player }
+    function NowInfo: TNowInfo;
+    procedure UpdateNowViews;
+    procedure PushNowPosition;
+    procedure EnterFullScreen;
+    procedure LeaveFullScreen;
+    procedure EnterMini;
+    procedure LeaveMini;
+    procedure SetupNowView(AView: TNowForm);
+    procedure NowViewAction(Sender: TObject; AAction: TNowAction);
+    procedure NowViewSeek(Sender: TObject; APos: Double; AFinal: Boolean);
+    function NowViewKey(var Key: Word; Shift: TShiftState): Boolean;
+    procedure NowViewAsync(Data: PtrInt);
+    procedure MnFullScreen(Sender: TObject);
+    procedure MnMiniPlayer(Sender: TObject);
     procedure PlayPause;
     procedure StopPlayback;
     procedure NextTrack;
@@ -320,6 +348,7 @@ type
     procedure LibraryScanProgress(Sender: TObject; const ScanMsg: string;
       const CurrentFolder: string; TrackCount, TotalTracks: Integer);
     procedure LibraryScanDone(Sender: TObject; HasChanges: Boolean);
+    procedure LogCueCodePages;
     {$IF DEFINED(DEBUG) or DEFINED(MEMTEST)}
     procedure MemTestNote(const AWhat: string);
     procedure MemTestLater(Data: PtrInt);
@@ -495,9 +524,17 @@ var
 implementation
 
 uses
-  AuAudioTypes, ALCueSheet, ALAudioEngine, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
+  AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
   AuAbout, uVersionHelper, uInputBlock, AuFormatBoxes, uStartTimes;
+
+const
+  { what NowViewAsync does once the click or key that asked for it is over }
+  NOW_ENTER_FULL = 1;
+  NOW_LEAVE_FULL = 2;
+  NOW_ENTER_MINI = 3;
+  NOW_LEAVE_MINI = 4;
+  NOW_QUIT       = 5;
 
 { the list font sizes of the settings are 6 .. 20; the panes use pixels }
 function PaneTextPx(FontSize: Integer): Single;
@@ -597,6 +634,7 @@ end;
 {$I AuMainForm_library.inc}
 {$I AuMainForm_playlist.inc}
 {$I AuMainForm_dialogs.inc}
+{$I AuMainForm_nowview.inc}
 
 { ---- creation ---- }
 
@@ -626,6 +664,8 @@ begin
   { before the first scan: whether cue sheets split their music files }
   CueFilesEnabled := AppSettings.Data.ReadCueFiles;
   CueRecheckEmbedded := not AppSettings.Data.CueEmbeddedChecked;
+  CueCodePage := AppSettings.Data.CueCodePage;
+  CueRecheckCodePages := not AppSettings.Data.CueCodePagesChecked;
   InitLibrary;
   StartMark('library');
   { our own title bar, drawn in the theme (first: it is the topmost control);
@@ -639,6 +679,7 @@ begin
     { the main menu at the left, next to the icon (where a
       program's menu is looked for; the icon itself opens Windows' window menu) }
     TitleBar.AddButton(icMenu, 'Main menu', @TitleMenuClick, True);
+    TitleBar.AddButton(icMiniPlayer, 'Mini player (F12)', @MnMiniPlayer);
     TitleBar.AddButton(icSettings, 'Preferences (Ctrl+P)', @TitlePrefsClick);
   end;
   BuildUI;
@@ -729,6 +770,15 @@ begin
       FPl.FillDemo;
       Application.QueueAsyncCall(@TouchProbeAsync, 0);
     end;
+    if Application.HasOption('test-views') then
+    begin
+      FViewTestFile := Application.GetOptionValue('test-views');
+      FViewTestLog := TStringList.Create;
+      FViewTestTimer := TTimer.Create(Self);
+      FViewTestTimer.Interval := 500;
+      FViewTestTimer.OnTimer := @ViewTestTick;
+      FViewTestTimer.Enabled := True;
+    end;
     if Application.HasOption('test-drive-wait') then
     begin
       FWaitTestFile := Application.GetOptionValue('test-drive-wait');
@@ -781,6 +831,9 @@ begin
   FStartLogged := True;
   StartMark('first painting');
   AddLogMeasure('[Start-up] ' + StartReport(True) + '.', '[Start-up] ' + StartReport(False) + '.');
+  { closed in full screen: it starts in full screen (not in a tool mode) }
+  if AppSettings.Data.FullScreenView and not ErrorBoxesOff then
+    Application.QueueAsyncCall(@NowViewAsync, NOW_ENTER_FULL);
   if Application.HasOption('start-tally') and (PaintTally <> nil) then
   begin
     Fq := 1;
@@ -1019,6 +1072,9 @@ begin
       FreeAndNil(FVolPopup);
     end;
     if FUiTimer <> nil then FUiTimer.Enabled := False;
+    { their events point at this window }
+    FreeAndNil(FFull);
+    FreeAndNil(FMini);
     { the tool windows read the playback manager and the log }
     CloseDebugQueue;
     CloseLogWindow;
@@ -1314,6 +1370,9 @@ begin
   M.Add('Keep album headers in view', @MnPlSticky);
   M.Add('Cursor follows playback', @MnViewCursorFollows);
   M.Add('Library as tiles', @MnViewTiles, icNone, 'Ctrl+G');
+  M.AddSeparator;
+  M.Add('Full screen', @MnFullScreen, icFit, 'F11');
+  M.Add('Mini player', @MnMiniPlayer, icMiniPlayer, 'F12');
   M := FMainMenu.AddSub('Tools', icSliders);
   M.Add('Properties...', @MnProperties, icTag, 'Alt+Enter');
   { the main menu's two work on the whole library and say so; the popup
@@ -1447,6 +1506,11 @@ begin
   if not FLib.TileMode then AppSettings.Data.LeftPanelWidth := FLibWanted
   else if AppSettings.Data.LeftPanelWidthTiles > 0 then AppSettings.Data.LeftPanelWidthTiles := FLibWanted;
   FLib.SaveView;
+  if FMini <> nil then
+  begin
+    AppSettings.Data.MiniLeft := FMini.Left;
+    AppSettings.Data.MiniTop := FMini.Top;
+  end;
   AppSettings.Data.TopPanelHeight := Round(FBanner.Height / UIScale);
   AppSettings.Data.LibraryFontSize := EnsureRange(Round(FLib.Tree.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   AppSettings.Data.PlayListFontSize := EnsureRange(Round(FPl.List.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
@@ -2135,7 +2199,17 @@ begin
       CueRecheckEmbedded := True;
       AppSettings.Data.CueEmbeddedChecked := False;
     end;
-    if FoldersChanged or (Old.ReadCueFiles <> New.ReadCueFiles) then RequestLibraryScan(False, False);
+    { another code page for the cue files that are not Unicode: their tracks
+      are read again by the scan that follows }
+    if Old.CueCodePage <> New.CueCodePage then
+    begin
+      CueCodePage := New.CueCodePage;
+      ForgetCueSheets;
+      CueRecheckCodePages := True;
+      AppSettings.Data.CueCodePagesChecked := False;
+    end;
+    if FoldersChanged or (Old.ReadCueFiles <> New.ReadCueFiles) or (Old.CueCodePage <> New.CueCodePage) then
+      RequestLibraryScan(False, False);
     SaveWindowSettings;
   end;
   { the next Apply or OK compares with this }
@@ -2274,7 +2348,7 @@ begin
     if FileExists(FShotDir + 'anchors.txt') then SL.LoadFromFile(FShotDir + 'anchors.txt');
     Org := ClientToScreen(Point(0, 0));
     Put('mainmenu', TitleBar.ButtonScreenRect(0));
-    Put('preferences', TitleBar.ButtonScreenRect(1));
+    Put('preferences', TitleBar.ButtonScreenRect(2));
     PutPart('banner', FBanner, 0.45, 0.65, 0.05, 0.5);
     PutControl('meter', FBanner.Meter);
     PutControl('search', FLib.Search);
@@ -2672,6 +2746,9 @@ var
   WasOn: Boolean;
   CheckList: TTrackList;
   BoxesA, BoxesB: TFormatBoxes;
+  Ni: TNowInfo;
+  Fs: TFullScreenForm;
+  View: TNowForm;
 begin
   Result := nil;
   AName := '';
@@ -2717,11 +2794,11 @@ begin
            SL.Free;
          end;
        end;
-    4..11, 28..32, 35:
+    4..11, 28..32, 35, 43:
       begin
         { Preferences. 4..10 and 28, 29: the nine pages with their cards
           closed, 24-prefs-<page>; 11: the Output page in the light theme;
-          30, 31, 32, 35: a page with one card open and in view,
+          30, 31, 32, 35, 43: a page with one card open and in view,
           24-prefs-<page>-<card> (the numbers are the ones the twelve pages
           of before had). prefs-fit.txt: the height each page needs with
           its cards closed. }
@@ -2737,6 +2814,7 @@ begin
             31: begin I := PREFS_RESAMPLER; Card := CARD_FILTER; end;
             32: begin I := PREFS_SYSTEM; Card := CARD_THREAD; end;
             35: begin I := PREFS_VOLUME; Card := CARD_RGSCAN; end;
+            43: begin I := PREFS_LIBRARY; Card := CARD_CUE; end;
             28, 29: I := AIndex - 28 + 7;
           else
             I := AIndex - 4;
@@ -3032,6 +3110,51 @@ begin
           AName := '52-folder-picker';
           Result := CreateFolderPickerDemo('Add a library folder');
         end;
+    41, 42:
+      begin
+        { the full screen view (as a 1280 x 720 screen shows it) and the mini
+          player, with the first track of the playlist or a made-up one }
+        SetTheme(tmDark, 0);
+        Ni := Default(TNowInfo);
+        Ni.HasTrack := True;
+        Ni.Title := 'Morning Over the Bridge';
+        Ni.Artist := 'The Example Quartet';
+        Ni.Album := 'First Light';
+        Ni.NextText := 'The Example Quartet - Second Street';
+        if (FPl.EntryCount > 1) and not FPl.IsDemo then
+        begin
+          Meta := ReadTrackMetadata(FPl.Entry(0).FilePath, True);
+          if Meta.Title <> '' then Ni.Title := Meta.Title;
+          if Meta.Artist <> '' then Ni.Artist := Meta.Artist;
+          if Meta.Album <> '' then Ni.Album := Meta.Album;
+          Ni.Cover := Meta.CoverData;
+          Ni.NextText := QueueTrackText(FPl.Entry(1).FilePath, @LibLookup);
+        end;
+        Ni.Source := 'FLAC  •  16 bit / 44.1 kHz';
+        if AIndex = 41 then
+        begin
+          AName := '53-full-screen';
+          Fs := TFullScreenForm.CreateView(Self);
+          Fs.KeepControls;
+          Fs.ShowInTaskBar := stDefault;
+          Fs.SetBounds(Left, Top, S(1280), S(720));
+          Fs.Meter.Active := True;
+          for I := 1 to 30 do Fs.Meter.SetLevels(0.16, 0.12);
+          View := Fs;
+        end
+        else
+        begin
+          AName := '54-mini-player';
+          View := TMiniPlayerForm.CreateView(Self);
+          View.FormStyle := fsNormal;
+          View.ShowInTaskBar := stDefault;
+          View.SetBounds(Left + S(40), Top + S(40), View.Width, View.Height);
+        end;
+        View.SetInfo(Ni);
+        View.SetPlaying(True);
+        View.SetPosition(84 / 372, '1:24', '6:12', True);
+        Result := View;
+      end;
   end;
 end;
 {$ENDIF}
@@ -3101,6 +3224,8 @@ begin
       VK_SPACE: if InEdit then Exit else PlayPause;
       VK_F1: MnHelp(nil);
       VK_F5: MnRefresh(nil);
+      VK_F11: MnFullScreen(nil);
+      VK_F12: MnMiniPlayer(nil);
       VK_MEDIA_PLAY_PAUSE: PlayPause;
       VK_MEDIA_STOP: StopPlayback;
       VK_MEDIA_NEXT_TRACK: NextTrack;

@@ -13,9 +13,11 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - Lossless: FLAC, WAV, AIFF and Apple Lossless (ALAC), and DSD in DSF and DFF files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
 - Lossy: MP3 and AAC (plain AAC, in M4A and .aac files).
 - Lossless files with more than two channels (5.1, for example) play as a stereo mix.
-- Cue files: an album stored as one file plays as its tracks, and never shows twice. The cue sheet may also be a tag inside a FLAC file.
+- Cue files: an album stored as one file plays as its tracks, and never shows twice. The cue sheet may also be a tag inside a FLAC file. Cue files of older rips in Cyrillic, Japanese, Chinese, Korean or other code pages are recognized.
 - Gapless playback, and Stop after current track.
 - A resampler you can leave off, or set up in detail (quality, phase, bandwidth, anti-aliasing).
+- PCM to DSD, for a DAC that treats DSD differently from PCM: all music can go out as DSD64 to DSD512.
+- A full screen view and a mini player.
 - ReplayGain (EBU R128) with a built-in scanner, and automatic headroom against clipping.
 - A five-band tone control that shows its curve.
 
@@ -41,6 +43,7 @@ Bit-perfect playback is the default, and the program shows when it isn't: the Si
 - **One calculation, one rounding:** Whatever changes the audio (volume, ReplayGain, tone control, resampler) is calculated in 64-bit floating point and rounded once, at the very end, with dither. A 16-bit file is never rounded back to 16 bits on the way.
 - **The resampler:** Own code, with a choice of linear, intermediate and minimum phase. Measured with test tones, what it adds stays below -150 dB at 24-bit precision and below -200 dB at the highest setting. Against libsoxr, a widely used resampler, the output agrees to within 0.001 dB in level.
 - **DSD:** Sent to the DAC unchanged, as native DSD or DoP. Converted to PCM only on request.
+- **PCM to DSD, with the numbers:** An option, not a promise of better sound: it adds no detail and is never bit-perfect. What the converter adds between 20 Hz and 20 kHz is measured: noise at -118 dB for DSD64, -168 dB for DSD128 and below -200 dB from DSD256 on (16-bit audio: -98 dB, 24-bit: -146 dB), with no harmonics and no idle tones above it.
 - **No clipping:** With automatic headroom, an album whose peaks would not fit after resampling is lowered by exactly what it needs. Nothing is clipped and nothing is limited.
 
 ## What it doesn't do
@@ -79,7 +82,7 @@ Press F1 for the help.
 
 ### Artist biographies
 
-Artist Info shows the introduction of the artist's Wikipedia article, without any set-up. With a personal Last.fm API key the text comes from Last.fm, which knows more artists. A key is free: create an API account at [last.fm/api](https://www.last.fm/api) and paste the key into Preferences > System > Internet.
+Artist Info shows the introduction of the artist's Wikipedia article, without any set-up. With a Last.fm API key the text comes from Last.fm, which knows more artists. Since December 2026 Last.fm gives biographies only to keys whose owner has a Pro subscription (paid); with one, create an API account at [last.fm/api](https://www.last.fm/api) and paste the key into Preferences > System > Internet. A key without Pro gets Wikipedia's text.
 
 ## Support
 

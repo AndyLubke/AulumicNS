@@ -80,6 +80,14 @@ type
     DownmixFrom    : Integer;
     DownmixBits    : Integer;   // the bit depth of that source
     DownmixDB      : Double;
+    // PCM converted to DSD: DoP (or NativeDsd) is set as for a DSD file - the
+    // device gets DSD -, but the source is PCM and volume, tone control and
+    // headroom act on it before the conversion
+    PcmToDsd       : Boolean;
+    // > 0: the device refused a DSD rate PCM was to be converted to; the
+    // highest one it was then given, as a multiple of 44.1 kHz, plus 1
+    // (1 = it plays as PCM)
+    PcmToDsdCap    : Integer;
   end;
 
   TRateArray = array of Integer;  // sample rates (TargetRateChoices)
@@ -151,6 +159,14 @@ function SampleRateFamily(ARate: Integer): Integer;
 // offer a rate the settings do not take. AFamily: any rate of the family
 // (SampleRateFamily decides).
 function TargetRateChoices(AFamily: Integer): TRateArray;
+// The same without the DSD rates (for a place that offers PCM only)
+function PcmTargetChoices(AFamily: Integer): TRateArray;
+// A target rate that means "convert to DSD": DSD64 (2822400) or a multiple
+function IsDsdTargetRate(ARate: Integer): Boolean;
+// Its multiple of 44.1 kHz (64, 128, ...; 0 for a PCM rate)
+function DsdTargetMultiple(ARate: Integer): Integer;
+// A target rate as it is shown: "176.4 kHz", "DSD256"
+function TargetRateName(ARate: Integer): string;
 
 // The rate a file below 44.1 kHz is raised to when the device does not take
 // its rate: 48 kHz or 44.1 kHz, the one it goes into a whole number of times
@@ -396,6 +412,37 @@ begin
     for I := Low(TARGET_RATE_44_OPTIONS) to High(TARGET_RATE_44_OPTIONS) do
       Result[I - Low(TARGET_RATE_44_OPTIONS)] := StrToInt(TARGET_RATE_44_OPTIONS[I].DataStr);
   end;
+end;
+
+function PcmTargetChoices(AFamily: Integer): TRateArray;
+var
+  All: TRateArray;
+  I: Integer;
+begin
+  Result := nil;
+  All := TargetRateChoices(AFamily);
+  for I := 0 to High(All) do
+    if not IsDsdTargetRate(All[I]) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := All[I];
+    end;
+end;
+
+function IsDsdTargetRate(ARate: Integer): Boolean;
+begin
+  Result := (ARate >= 2822400) and (ARate mod 2822400 = 0);
+end;
+
+function DsdTargetMultiple(ARate: Integer): Integer;
+begin
+  if IsDsdTargetRate(ARate) then Result := ARate div 44100 else Result := 0;
+end;
+
+function TargetRateName(ARate: Integer): string;
+begin
+  if IsDsdTargetRate(ARate) then Result := 'DSD' + IntToStr(ARate div 44100)
+  else Result := FormatRateKHz(Cardinal(ARate));
 end;
 
 end.

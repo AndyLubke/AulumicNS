@@ -85,8 +85,11 @@ procedure GenerateAndCacheThumbnail(var Meta: TAudioMetadata;
 // Returns True ONLY if AFilePath decoded cleanly and is verified as a valid JPEG on disk.
 function DownscaleImageFile(const AFilePath: string; MaxDim: Integer): Boolean;
 
-// ReplayGain Tag Extractor
+// ReplayGain Tag Extractor: the first of TargetKeys (';'-separated) with a
+// number, in dB; 0 without one
 function ExtractReplayGain(const AllTags, TargetKeys: string): double;
+// the same, telling a missing value from one of 0 dB
+function FindReplayGain(const AllTags, TargetKeys: string; out AValue: Double): Boolean;
 
 implementation
 
@@ -1160,6 +1163,11 @@ end;
 // 3. Clamps parsed values to [-60.0 .. +24.0] and rejects NaN / Infinite.
 // =============================================================================
 function ExtractReplayGain(const AllTags, TargetKeys: string): double;
+begin
+  if not FindReplayGain(AllTags, TargetKeys, Result) then Result := 0.0;
+end;
+
+function FindReplayGain(const AllTags, TargetKeys: string; out AValue: Double): Boolean;
 var
   UpperTags, UpperKeys, Key, NumStr: string;
   KeyStart, KeyEnd, KeyLen, TagsLen: Integer;
@@ -1169,7 +1177,8 @@ var
   C, PrevC: Char;
   HasDigits: Boolean;
 begin
-  Result := 0.0;
+  Result := False;
+  AValue := 0.0;
   if (AllTags = '') or (TargetKeys = '') then
     Exit;
 
@@ -1264,8 +1273,8 @@ begin
           if (Pos(TAG_R128_PREFIX, Key) = 1) and (Pos('GAIN', Key) > 0) then
             ParsedVal := (ParsedVal / 256.0) + 5.0;
 
-          Result := EnsureRange(ParsedVal, -60.0, 24.0);
-          Exit;
+          AValue := EnsureRange(ParsedVal, -60.0, 24.0);
+          Exit(True);
         end;
       end;
     end;

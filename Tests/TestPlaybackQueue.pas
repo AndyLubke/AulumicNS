@@ -586,11 +586,14 @@ begin
   for I := Low(TARGET_RATE_44_OPTIONS) to High(TARGET_RATE_44_OPTIONS) do
   begin
     Rate := StrToInt(TARGET_RATE_44_OPTIONS[I].DataStr);
+    { (a DSD rate is a target of both families and says nothing of one) }
+    if IsDsdTargetRate(Rate) then Continue;
     AssertEquals('44.1 kHz option ' + IntToStr(Rate), RATE_FAMILY_44K, SampleRateFamily(Rate));
   end;
   for I := Low(TARGET_RATE_48_OPTIONS) to High(TARGET_RATE_48_OPTIONS) do
   begin
     Rate := StrToInt(TARGET_RATE_48_OPTIONS[I].DataStr);
+    if IsDsdTargetRate(Rate) then Continue;
     AssertEquals('48 kHz option ' + IntToStr(Rate), RATE_FAMILY_48K, SampleRateFamily(Rate));
   end;
 end;
@@ -659,14 +662,18 @@ begin
     AssertEquals('48 kHz choice ' + IntToStr(I),
       StrToInt(TARGET_RATE_48_OPTIONS[Low(TARGET_RATE_48_OPTIONS) + I].DataStr), Rates[I]);
 
-  // Any rate of the family gives its list; the menu's highest rate is the
-  // preferences' highest (it offered 1411.2 / 1536 kHz before)
+  // Any rate of the family gives its list; the highest PCM rate is the
+  // preferences' highest, and the DSD rates follow it in both lists
   Rates := TargetRateChoices(192000);
   AssertEquals('From 192 kHz: first', 48000, Rates[0]);
-  AssertEquals('From 192 kHz: last', 768000, Rates[High(Rates)]);
+  AssertEquals('From 192 kHz: last', 22579200, Rates[High(Rates)]);
+  Rates := PcmTargetChoices(192000);
+  AssertEquals('From 192 kHz: the last PCM rate', 768000, Rates[High(Rates)]);
   Rates := TargetRateChoices(88200);
   AssertEquals('From 88.2 kHz: first', 44100, Rates[0]);
-  AssertEquals('From 88.2 kHz: last', 705600, Rates[High(Rates)]);
+  AssertEquals('From 88.2 kHz: last', 22579200, Rates[High(Rates)]);
+  Rates := PcmTargetChoices(88200);
+  AssertEquals('From 88.2 kHz: the last PCM rate', 705600, Rates[High(Rates)]);
 end;
 
 procedure TTestSampleRateFamily.ChoicesStayInTheirFamily;
@@ -674,7 +681,7 @@ var
   Rates: TRateArray;
   I: Integer;
 begin
-  Rates := TargetRateChoices(RATE_FAMILY_44K);
+  Rates := PcmTargetChoices(RATE_FAMILY_44K);
   for I := 0 to High(Rates) do
   begin
     AssertEquals('44.1 kHz family ' + IntToStr(Rates[I]), RATE_FAMILY_44K, SampleRateFamily(Rates[I]));
@@ -682,7 +689,7 @@ begin
       AssertTrue('44.1 kHz ascending at ' + IntToStr(I), Rates[I] > Rates[I - 1]);
   end;
 
-  Rates := TargetRateChoices(RATE_FAMILY_48K);
+  Rates := PcmTargetChoices(RATE_FAMILY_48K);
   for I := 0 to High(Rates) do
   begin
     AssertEquals('48 kHz family ' + IntToStr(Rates[I]), RATE_FAMILY_48K, SampleRateFamily(Rates[I]));

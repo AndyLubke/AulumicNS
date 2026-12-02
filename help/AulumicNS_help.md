@@ -58,8 +58,10 @@ Both skip the Windows mixer, so neither changes the audio.
 - **Classical music:** The movements of a work are grouped under the name of the work, and the library can be browsed by composer.
 - **Tools:** A ReplayGain scanner (EBU R128), a check of the tags for things that don't agree, a booklet viewer, a cover viewer, artist biographies and pictures, and a five-band tone control.
 - **Resampling:** Optional, with linear, intermediate or minimum phase filters. With Headroom set to Automatic, an album whose peaks wouldn't fit after resampling is lowered just far enough.
+- **PCM to DSD:** Optional. PCM files, and DSD files converted to PCM, can go to the DAC as DSD64 to DSD512.
 - **Playback priority:** Windows is asked to give the audio priority, so dropouts are less likely when the PC is busy.
 - **Look and feel:** Dark and light theme (or follow Windows), six accent colours, icons that stay sharp at every screen scaling, and one text size for all windows.
+- **Full screen and mini player:** Now Playing over the whole screen, for a TV across the room, and a small player that stays on top of other programs.
 - **Touch screens:** Swipe to scroll the library, the playlist, the help and Preferences, and to turn the pages of a booklet.
 
 While Aulumic plays, it has the device to itself: the browser and the sounds of Windows stay silent on that device.
@@ -78,6 +80,7 @@ Aulumic plays music files from local and network drives; there's no internet rad
   - **Inside a FLAC file:** A cue sheet stored in the tag CUESHEET of a FLAC file works the same way. A cue file beside the FLAC file comes first.
   - **Never twice:** Each music file appears once, as itself or as its tracks. A cue file that names one file per track is ignored.
   - **Tags:** Title, artist and track number come from the cue sheet; Properties can't edit them.
+  - **Older cue files:** A cue file that isn't Unicode is read in its own code page: Western, Central European, Cyrillic, Japanese, Chinese or Korean. Preferences > Library > Cue files sets one by hand.
   - **ReplayGain:** Values in the cue sheet are used; the scanner leaves these tracks out.
   - **DSD:** DSD files aren't split.
 - **M4A files:** Hold Apple Lossless or AAC; both play.
@@ -97,7 +100,7 @@ From top to bottom; the numbers are those in the picture:
 - **Now playing:** The Cover Art Viewer, Artist Info, the Booklet Viewer, the Signal Path and Favourite for the playing track: what a click in the Now Playing banner does, without the mouse.
 - **Library:** Search, refresh, rescan and the library folders.
 - **Playlist:** New playlist, the Playlist Manager, import and export, expand or collapse all albums, remove dead items and clear the playlist.
-- **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles.
+- **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles. Below them: Full screen and Mini player.
 - **Tools:** Properties, Calculate ReplayGain for the library, Check tag consistency of the library, the log and the Debug Play Queue. The two library tools work on the whole library; for a selection they're in the right-click menus.
 - **Below these:** Preferences, Help, About and Quit.
 - **About:** Check for updates asks GitHub for the latest version and, when there's a newer one, offers to open its download page.
@@ -183,6 +186,30 @@ While typing in the search bar, the library shows only what matches, with the al
 - **Where the work comes from:** From the Work field of the tags (see Properties). Without it, from the titles, when two or more tracks in a row begin with the same text and a colon.
 - **Select work:** In the right-click menu of a track, it selects all tracks of its work, to play, rate or add them together.
 - **Switching it off:** Work headings in the playlist's View menu. The flat list never has these headings.
+
+# Full screen and mini player
+
+![The full screen view](53-full-screen)
+
+Two other views of what plays: one for a screen across the room, one that takes little room on the desktop.
+
+## Full screen
+
+- **Opening and leaving:** F11 or Main menu > View > Full screen. Escape, F11 or the button with the four corners at the top right go back to the main window.
+- **Peak meter:** Shown when Peak meter is on in Main menu > View.
+- **Controls:** The seek bar and the buttons for previous, play / pause and next. The buttons and the pointer go after three seconds without the mouse and come back when it moves.
+- **Keys:** The playback keys work as in the main window: Space, Ctrl with the arrow keys, Ctrl+M and the media keys.
+- **Closing Aulumic:** The power button in the top right corner, Ctrl+Q or Alt+F4. Closed in full screen, Aulumic starts in full screen.
+
+## Mini player
+
+![The mini player](54-mini-player)
+
+- **Opening and leaving:** F12, Main menu > View > Mini player or the button left of Preferences in the title bar. Escape, F12, the button with the four corners or a double click on the cover bring it back.
+- **On top:** The mini player stays above other programs. Drag it by its surface; it opens where it was the last time.
+- **Controls:** The seek bar, the buttons for previous, play / pause and next, and the volume.
+- **Closing:** The cross closes Aulumic.
+
 # Signal Path
 
 Click the Signal path badge in the banner to see every stage between the file and the DAC. A stage that changes the signal is amber and has a dot at its icon.
@@ -193,7 +220,7 @@ Click the Signal path badge in the banner to see every stage between the file an
 - **Amber:** The stage changes the signal (for example ReplayGain, the tone control, the resampler or a volume below 100 %).
 - **Grey:** The source file and the output device.
 
-The stages are the source file, the decoder or the DSD transport (DoP, native DSD or DSD to PCM), the downmix of a file with more than two channels, ReplayGain, the tone control, the resampler, the volume, dither or the bit depth, warnings such as clipping or dropouts, and the output format the device accepted. When the summary at the top says **Bit-perfect**, the DAC gets the file's samples unchanged.
+The stages are the source file, the decoder or the DSD transport (DoP, native DSD or DSD to PCM), the downmix of a file with more than two channels, ReplayGain, the tone control, the resampler, the conversion of PCM to DSD, the volume, dither or the bit depth, warnings such as clipping or dropouts, and the output format the device accepted. When the summary at the top says **Bit-perfect**, the DAC gets the file's samples unchanged.
 
 # Keyboard shortcuts
 
@@ -222,6 +249,8 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **Main menu:** `F10` or `Alt`
 - **Search:** `Ctrl + F`
 - **Library as tree or album tiles:** `Ctrl + G`
+- **Full screen on / off:** `F11`
+- **Mini player on / off:** `F12`
 - **Switch between library and playlist:** `Ctrl + Tab`
 - **Add files:** `Ctrl + O`
 - **Preferences:** `Ctrl + P`
@@ -240,6 +269,12 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **OK / Save:** `Enter`
 - **Cancel / Close:** `Esc`
 
+## Shortcuts in text fields
+
+- **Cut / copy / paste:** `Ctrl + X` / `Ctrl + C` / `Ctrl + V`
+- **Select all:** `Ctrl + A`
+- **Menu:** Right-click, `Shift + F10` or the menu key: Cut, Copy, Paste, Delete and Select all
+
 ## Shortcuts in the Playlist Manager
 
 - **New playlist:** `Ctrl + N`
@@ -254,6 +289,7 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **Reload from online sources:** `F5` (not while editing; a chosen picture and an edited biography are kept)
 - **Choose artist picture:** `Ctrl + O`
 - **Paste artist picture:** `Ctrl + V`
+- **Copy artist picture:** `Ctrl + Shift + C`
 - **Remove artist picture:** `Del` (asks first; not while editing)
 - **Close:** `Esc` (changes are saved automatically)
 
@@ -297,7 +333,13 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 - **Repair:** Rebuilds the library from scratch, including all album thumbnails. Try it when tracks are missing or the library looks wrong.
 - **Watch the library folders:** New and changed files show up in the library by themselves a few seconds later. Network folders aren't watched; press Rescan (Ctrl+F5) for those.
 - **Auto-scan on startup:** Checks the library for changes at every start.
+
+### Card: Cue files
+
+![The Cue files card, open](24-prefs-0-cue)
+
 - **Read cue files:** An album stored as one music file with a cue file beside it, or with a cue sheet inside a FLAC file, shows as separate tracks. When it's off, such a file is one long track. Changing it reads the library folders again.
+- **Code page of cue files:** For cue files that aren't Unicode, as older rips often have. Automatic finds the code page of each file. Choose one when the titles of such cue files show wrong letters; it then applies to all of them. Changing it reads those cue files again.
 
 ## 2. Appearance page
 
@@ -344,7 +386,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 
 ![Preferences: DSD](24-prefs-4)
 
-- **Play DSD natively:** Sends DSD to the DAC as DSD: over WASAPI packed as DoP, over ASIO as native DSD when the driver supports it (otherwise as DoP). When it is off, DSD is converted to PCM. A DSD file with more than two channels is always converted, since it is mixed to stereo.
+- **Play DSD natively:** Sends DSD to the DAC as DSD: over WASAPI packed as DoP, over ASIO as native DSD when the driver supports it (otherwise as DoP). When it is off, DSD is converted to PCM; with a DSD rate as the resampler's target it goes on to the DAC as DSD of that rate (see PCM to DSD on the Resampler page). A DSD file with more than two channels is always converted, since it is mixed to stereo.
 - **DSD low-pass:** Applies a low-pass filter when DSD is converted to PCM.
 - **DSD gain:** The level of DSD converted to PCM. `+0.0 dB` keeps the original level; `+6.0 dB` brings DSD closer to the level of FLAC and WAV files. Loud passages can then exceed full scale; Headroom set to Automatic (Volume page) lowers the album just as far as needed.
 - **DSD buffer size:** How much DSD audio is buffered ahead when DSD goes to the DAC as DSD (DoP, or native over ASIO). A dropout there is a pop, so it needs more than PCM.
@@ -354,9 +396,21 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 ![Preferences: Resampler](24-prefs-5)
 
 - **Enable PCM resampling:** Resamples PCM audio with the built-in resampler. Turn it off for bit-perfect playback.
-- **Target rate for 44.1 kHz / 48 kHz:** The output rate for all files of the 44.1 kHz family (44.1, 88.2, 176.4 kHz ...) and of the 48 kHz family (48, 96, 192 kHz ...). Only whole multiples are offered. A file below 44.1 kHz follows the 44.1 kHz setting.
+- **Target rate for 44.1 kHz / 48 kHz:** The output rate for all files of the 44.1 kHz family (44.1, 88.2, 176.4 kHz ...) and of the 48 kHz family (48, 96, 192 kHz ...). Only whole multiples are offered, and the DSD rates DSD64 to DSD512: with one of those, the music goes to the DAC as DSD (see PCM to DSD below). A file below 44.1 kHz follows the 44.1 kHz setting.
 - **Exclude:** Sample rates that are never resampled.
-- **Exclude DSD from resampling:** DSD converted to PCM is not resampled afterwards.
+- **Exclude DSD from resampling:** DSD converted to PCM is not resampled afterwards, and not converted to DSD again.
+
+### PCM to DSD
+
+With DSD64, DSD128, DSD256 or DSD512 as the target rate, PCM is resampled to 352.8 kHz and then converted to a 1-bit DSD stream. Over ASIO it goes out as native DSD, over WASAPI as DoP.
+
+- **What it is for:** A DAC that treats DSD differently from PCM then gets all music as DSD. The conversion adds no detail and is never bit-perfect; whether it sounds different depends on the DAC. The figures are in Audio concepts.
+- **Level:** PCM at full scale comes out 6 dB below the highest DSD level, as on an SACD. Peaks up to 1.5 dB above PCM full scale reach the DSD stream whole: the converter has room for them. Headroom set to Automatic lowers an album only when its peaks go higher.
+- **Volume, ReplayGain and tone control:** Work as for PCM; they are applied before the conversion.
+- **Excluded rates:** Sample rates under Exclude stay PCM.
+- **DSD files:** With Play DSD natively and Exclude DSD from resampling both off, a DSD file is converted to PCM and on to the DSD rate chosen. The banner then says "DSD to DSD".
+- **A rate the DAC refuses:** The next lower DSD rate is tried, then PCM. The status line says so.
+- **Processor load:** DSD512 needs more processing power. If the sound stutters, choose a lower rate.
 
 ### Card: Quality and filter
 
@@ -388,7 +442,7 @@ These settings apply while PCM resampling is on.
 
 ### How automatic headroom works
 
-- **What it does:** Some albums come out above full scale after upsampling, after DSD is converted to PCM, or when more than two channels are mixed to stereo, and would clip. The peaks are measured during playback, and the album is lowered just as far as its highest peak needs. Nothing is clipped or limited.
+- **What it does:** Some albums come out above full scale after upsampling (on the way to DSD too), after DSD is converted to PCM, or when more than two channels are mixed to stereo, and would clip. The peaks are measured during playback, and the album is lowered just as far as its highest peak needs. Nothing is clipped or limited.
 - **Per album:** All tracks of an album get the same level. The peak is remembered, so the next time the album starts at the right level.
 - **Never touched:** Quiet albums and bit-perfect playback.
 - **Where it is shown:** The signal path shows what is taken off, for example `Headroom -0.8 dB`.
@@ -418,8 +472,8 @@ These settings help Windows give audio playback priority over other tasks. Leave
 ### Card: Internet
 
 - **Check for updates at start:** Asks GitHub once at every start whether a newer version is available. When there is one, a box offers to open its download page; Skip this version keeps the box away until a later version is released. Off by default.
-- **Last.fm API key:** Optional. Without a key Artist Info takes its biographies from Wikipedia; with a personal key from Last.fm, which knows more artists. Aulumic has no key built in.
-  - **Getting one:** It's free. Create an API account at last.fm/api and paste its "API key" into this field.
+- **Last.fm API key:** Optional. Without a key Artist Info takes its biographies from Wikipedia; with a key from Last.fm, which knows more artists. Aulumic has no key built in.
+  - **Getting one:** Last.fm gives biographies only to keys whose owner has a Pro subscription (paid). With one, create an API account at last.fm/api and paste its "API key" into this field. A key without Pro gets Wikipedia's text.
   - **From a file:** A file `LastFmKey.txt` with a key in it can be put next to `AulumicNS.exe`. While no key is entered here, Aulumic takes the key from that file at start and keeps it, so the file is only needed once.
 
 ## 9. Shortcuts page
@@ -576,7 +630,7 @@ Each of the five bands (bass, low mid, mid, high mid and treble) has its own fre
 - {6} **Width:** How wide a middle band works around its frequency; click the word under the frequency to change it: Narrow (about one octave), Normal (about two) or Wide (about three). Bass and treble have no width.
 - {7} **Gain:** Up to ±10.0 dB per band; 0 dB leaves a band out. Scroll the mouse wheel over a slider, or use the arrow keys when it has the focus.
 
-When DSD goes out as DSD, the tone control and the volume control don't apply.
+When a DSD file goes out as DSD, the tone control and the volume control don't apply. They do apply to music converted to DSD (Preferences > Resampler).
 
 # ReplayGain scanner
 
@@ -648,10 +702,10 @@ Artist Info shows a biography and a picture of an artist. To open it, click an a
 ![Artist Info](41-artist-info)
 
 - **Sources:** The information comes from Last.fm, Wikipedia and TheAudioDB; the artist's name is sent to these services. What comes back is kept in the Data folder, so it's there at once next time.
-- **Biography:** The introduction of the artist's English Wikipedia article, or Last.fm's text when a free Last.fm API key is entered in Preferences > System > Internet. The line under the text names the source; a click on it opens that page.
+- **Biography:** The introduction of the artist's English Wikipedia article, or Last.fm's text when the API key of a Last.fm Pro account is entered in Preferences > System > Internet. The line under the text names the source; a click on it opens that page.
 
 - **Edit (F2):** Edit the biography; it is saved automatically.
-- **Picture (Ctrl+O):** Choose a picture, drop an image file on the window, or paste one with Ctrl+V. Remove (Del) deletes it.
+- **Picture (Ctrl+O):** Choose a picture, drop an image file on the window, or paste one with Ctrl+V. Remove (Del) deletes it. Right-click the picture for these and for Copy picture (Ctrl+Shift+C), which puts it on the clipboard for other programs.
 - **Search the web:** Opens a web search for the artist (and starts editing, so text can be pasted).
 - **Refresh (F5):** Reloads the information from the online sources. A chosen picture and an edited biography are kept; to get the online version back, remove the picture or empty the biography, then press F5.
 
@@ -691,6 +745,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
   - **Minimum phase:** No pre-ringing; the ringing moves to just after the sound, where it is usually considered less audible.
   - **Intermediate phase:** Halfway between the two.
 - **Downmix:** A file with more than two channels is mixed to stereo: the front channels at full level, the centre and the surround channels 3 dB lower into their side, and the subwoofer channel left out.
+- **PCM to DSD:** DSD has one bit per sample at a very high rate. The converter (a delta-sigma modulator) moves the error of that one bit out of the audible range to the frequencies above it, where the DAC filters it away; a higher DSD rate leaves more room for that. The stream holds the same music as the PCM it was made from: nothing is added, and the output is never bit-perfect.
 
 ## Volume and dynamics
 
@@ -709,6 +764,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 - **Rounding:** Once, at the end, with dither, and only when a stage changed the samples.
 - **Resampler:** Measured with test tones, images and aliasing stay below -150 dB at 24-bit precision, and below -200 dB at 32-bit precision. The level in the pass band is right to within 0.001 dB.
 - **DSD to PCM:** What the conversion folds back into the audible range lies below -165 dBFS, measured on recordings.
+- **PCM to DSD:** The converter's noise between 20 Hz and 20 kHz lies at -118 dB for DSD64, at -168 dB for DSD128 and below -200 dB for DSD256 and DSD512, relative to PCM at full scale. For comparison, 16-bit audio has its noise at -98 dB and 24-bit audio at -146 dB. No harmonics and no idle tones rise above that noise.
 - **Tone control:** The error of its filters lies below -230 dBFS. For comparison, the last bit of a 32-bit DAC is at -186 dBFS.
 - **Automatic headroom:** Lowers the level; never clips and never limits.
 
@@ -761,7 +817,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 - **Operating system:** Windows 10 or Windows 11 (64-bit).
 - **Graphics:** Any graphics card with a Windows 10 driver.
-- **Processor (CPU):** Any 64-bit (x86-64) dual-core processor. Resampling at the highest quality and DSD-to-PCM conversion at high rates need more processing power.
+- **Processor (CPU):** Any 64-bit (x86-64) dual-core processor. Resampling at the highest quality, DSD-to-PCM conversion at high rates and PCM to DSD at DSD512 need more processing power.
 - **Memory (RAM):** 4 GB.
 - **Screen resolution:** 1280 x 720.
 
