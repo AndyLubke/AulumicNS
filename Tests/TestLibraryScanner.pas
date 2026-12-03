@@ -45,15 +45,46 @@ type
     procedure FirstScanFindsEveryFile;
     procedure RefreshNoticesAddedChangedAndDeletedFiles;
     procedure RefreshWithoutChangesReportsNoChanges;
+    procedure AfterTheClocksChangeNothingIsReadAgain;
+    procedure AFileThatCannotBeReadIsNotStoredBlank;
+    procedure AWatchedFolderThatGoesLeavesTheOthersWatched;
+    procedure ClosingDuringAScanOnASilentDriveDoesNotWait;
+    procedure AFileLeftAsideByATagSaveComesBack;
+    procedure ALeftoverBesideItsFileIsLeftAlone;
+    procedure AFileOfASaveAtWorkIsNotTouched;
     procedure FullRebuildRereadsUnchangedFiles;
     procedure ARebuildFillsTheWorksOfAnOlderLibrary;
     procedure ReplayGainNeedsAnAlbumGainOnlyWithAnAlbumTag;
+    procedure TheStatisticsFollowTagsChangedElsewhere;
   end;
 
 implementation
 
 uses
-  DateUtils, uLibraryDatabase, uAppConsts, uAppStrings, uDbStore, TestHelpers;
+  DateUtils, uLibraryDatabase, uAppConsts, uAppStrings, uDbStore, uLibraryWatcher, TestHelpers,
+  AuAudioTypes, uDriveKeepAlive, basetag, AuLog, uUserStatsManager;
+
+var
+  { a drive that does not answer: a file under BlockUnder does not open while
+    BlockOn (at most 8 s, so a wait without a limit ends as a failure, not as
+    a test that never returns) }
+  BlockUnder: string = '';
+  BlockOn: Boolean = False;
+  BlockEntered: LongInt = 0;
+
+function SilentDriveOpen(const AFileName: string; AMode: Word; out AStream: TStream): Boolean;
+var
+  T0: QWord;
+begin
+  Result := False;
+  AStream := nil;
+  if (BlockUnder = '') or not SameText(Copy(AFileName, 1, Length(BlockUnder)), BlockUnder) then
+    Exit;
+  InterlockedIncrement(BlockEntered);
+  T0 := GetTickCount64;
+  while BlockOn and (GetTickCount64 - T0 < 8000) do
+    Sleep(5);
+end;
 
 { TTestLibraryScanner }
 
@@ -113,6 +144,144 @@ begin
   AssertEquals('OnScanDone once', Before + 1, FDoneCount);
 end;
 
+// The program is closed while the scanner reads a file on a drive that does
+// not answer: StopScan comes back after its limit, and the scanner, which
+// still uses the library's lock and records, is left behind until it ends
+procedure TTestLibraryScanner.ClosingDuringAScanOnASilentDriveDoesNotWait;
+var
+  T0: QWord;
+begin
+  BlockUnder   := FMusic;
+  BlockEntered := 0;
+  BlockOn      := True;
+  AuOpenFileHook := @SilentDriveOpen;
+  try
+    FLib.StartScan(False);
+    T0 := GetTickCount64;
+    while (BlockEntered = 0) and (GetTickCount64 - T0 < 10000) do
+      CheckSynchronize(10);
+    AssertTrue('The scan reads a file', BlockEntered > 0);
+    FLib.ScanStopWaitMs := 200;
+    T0 := GetTickCount64;
+    FLib.StopScan;
+    AssertTrue('StopScan came back within its limit', GetTickCount64 - T0 < 2000);
+    AssertTrue('The scanner is left behind', FLib.ScannerLeftBehind);
+    AssertFalse('No scan is running for the library', FLib.IsScanning);
+  finally
+    BlockOn := False;
+    AuOpenFileHook := nil;
+    BlockUnder := '';
+  end;
+  // the drive answers: the scanner ends, and the library can be freed in full
+  T0 := GetTickCount64;
+  while (FLib.ScannerLeftBehind or SetAsideThreadsRunning) and (GetTickCount64 - T0 < 10000) do
+    Sleep(10);
+  AssertFalse('The scanner has ended', FLib.ScannerLeftBehind);
+  AssertFalse('Nothing is left running', SetAsideThreadsRunning);
+end;
+
+function SizeOfFile(const AFile: string): Int64;
+var
+  SR: TSearchRec;
+begin
+  Result := -1;
+  if FindFirst(AFile, faAnyFile, SR) = 0 then
+  begin
+    Result := SR.Size;
+    SysUtils.FindClose(SR);
+  end;
+end;
+
+// A tag save that ended in the middle of its exchange leaves the music file
+// under its aside name and the new file under its temporary name: the scan
+// gives the old file its name back, reads it and leaves the new one alone
+procedure TTestLibraryScanner.AFileLeftAsideByATagSaveComesBack;
+var
+  Real, Aside, Temp: string;
+  Before, After: TTrackInfo;
+begin
+  RunScan;
+  Real  := FMusic + '\Album A\01 - One.wav';
+  Aside := TagAsideName(Real);
+  Temp  := TagTempName(Real);
+  AssertTrue('Found before', FLib.TryGetTrack(Real, Before));
+  AssertTrue('Moved aside', RenameFile(Real, Aside));
+  WriteTestWav(Temp, 44100);
+
+  AppLog.Clear;
+  RunScan;
+  AssertTrue('The file has its name again', FileExists(Real));
+  AssertFalse('Nothing is left under the aside name', FileExists(Aside));
+  AssertTrue('The temporary file is still there', FileExists(Temp));
+  AssertTrue('The track is in the library', FLib.TryGetTrack(Real, After));
+  AssertEquals('It is the old file', Before.FileSize, After.FileSize);
+  AssertEquals('Three tracks', 3, FLib.GetTrackCount);
+  AssertFalse('The temporary file is no track', HasTrack(Temp));
+  AssertTrue('The log names the file put back',
+    Pos('01 - One.wav" has its name again', AppLog.Lines.Text) > 0);
+  AssertTrue('The log names the temporary file',
+    Pos(ExtractFileName(Temp), AppLog.Lines.Text) > 0);
+
+  // nothing to do at the next scan
+  AppLog.Clear;
+  RunScan;
+  AssertFalse('No changes', FLastChange);
+  AssertEquals('Still three tracks', 3, FLib.GetTrackCount);
+  AssertEquals('Nothing put back again', 0, Pos('has its name again', AppLog.Lines.Text));
+
+  // a library that lost the track at an earlier scan gets it back as well
+  AssertTrue('Moved aside again', RenameFile(Real, Aside));
+  RunScan(True);
+  AssertTrue('Back after a rebuild', HasTrack(Real));
+  AssertEquals('Three tracks after the rebuild', 3, FLib.GetTrackCount);
+  DeleteFile(Temp);
+end;
+
+// With the file under its own name, a file a tag save left beside it is not
+// touched: it is no track, and the log names it
+procedure TTestLibraryScanner.ALeftoverBesideItsFileIsLeftAlone;
+var
+  Real, Aside: string;
+  T: TTrackInfo;
+begin
+  Real  := FMusic + '\Album A\01 - One.wav';
+  Aside := TagAsideName(Real);
+  WriteTestWav(Aside, 44100);
+
+  AppLog.Clear;
+  RunScan;
+  AssertTrue('The leftover is still there', FileExists(Aside));
+  AssertTrue('The file is still there', FLib.TryGetTrack(Real, T));
+  AssertEquals('The file was not replaced by the longer leftover', SizeOfFile(Real), T.FileSize);
+  AssertEquals('Three tracks', 3, FLib.GetTrackCount);
+  AssertFalse('The leftover is no track', HasTrack(Aside));
+  AssertEquals('Nothing put back', 0, Pos('has its name again', AppLog.Lines.Text));
+  AssertTrue('The log names the leftover', Pos(ExtractFileName(Aside), AppLog.Lines.Text) > 0);
+  DeleteFile(Aside);
+end;
+
+// While a tag save is at work on another thread, a file under an aside name
+// may be in the middle of its exchange: the scan renames and names nothing
+procedure TTestLibraryScanner.AFileOfASaveAtWorkIsNotTouched;
+var
+  Real, Aside: string;
+begin
+  Real  := FMusic + '\Album A\01 - One.wav';
+  Aside := TagAsideName(Real);
+  AssertTrue('Moved aside', RenameFile(Real, Aside));
+  AppLog.Clear;
+  InterlockedIncrement(TagSavesRunning);
+  try
+    RunScan;
+  finally
+    InterlockedDecrement(TagSavesRunning);
+  end;
+  AssertTrue('The file is still aside', FileExists(Aside));
+  AssertFalse('Nothing has its name', FileExists(Real));
+  AssertEquals('The log names nothing', 0, Pos(ExtractFileName(Aside), AppLog.Lines.Text));
+  AssertTrue('Moved back', RenameFile(Aside, Real));
+end;
+
 function TTestLibraryScanner.HasTrack(const APath: string): Boolean;
 var
   T: TTrackInfo;
@@ -145,6 +314,66 @@ begin
   AssertTrue('Three', FLib.TryGetTrack(FMusic + '\Album B\01 - Three.wav', T));
   AssertEquals('No album tag: the library''s placeholder', LBL_UNKNOWN_ALBUM, T.Album);
   AssertTrue('Without an album tag the track gain is all there is', T.HasReplayGain);
+end;
+
+// Another program changes the album tag of a rated file: the scan that reads
+// the new tags takes rating and plays along to the new key. A file of another
+// length under the same name is another recording and starts without them.
+procedure TTestLibraryScanner.TheStatisticsFollowTagsChangedElsewhere;
+var
+  One, Two: string;
+  Stats: TUserStatsManager;
+  T: TTrackInfo;
+  P: PUserTrackStats;
+  OldOne, OldTwo: string;
+begin
+  One := FMusic + '\Album A\01 - One.wav';
+  Two := FMusic + '\Album A\02 - Two.wav';
+  Stats := TUserStatsManager.Create(FDir + 'stats.adb');
+  UserStatsManager := Stats;
+  try
+    WriteTestWav(One, 88200);
+    AddWavId3Tag(One, ['TIT2', 'One', 'TPE1', 'The Artist', 'TALB', 'Album A']);
+    WriteTestWav(Two, 88200);
+    AddWavId3Tag(Two, ['TIT2', 'Two', 'TPE1', 'The Artist', 'TALB', 'Album A']);
+    RunScan;
+    AssertTrue('One found', FLib.TryGetTrack(One, T));
+    OldOne := T.PrimaryFingerprint;
+    AssertEquals('The key of One', 'the artist::album a::one', OldOne);
+    AssertTrue('Two found', FLib.TryGetTrack(Two, T));
+    OldTwo := T.PrimaryFingerprint;
+    Stats.SetRating(OldOne, 4);
+    Stats.LogPlay(OldOne);
+    Stats.LogPlay(OldOne);
+    Stats.SetRating(OldTwo, 3);
+
+    // One: the album title corrected, the same sound. Two: another recording.
+    WriteTestWav(One, 88200);
+    AddWavId3Tag(One, ['TIT2', 'One', 'TPE1', 'The Artist', 'TALB', 'Album A (Remastered)']);
+    FileSetDate(One, DateTimeToFileDate(IncMinute(Now, 5)));
+    WriteTestWav(Two, 44100 * 9);
+    AddWavId3Tag(Two, ['TIT2', 'Another song', 'TPE1', 'The Artist', 'TALB', 'Album A']);
+    FileSetDate(Two, DateTimeToFileDate(IncMinute(Now, 5)));
+    RunScan;
+    AssertTrue('Changes reported', FLastChange);
+
+    AssertTrue('One found again', FLib.TryGetTrack(One, T));
+    AssertEquals('The new key of One', 'the artist::album a (remastered)::one', T.PrimaryFingerprint);
+    P := Stats.PeekStatsOf(T.PrimaryFingerprint, T.FallbackFingerprint);
+    AssertNotNull('The statistics went with the new tags', P);
+    AssertEquals('The rating', 4, P^.Rating);
+    AssertEquals('The plays', 2, P^.PlayCount);
+
+    AssertTrue('Two found again', FLib.TryGetTrack(Two, T));
+    AssertEquals('The new key of Two', 'the artist::album a::another song', T.PrimaryFingerprint);
+    AssertNull('Another recording under the same name starts without statistics',
+      Stats.PeekStatsOf(T.PrimaryFingerprint, T.FallbackFingerprint));
+  finally
+    FreeAndNil(FLib);
+    UserStatsManager := nil;
+    Stats.IsDirty := False;
+    Stats.Free;
+  end;
 end;
 
 // The snapshot as a version without the Work field wrote it: without the
@@ -274,6 +503,117 @@ begin
   AssertTrue('New date read', After.LastModified <> Before.LastModified);
 end;
 
+{ Windows hands out a file's time in local time with the bias of TODAY: after
+  the clocks go forward every file looks one hour newer than it was at the
+  scan before. The stored times are moved one hour back to stand for that }
+procedure TTestLibraryScanner.AfterTheClocksChangeNothingIsReadAgain;
+const
+  FILES: array[0..2] of string = ('\Album A\01 - One.wav', '\Album A\02 - Two.wav', '\Album B\01 - Three.wav');
+var
+  T: TTrackInfo;
+  I: Integer;
+begin
+  RunScan;
+  for I := 0 to High(FILES) do
+  begin
+    AssertTrue('Found', FLib.TryGetTrack(FMusic + FILES[I], T));
+    FLib.SetReplayGainFlag(FMusic + FILES[I], T.HasReplayGain,
+      DateTimeToFileDate(IncHour(FileDateToDateTime(T.LastModified), -1)), T.FileSize);
+  end;
+  RunScan;
+  AssertFalse('One hour more and the same size: no change', FLastChange);
+
+  // a file that really changed: another size
+  WriteTestWav(FMusic + FILES[0], 44100);
+  RunScan;
+  AssertTrue('A changed file is still read', FLastChange);
+end;
+
+{ A file that is there but cannot be read during the scan (still being
+  copied, held by another program) must not become a track without tags that
+  later scans keep; and a file replaced by one with an older date and another
+  size is read again }
+procedure TTestLibraryScanner.AFileThatCannotBeReadIsNotStoredBlank;
+var
+  P: string;
+  Lock: TFileStream;
+  T: TTrackInfo;
+begin
+  RunScan;
+  P := FMusic + '\Album B\02 - Locked.wav';
+  WriteTestWav(P);
+  AddWavId3Tag(P, ['TIT2', 'Its title']);
+  Lock := TFileStream.Create(P, fmOpenRead or fmShareExclusive);
+  try
+    RunScan;
+  finally
+    Lock.Free;
+  end;
+  AssertFalse('Not stored while it could not be read', FLib.TryGetTrack(P, T));
+
+  { a file that opens but whose content the tag reader does not understand
+    is still listed (by its file name): it may play, and it must not vanish
+    from the library }
+  WriteFileBytes(FMusic + '\Album B\03 - Odd.wav', TBytes.Create(Ord('R'), Ord('I'), Ord('F'), Ord('X'), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12));
+  RunScan;
+  AssertTrue('A file the tag reader does not understand is listed',
+    FLib.TryGetTrack(FMusic + '\Album B\03 - Odd.wav', T));
+  DeleteFile(FMusic + '\Album B\03 - Odd.wav');
+  RunScan;
+  AssertTrue('Read at the next scan', FLib.TryGetTrack(P, T));
+  AssertEquals('With its tags', 'Its title', T.Title);
+
+  { the same file again, older and of another size }
+  WriteTestWav(P, 8000);
+  AddWavId3Tag(P, ['TIT2', 'An older version']);
+  FileSetDate(P, DateTimeToFileDate(IncDay(Now, -30)));
+  RunScan;
+  AssertTrue(FLib.TryGetTrack(P, T));
+  AssertEquals('An older file of another size is read again', 'An older version', T.Title);
+end;
+
+{ One of the library folders goes away (a USB disk unplugged, the folder
+  deleted): the others are still watched }
+procedure TTestLibraryScanner.AWatchedFolderThatGoesLeavesTheOthersWatched;
+var
+  A, B: string;
+  Roots: TStringList;
+  W: TLibraryWatcher;
+  T0: QWord;
+  Seen: Boolean;
+begin
+  A := FDir + 'WatchA';
+  B := FDir + 'WatchB';
+  ForceDirectories(A + '\Sub');
+  ForceDirectories(B);
+  Roots := TStringList.Create;
+  W := nil;
+  try
+    Roots.Add(A);
+    Roots.Add(B);
+    W := TLibraryWatcher.Create(Roots);
+    Sleep(300);
+    RemoveDir(A + '\Sub');
+    RemoveDir(A);
+    Sleep(500);
+    W.Discard;
+    WriteTestWav(B + '\new.wav');
+    Seen := False;
+    T0 := GetTickCount64;
+    while (not Seen) and (GetTickCount64 - T0 < 3000) do
+    begin
+      Sleep(50);
+      Seen := W.TakeChange(0);
+    end;
+    AssertTrue('A new file in the other folder is noticed', Seen);
+  finally
+    StopLibraryWatcher(W);
+    Roots.Free;
+    DeleteFile(B + '\new.wav');
+    RemoveDir(B);
+  end;
+end;
+
 procedure TTestLibraryScanner.RefreshWithoutChangesReportsNoChanges;
 begin
   RunScan;
@@ -330,14 +670,15 @@ begin
   AssertTrue('Found after loading', FLib.TryGetTrack(Path, T));
   AssertEquals('Old date added loaded', OLD_DATE_ADDED, T.DateAdded);
 
-  // Other content (96 kHz / 24 bit), but the old file date
+  // Other content (96 kHz / 24 bit) of another size, but the old file date
   OldAge := FileAge(Path);
   WriteTestWav(Path, 9600, 96000, 24);
   AssertEquals('Old file date restored', 0, FileSetDate(Path, OldAge));
 
   RunScan;
   AssertTrue('Found after the refresh', FLib.TryGetTrack(Path, T));
-  AssertEquals('A refresh keeps the stored record (same date)', 44100, T.SampleRate);
+  { another size: read again although the date is the old one }
+  AssertEquals('A refresh reads a file of another size again', 96000, T.SampleRate);
 
   FProgress := 0;
   RunScan(True);

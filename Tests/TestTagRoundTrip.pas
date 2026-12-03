@@ -48,6 +48,8 @@ type
     procedure FlacKeepsAudioAndBlocks;
     procedure FlacFieldsNotEditedKeepTheirBytes;
     procedure FlacEditedFieldIsWrittenAsUtf8;
+    procedure FlacPictureInFrontOfTheCommentsStays;
+    procedure FlacPicturesAroundTheCommentsStay;
     procedure Id3EmptyFrameDoesNotEndTheTag;
     procedure Id3EmptyFrameAtTheEnd;
     procedure Id3SeveralValuesAreKeptApart;
@@ -58,6 +60,7 @@ type
     procedure Id3UnsynchronisedTagIsNotSaved;
     procedure Id3DamagedTagIsNotSaved;
     procedure FlacWithATagInFront;
+    procedure FlacAlbumArtistWithASpaceIsRead;
     procedure RepairFindsTheFramesBehindTheDamage;
     procedure RepairWithNothingBehindTheDamage;
     procedure RepairOfSizesInTheWrongForm;
@@ -194,6 +197,16 @@ begin
     FlacAudio;
 end;
 
+// The data of a picture block: a front cover of ASize bytes that start with AMark
+function FlacPicture(AMark: AnsiChar; ASize: Integer): AnsiString;
+var
+  Data: AnsiString;
+begin
+  Data := #$FF#$D8#$FF + AMark + Audio(ASize - 4);
+  Result := BE32(3) + BE32(10) + 'image/jpeg' + BE32(0) + BE32(600) + BE32(600) + BE32(24) + BE32(0) +
+    BE32(Length(Data)) + Data;
+end;
+
 { ---- the test class ---- }
 
 procedure TTestTagRoundTrip.SetUp;
@@ -325,6 +338,53 @@ begin
   // a second save changes nothing more
   AssertEquals('Saved again', '', Retitle(F));
   AssertTrue('The same file after a second save', After = Bytes(F));
+end;
+
+procedure TTestTagRoundTrip.FlacPictureInFrontOfTheCommentsStays;
+var
+  F: string;
+  After: AnsiString;
+begin
+  // stream info, picture, comments, padding: the order some converters write
+  F := FDir + 'a.flac';
+  SaveBytes(F, 'fLaC' +
+    FlacBlock(0, False, StreamInfo) +
+    FlacBlock(6, False, FlacPicture('A', 700)) +
+    FlacBlock(4, False, CommentBlock(['TITLE=Old', 'ARTIST=A'])) +
+    FlacBlock(1, True, StringOfChar(#0, 1000)) +
+    FlacAudio);
+  AssertEquals('The picture is read', 1, PictureCount(F));
+  AssertEquals('The title is read', 'Old', Field(F, 'TITLE'));
+  AssertEquals('Saved', '', Retitle(F));
+  After := Bytes(F);
+  AssertEquals('The new title', 'New title', Field(F, 'TITLE'));
+  AssertEquals('The picture is still in the file', 1, PictureCount(F));
+  AssertTrue('The bytes of the picture', Has(After, #$FF#$D8#$FF'A' + Audio(696)));
+  AssertTrue('The other field', Has(After, 'ARTIST=A'));
+  AssertTrue('The audio is the end of the file',
+    Copy(After, Length(After) - Length(FlacAudio) + 1, Length(FlacAudio)) = FlacAudio);
+end;
+
+procedure TTestTagRoundTrip.FlacPicturesAroundTheCommentsStay;
+var
+  F: string;
+  After: AnsiString;
+begin
+  F := FDir + 'a.flac';
+  SaveBytes(F, 'fLaC' +
+    FlacBlock(0, False, StreamInfo) +
+    FlacBlock(6, False, FlacPicture('A', 700)) +
+    FlacBlock(4, False, CommentBlock(['TITLE=Old'])) +
+    FlacBlock(6, True, FlacPicture('B', 300)) +
+    FlacAudio);
+  AssertEquals('Both pictures are read', 2, PictureCount(F));
+  AssertEquals('Saved', '', Retitle(F));
+  After := Bytes(F);
+  AssertEquals('Both pictures are still in the file', 2, PictureCount(F));
+  AssertTrue('The first picture', Has(After, #$FF#$D8#$FF'A' + Audio(696)));
+  AssertTrue('The second picture', Has(After, #$FF#$D8#$FF'B' + Audio(296)));
+  AssertTrue('The first picture comes first',
+    Pos(AnsiString(#$FF#$D8#$FF'A'), After) < Pos(AnsiString(#$FF#$D8#$FF'B'), After));
 end;
 
 procedure TTestTagRoundTrip.FlacEditedFieldIsWrittenAsUtf8;
@@ -517,6 +577,19 @@ begin
   F := FDir + 'b.wav';
   WriteWav(F, Id3Tag(3, Frame23('TIT2', #0'Old'), 500), Audio(4000));
   AssertEquals('Padding is no damage', '', Retitle(F));
+end;
+
+// Some programs write the album artist as "ALBUM ARTIST"
+procedure TTestTagRoundTrip.FlacAlbumArtistWithASpaceIsRead;
+var
+  F: string;
+begin
+  F := FDir + 'a.flac';
+  SaveBytes(F, 'fLaC' +
+    FlacBlock(0, False, StreamInfo) +
+    FlacBlock(4, True, CommentBlock(['TITLE=Old', 'ARTIST=A Guest', 'ALBUM ARTIST=Various'])) +
+    FlacAudio);
+  AssertEquals('Various', ReadTrackMetadata(F, False, False, True).AlbumArtist);
 end;
 
 procedure TTestTagRoundTrip.FlacWithATagInFront;

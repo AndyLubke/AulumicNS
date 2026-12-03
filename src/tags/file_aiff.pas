@@ -206,6 +206,8 @@ begin
   try
     try
       fStream  := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
       FileSize := fStream.Size;
       if not IsAiffForm(fStream, FormSize) then
         Exit(False);
@@ -258,13 +260,13 @@ begin
             FTagTruncated := True;
           end;
           // From a stream of its own, so the tag is read from position 0
-          if TagCopy >= 10 then
+          if TagCopy >= 1 then
           begin
             TagMem := TMemoryStream.Create;
             try
               TagMem.CopyFrom(fStream, TagCopy);
               TagMem.Position := 0;
-              fTags.ReadFromStream(TagMem);
+              fTags.ReadFromChunk(TagMem);
             finally
               TagMem.Free;
             end;
@@ -305,7 +307,7 @@ begin
         end;
       end;
 
-      Result := True;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       on E: Exception do
         Result := False;
@@ -337,7 +339,12 @@ begin
 
   try
     try
-      Source := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // other programs may read the file while it is copied, not write to it
+      Source := AuOpenFile(FileName, fmOpenRead or fmShareDenyWrite);
+      // A file longer than a FORM can describe has sizes that wrapped: what
+      // its FORM names is only the start of the sound, so it is not rewritten
+      if Source.Size > MAX_FORM_SIZE + 8 then
+        Exit(False);
       if not IsAiffForm(Source, FormSize) then
         Exit(False);
       Source.Position := 8;
@@ -397,6 +404,16 @@ begin
       // Without its sound and its description the file would be lost
       if (not SawSound) or (not SawComm) then
         Exit(False);
+
+      // The FORM ends inside the header of a chunk: those bytes belong to
+      // something this code cannot take apart, so the file is not rewritten
+      // (a few zero bytes at the end of the FORM are nothing to lose)
+      while Source.Position < FormEnd do
+      begin
+        Pad := 0;
+        if (Source.Read(Pad, 1) < 1) or (Pad <> 0) then
+          Exit(False);
+      end;
 
       if Assigned(fTags) and ((fTags.Count > 0) or fTags.HasRawForWrite) then
       begin

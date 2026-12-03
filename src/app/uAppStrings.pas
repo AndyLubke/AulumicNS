@@ -32,6 +32,7 @@ const
   // 1. DIALOG TITLES (Prefix: TITLE_)
   // =========================================================================
   TITLE_ERROR                 = 'Error';
+  TITLE_FILE_IN_USE           = 'File in use';
   TITLE_PLAYBACK_ERROR        = 'Playback error';
   TITLE_CONFIRM_DELETE        = 'Confirm deletion';
   //TITLE_FILE_EXISTS           = 'File Already Exists';
@@ -163,6 +164,47 @@ const
   FMT_ERR_NAME_DUPLICATE      = 'The name "%s" already exists.' + sLineBreak + 'Please choose a different name.';
   FMT_ERR_PLAYEDIT_RESERVED   = '"%s" is a reserved system playlist name.' + sLineBreak + 'Please choose a different name.';
 
+  // A file of the program's own data that another program holds at the start
+  // (TMainForm.AskFileInUse): what the file is, then its path
+  FMT_MSG_FILE_IN_USE         = 'The %s cannot be opened because another program is using it:' + sLineBreak + sLineBreak +
+                                '%s' + sLineBreak + sLineBreak +
+                                'Nothing has been changed. Close the other program or wait a moment, then try again.';
+  FILE_IN_USE_LIBRARY         = 'library file';
+  FILE_IN_USE_STATS           = 'file with the ratings and play counts';
+  FILE_IN_USE_PLAYLISTS       = 'playlists file';
+  BTN_TRY_AGAIN               = 'Try again';
+  BTN_QUIT                    = 'Quit';
+  // The data folder at the start (uAppLifetime.CheckDataFolderAtStart): it
+  // cannot be written; another copy of the program is using it
+  TITLE_DATA_NOT_WRITABLE     = 'Data folder not writable';
+  FMT_MSG_DATA_NOT_WRITABLE   = 'Aulumic cannot write to its data folder:' + sLineBreak + sLineBreak +
+                                '%s' + sLineBreak + sLineBreak +
+                                'It can start with what the folder holds, but changes to the settings, the library, the ratings and the playlists will not be saved.';
+  BTN_START_ANYWAY            = 'Start anyway';
+  TITLE_DATA_IN_USE           = 'Data in use';
+  FMT_MSG_DATA_IN_USE         = 'Another copy of Aulumic is using this data folder:' + sLineBreak + sLineBreak +
+                                '%s' + sLineBreak + sLineBreak +
+                                'It was started by another Windows user or on another PC. Two copies would overwrite each other''s changes, so only one can use the folder at a time. Close the other copy, then try again.';
+  FMT_LOG_DATA_FOLDER         = '[Start-up] Data folder: %s (%s).';
+  LOG_DATA_FOLDER_PORTABLE    = 'next to the program';
+  LOG_DATA_FOLDER_ROAMING     = 'in the roaming folder: the program folder holds no data and cannot be written';
+  LOG_DATA_NOT_WRITABLE       = '[Start-up] The data folder cannot be written: nothing will be saved.';
+  LOG_DATA_IN_USE             = '[Start-up] The data folder is in use by another copy of the program.';
+  LOG_DATA_IN_USE_TOOL        = '[Start-up] The data folder is in use by another copy of the program; this test run goes on without its lock.';
+  LOG_DATA_LOCK_FAILED        = '[Start-up] The lock file of the data folder could not be made.';
+  // A save that failed: the note in the status line, the message at closing
+  // (TMainForm.CheckSaves, AskNotSaved)
+  SAVE_WHAT_LIBRARY           = 'The library';
+  SAVE_WHAT_STATS             = 'The ratings and play counts';
+  SAVE_WHAT_PLAYLISTS         = 'The playlists';
+  SAVE_WHAT_SETTINGS          = 'The settings';
+  FMT_STATUS_NOT_SAVED        = '%s could not be saved';
+  TITLE_NOT_SAVED             = 'Not saved';
+  FMT_MSG_NOT_SAVED           = 'These changes could not be saved:' + sLineBreak + sLineBreak +
+                                '%s' + sLineBreak +
+                                'Check that the disk has free space and that the file is not read-only or in use by another program, then try again. Closing anyway can lose these changes.';
+  FMT_MSG_NOT_SAVED_ITEM      = '- %s: %s' + sLineBreak + '  %s' + sLineBreak;
+  BTN_CLOSE_ANYWAY            = 'Close anyway';
   // For TMainForm.AppException
   FMT_ERR_UNEXPECTED          = 'An unexpected error occurred:' + sLineBreak + sLineBreak +
                                 '%s' + sLineBreak + sLineBreak +
@@ -542,8 +584,16 @@ const
   FMT_LOG_ENGINE_ERROR_DETAIL = '[Engine Fatal Error] Details: %s';
   FMT_LOG_DB_LOAD_FAILED      = '[Library Manager] Failed to load library database: %s';
   FMT_LOG_DB_BACKUP           = '[Library Manager] Original database preserved as "%s".';
+  FMT_LOG_DB_IN_USE           = '[Library Manager] The library database is in use by another program and was not read: %s';
+  FMT_LOG_STATS_IN_USE        = '[UserStats] The user stats database is in use by another program and was not read: %s';
+  FMT_LOG_PLAYLISTS_IN_USE    = '[Playlists] The playlists file is in use by another program and was not read: %s';
   LOG_DB_NOT_SAVED            = '[Library Manager] Database not saved: the previous database could not be loaded or backed up.';
   FMT_LOG_DB_SAVE_FAILED      = '[Library Manager] Failed to save database: %s';
+  FMT_LOG_DB_JOURNAL_FAILED   = '[Library Manager] A change could not be written to the journal and is in memory only: %s';
+  FMT_LOG_STATS_JOURNAL_FAILED = '[UserStats] A change could not be written to the journal and is in memory only: %s';
+  FMT_LOG_PLAYLISTS_JOURNAL_FAILED = '[Playlists] A change could not be written to the journal and is in memory only: %s';
+  FMT_LOG_SETTINGS_SAVE_FAILED = '[Settings] Failed to save the settings: %s';
+  FMT_LOG_NOT_SAVED_AT_CLOSE  = '[Close] Could not be saved: %s';
   LOG_DB_REPAIR_STARTED       = '[Library Manager] Database repair started.';
   LOG_DB_SCAN_STARTED         = '[Library Manager] Database scan started.';
   FMT_LOG_REASON_DRIVE_MISSING = 'drive "%s" not found: disconnected, or its drive letter changed';
@@ -552,18 +602,29 @@ const
                                 'It was skipped and its library entries were kept. Rescan when the folder is available again.';
   FMT_LOG_LIB_ROOT_OFFLINE    = '[Library Manager] Library folder "%s" is not available (%s). ' +
                                 'It was skipped and its library entries were kept.';
+  FMT_LOG_LIB_ASIDE_BACK      = '[Library Manager] A tag save was interrupted before it had ended: the file "%s" has its name again.';
+  FMT_LOG_LIB_ASIDE_FAILED    = '[Library Manager] A tag save was interrupted before it had ended, and "%s" could not get its own name back. ' +
+                                'The track is missing in the library until the file is renamed.';
+  FMT_LOG_LIB_ASIDE_LEFT      = '[Library Manager] A tag save left the file "%s" behind. It is no track of the library and is never deleted by the program.';
+  FMT_LOG_LIB_ASIDE_MORE      = '[Library Manager] %d more files left behind by tag saves are not listed.';
   LOG_LIB_SCAN_ABORTED        = '[Library Manager] The scan was aborted by an unexpected error. ' +
                                 'The existing library was kept unchanged; please rescan.';
   FMT_LOG_META_COVER_TOO_LARGE = '[Metadata] Cover art for "%s" is larger than %d MB and was not written; the existing cover was kept.';
+  FMT_LOG_META_COMMENT_CUT    = '[Metadata] The comment of "%s" was shortened to %d characters: an ID3 tag takes no longer one here.';
   FMT_LOG_META_NOT_UPDATED    = '[Metadata] "%s" was not updated: %s.';
   LOG_SKIP_FILE_MISSING       = 'the file no longer exists or the drive is offline';
   LOG_SKIP_FILE_IN_USE_OTHER  = 'the file is in use by another program';
   LOG_SKIP_FILE_UNREADABLE    = 'the file could not be read';
   LOG_SKIP_NOT_WRITABLE       = 'tags cannot be written to this file';
+  FMT_ERR_LINK_UNREADABLE     = 'The virtual folder "%s" cannot be read right now, so it was not opened. Try again in a moment.';
+  LOG_SKIP_CHANGED_SINCE_SCAN = 'the file was changed after it was measured';
   FMT_LOG_SKIP_FILE_IN_USE    = 'the file is in use by %s';
   LOG_SKIP_TAGS_NOT_PREPARED  = 'the new tag values could not be prepared';
   LOG_SKIP_FILE_NOT_SAVED     = 'the file could not be saved';
-  FMT_LOG_META_LEADING_REMOVED = '[Metadata] "%s": the ID3 tag in front of the FLAC data was removed.';
+  FMT_LOG_META_LEADING_REMOVED = '[Metadata] "%s": the ID3 tag in front of the FLAC data was removed. It is saved as "%s".';
+  SHUTDOWN_REASON_TAGS        = 'Tags are still being written to music files. Files not written yet keep their old tags.';
+  LOG_SHUTDOWN_HELD_FOR_TAGS  = '[Metadata] Windows wants to shut down while tags are being written: asked to wait.';
+  LOG_SKIP_NO_LEADING_BACKUP  = 'the ID3 tag in front of the FLAC data could not be copied, so the file was not saved';
   FMT_LOG_META_REPAIRED       = '[Metadata] "%s": the damaged tag was repaired (%d fields kept, %d of them found behind the damage, %d unreadable bytes removed). The old tag is saved as "%s".';
   LOG_SKIP_NO_TAG_BACKUP      = 'the copy of the old tag could not be written, so the tag was not repaired';
   FMT_LOG_META_RESTORED       = '[Metadata] "%s": the repair was undone; the old tag from "%s" was put back.';
@@ -650,6 +711,7 @@ const
   FMT_LOG_DB_SAVED            = '[Library Manager] Library database saved (%d tracks, %d.%d MB)';
   FMT_LOG_DB_SAVED_DETAIL     = '[Library Manager] Library database saved (%d tracks, %d.%d MB; build %d.%.3ds, write %d.%.3ds)';
   FMT_LOG_RG_PARTIAL_DECODE   = '[ReplayGain scanner] "%s" decoded only %d of %d frames; skipped.';
+  FMT_LOG_RG_DAMAGED          = '[ReplayGain scanner] "%s" has %d damaged part(s) that would be measured as silence; skipped.';
   FMT_LOG_RG_ALBUM_INCOMPLETE = '[ReplayGain scanner] Album "%s": only %d of %d tracks could be analysed; album not saved.';
   FMT_LOG_RG_FILE_ERROR       = '[ReplayGain scanner] Error on file "%s": %s';
   FMT_LOG_RG_NO_ALBUM_TAG     = '[ReplayGain scanner] %d track(s) without an album tag in "%s": track gain only, no album gain (first: "%s").';

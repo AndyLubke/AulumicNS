@@ -82,6 +82,8 @@ type
     procedure TheCoverIsReplacedAddedAndRemoved;
     procedure AFileOfAnotherEncoderStillDecodesTheSame;
     procedure FilesThatAreNotRewritten;
+    procedure PositionsASaveCannotMoveStopIt;
+    procedure ABoxWhoseSizeWrapsIsRefused;
   end;
 
   TTestPlaybackAlac = class(TPlaybackTestBase)
@@ -1271,6 +1273,58 @@ begin
 
   // no temporary file is left behind by a refused save
   AssertFalse(FileExists(FDir + 'a.~..m4a'));
+end;
+
+{ A tag entry with a 64-bit size near the top of the range: added to its
+  place it would wrap below zero. The file is read or refused, nothing else }
+procedure TTestM4aTags.ABoxWhoseSizeWrapsIsRefused;
+var
+  O: TMp4Options;
+  F, Err: string;
+  M: TMp4File;
+begin
+  O := Default(TMp4Options);
+  O.Tags := TextItem(#$A9'nam', 'The title') + BE32(1) + 'xxxx' + BE64($7FFFFFFFFFFFFFF0) + StringOfChar(#0, 32);
+  F := FDir + 'wrap.m4a';
+  SaveBytes(F, Mp4Bytes(TAG_FRAMES, 2, 16, 44100, O));
+  Err := '';
+  try
+    M := TMp4File.Create(F, True, True);
+    M.Free;
+  except
+    on E: EMp4Error do ;
+    on E: Exception do Err := E.ClassName + ': ' + E.Message;
+  end;
+  AssertEquals('No other error than the format''s own', '', Err);
+end;
+
+procedure TTestM4aTags.PositionsASaveCannotMoveStopIt;
+var
+  O: TMp4Options;
+  F: string;
+  Good, Before, Stbl: AnsiString;
+begin
+  // boxes inside the description that hold positions in the file
+  Stbl := Box('stco', BE32(0) + BE32(0));
+  AssertFalse('A plain track', Mp4HoldsFixedPositions(BytesOf(
+    Box('trak', Box('mdia', Box('minf', Box('stbl', Stbl)))))));
+  AssertTrue('Positions of per-sample data', Mp4HoldsFixedPositions(BytesOf(
+    Box('trak', Box('mdia', Box('minf', Box('stbl', Stbl + Box('saio', BE32(0) + BE32(0)))))))));
+  AssertTrue('A packed description', Mp4HoldsFixedPositions(BytesOf(Box('cmov', 'abcdefgh'))));
+  AssertTrue('Items with positions', Mp4HoldsFixedPositions(BytesOf(
+    Box('udta', Box('meta', BE32(0) + Box('hdlr', StringOfChar(#0, 25)) + Box('iloc', BE32(0)))))));
+  AssertFalse('A title that reads like a box name', Mp4HoldsFixedPositions(BytesOf(
+    Box('udta', Box('meta', BE32(0) + Box('ilst', Box(#$A9'nam', Box('data', BE32(1) + BE32(0) + 'iloc saio cmov'))))))));
+
+  // the sound behind the description, and a box of items behind the sound
+  O := Default(TMp4Options);
+  O.Tags := TextItem(#$A9'nam', 'The title');
+  Good := Mp4Bytes(TAG_FRAMES, 2, 16, 44100, O);
+  F := FDir + 'a.m4a';
+  Before := Good + Box('meta', BE32(0) + Box('iloc', BE32(0) + BE32(0)));
+  SaveBytes(F, Before);
+  AssertTrue('Refused', Pos('not saved', SetField(F, 'TITLE', 'A longer title')) = 1);
+  AssertTrue('The file is as it was', Bytes(F) = Before);
 end;
 
 { TTestPlaybackAlac }

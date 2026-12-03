@@ -92,6 +92,12 @@ type
     FInsMemo: TAuMemo;
     FStatus: TAuLabel;
     FMixed: TTagFields;
+    // the selection as it was last shown: the fields that said "Varies", the
+    // rows and the values of each row (an empty text in such a field stands
+    // for them, not for "empty every file")
+    FShownMixed: TTagFields;
+    FShownRows: TIntegerArray;
+    FShownValues: array of TAudioTagValues;
     FUpdating, FCommitting: Boolean;
     FShownCoverLen: SizeInt;
     FShownCoverHash: QWord;
@@ -170,8 +176,8 @@ const
     'The album.',
     'The genre(s). Separate several with ";".',
     'The year or the date of the recording.',
-    'The track number.',
-    'The disc number.',
+    'The track number, or the number and the total ("5/12").',
+    'The disc number, or the number and the total ("1/2").',
     'The composer(s). Separate several with ";".',
     'The performer(s), e.g. soloists. Separate several with ";".',
     'The work this track is a part of, e.g. a symphony whose movements are tracks.',
@@ -363,6 +369,8 @@ var
       FEdits[AF].OnChange := @EditorChange;
       FEdits[AF].Hint := FIELD_HINTS[AF];
       FEdits[AF].ShowHint := True;
+      { a number, or a number and its total ("5/12") }
+      if AF in [tfTrack, tfDisc] then FEdits[AF].AllowedChars := '0123456789/';
     end;
   end;
 
@@ -750,6 +758,13 @@ var
   AnyCue: Boolean;
   Meta: TAudioMetadata;
 
+  { a track or disc number, with the total when one was typed }
+  function NumberText(ANumber, ATotal: Integer): string;
+  begin
+    if ANumber > 0 then Result := IntToStr(ANumber) else Result := '';
+    if (ANumber > 0) and (ATotal > 0) then Result := Result + '/' + IntToStr(ATotal);
+  end;
+
   function Value(AD: PTagEditNodeData; AF: TTagField): string;
   begin
     case AF of
@@ -759,8 +774,8 @@ var
       tfAlbum: Result := AD^.Current.Album;
       tfGenre: Result := AD^.Current.Genre;
       tfYear: Result := AD^.Current.DateStr;
-      tfTrack: if AD^.Current.Track > 0 then Result := IntToStr(AD^.Current.Track) else Result := '';
-      tfDisc: if AD^.Current.Disc > 0 then Result := IntToStr(AD^.Current.Disc) else Result := '';
+      tfTrack: Result := NumberText(AD^.Current.Track, AD^.Current.TrackTotal);
+      tfDisc: Result := NumberText(AD^.Current.Disc, AD^.Current.DiscTotal);
       tfComposer: Result := AD^.Current.Composer;
       tfPerformer: Result := AD^.Current.Performer;
       tfWork: Result := AD^.Current.Work;
@@ -839,10 +854,24 @@ begin
       if FTabs.TabIndex = 1 then InspectorMulti;
     end;
     for F := Low(TTagField) to High(TTagField) do FEdits[F].Invalidate;
+    FShownMixed := FMixed;
+    { the cover read for the file shown before is let go when another file is
+      shown first (a new cover stays: it is to be saved) }
+    if (Length(FShownRows) > 0) and ((Length(Sel) = 0) or (FShownRows[0] <> Sel[0])) then
+    begin
+      D := Item(FShownRows[0]);
+      if (D <> nil) and not D^.CoverModified then D^.CoverData := nil;
+    end;
+    FShownRows := Sel;
+    SetLength(FShownValues, Length(Sel));
+    for I := 0 to High(Sel) do
+      if Item(Sel[I]) <> nil then FShownValues[I] := Item(Sel[I])^.Current
+      else FShownValues[I] := Default(TAudioTagValues);
     { the cover of the first selected file }
     if First^.HasCover then
     begin
-      if Length(First^.CoverData) = 0 then
+      { the drive may have gone to sleep while the window was open }
+      if (Length(First^.CoverData) = 0) and WakePathWithWindow(Self, First^.FilePath) then
       begin
         Meta := ReadTrackMetadata(First^.FilePath, True, False, False, First^.RepairTag);
         First^.CoverData := Meta.CoverData;
@@ -895,7 +924,10 @@ begin
       if not D^.BackupChecked then
       begin
         D^.BackupChecked := True;
-        D^.BackupFile := FindTagBackup(D^.FilePath, AppTagBackupDir, D^.BackupWhen);
+        { the copy of a FLAC file is the tag that stood in front of it, which
+          is not put back }
+        if not SameText(ExtractFileExt(D^.FilePath), '.flac') then
+          D^.BackupFile := FindTagBackup(D^.FilePath, AppTagBackupDir, D^.BackupWhen);
       end;
       if D^.UndoRepair then FStatus.Caption := LBL_UNDO_REPAIR_PENDING
       else CanUndo := D^.BackupFile <> '';
@@ -956,6 +988,7 @@ begin
     begin
       D := Item(Sel[I]);
       if (D = nil) or (not D^.TagDamaged) or D^.RepairTag then Continue;
+      if not WakePathWithWindow(Self, D^.FilePath) then Continue;
       Reader := GetFileTagsObject(D^.FilePath, False, True);
       try
         if (Reader <> nil) and (Reader.Tags is TID3Tags) and TID3Tags(Reader.Tags).Recovered then
@@ -1017,20 +1050,52 @@ var
   I: Integer;
   D: PTagEditNodeData;
   T: string;
+  Keep: Boolean;
+  Num, Tot: Integer;
+
+  { the value the row had when the selection was shown }
+  procedure PutShownValue(AD: PTagEditNodeData; const AShown: TAudioTagValues);
+  begin
+    case Field of
+      tfArtist: AD^.Current.Artist := AShown.Artist;
+      tfAlbumArtist: AD^.Current.AlbumArtist := AShown.AlbumArtist;
+      tfAlbum: AD^.Current.Album := AShown.Album;
+      tfGenre: AD^.Current.Genre := AShown.Genre;
+      tfYear: AD^.Current.DateStr := AShown.DateStr;
+      tfDisc:
+        begin
+          AD^.Current.Disc := AShown.Disc;
+          AD^.Current.DiscTotal := AShown.DiscTotal;
+        end;
+      tfComposer: AD^.Current.Composer := AShown.Composer;
+      tfPerformer: AD^.Current.Performer := AShown.Performer;
+      tfWork: AD^.Current.Work := AShown.Work;
+      tfComment: AD^.Current.Comment := AShown.Comment;
+    end;
+  end;
+
 begin
   if FUpdating or (FItems.Count = 0) then Exit;
   Field := tfTitle;
   for F := Low(TTagField) to High(TTagField) do
     if Sender = FEdits[F] then Field := F;
-  { an edited field no longer stands for "multiple values" }
-  Exclude(FMixed, Field);
   if Field = tfComment then T := FMemo.Text else T := FEdits[Field].Text;
   Sel := FList.SelectedRows;
+  { a field that said "Varies" and is empty (again) shows that hint: every
+    file keeps the value it had, and only a typed text goes to all of them }
+  Keep := (T = '') and (Field in FShownMixed) and (Length(Sel) = Length(FShownRows));
+  if Keep then
+    for I := 0 to High(Sel) do
+      if Sel[I] <> FShownRows[I] then Keep := False;
+  if Keep then Include(FMixed, Field) else Exclude(FMixed, Field);
   for I := 0 to High(Sel) do
   begin
     D := Item(Sel[I]);
     if (D = nil) or D^.ReadFailed then Continue;
     if (Field in [tfTitle, tfTrack]) and (Length(Sel) > 1) then Continue;
+    if Keep then
+      PutShownValue(D, FShownValues[I])
+    else
     case Field of
       tfTitle: D^.Current.Title := T;
       tfArtist: D^.Current.Artist := T;
@@ -1038,8 +1103,24 @@ begin
       tfAlbum: D^.Current.Album := T;
       tfGenre: D^.Current.Genre := T;
       tfYear: D^.Current.DateStr := T;
-      tfTrack: D^.Current.Track := ExtractTagNumber(T);
-      tfDisc: D^.Current.Disc := ExtractTagNumber(T);
+      { "5" or "5/12"; an empty field takes the number away. A text without
+        a number in front leaves the number the file has. }
+      tfTrack:
+        if SplitTagNumber(T, Num, Tot) then
+        begin
+          D^.Current.Track := Num;
+          D^.Current.TrackTotal := Tot;
+        end
+        else if Tot > 0 then
+          D^.Current.TrackTotal := Tot;
+      tfDisc:
+        if SplitTagNumber(T, Num, Tot) then
+        begin
+          D^.Current.Disc := Num;
+          D^.Current.DiscTotal := Tot;
+        end
+        else if Tot > 0 then
+          D^.Current.DiscTotal := Tot;
       tfComposer: D^.Current.Composer := T;
       tfPerformer: D^.Current.Performer := T;
       tfWork: D^.Current.Work := T;
@@ -1052,7 +1133,8 @@ begin
       (D^.Current.Track <> D^.Original.Track) or (D^.Current.Composer <> D^.Original.Composer) or
       (D^.Current.Performer <> D^.Original.Performer) or (D^.Current.Comment <> D^.Original.Comment) or
       (D^.Current.Work <> D^.Original.Work) or
-      (D^.Current.Disc <> D^.Original.Disc);
+      (D^.Current.Disc <> D^.Original.Disc) or
+      (D^.Current.TrackTotal <> D^.Original.TrackTotal) or (D^.Current.DiscTotal <> D^.Original.DiscTotal);
   end;
   MarkRows;
 end;
@@ -1129,7 +1211,9 @@ begin
     D^.HasCover := True;
     D^.CoverModified := True;
     D^.CoverMimeType := AMime;
-    D^.CoverData := Copy(ABytes, 0, Length(ABytes));
+    { one buffer for all of them (counted references; nothing writes into
+      it): a large picture for hundreds of files is not copied for each }
+    D^.CoverData := ABytes;
   end;
   ShowCoverBytes(ABytes);
   MarkRows;
@@ -1354,6 +1438,8 @@ var
   S: string;
 begin
   if D = nil then Exit;
+  { the drive may have gone to sleep while the window was open }
+  if not WakePathWithWindow(Self, D^.FilePath) then Exit;
   NeedCover := D^.HasCover and (Length(D^.CoverData) = 0);
   Meta := ReadTrackMetadata(D^.FilePath, NeedCover, True);
   if NeedCover and (Length(Meta.CoverData) > 0) then

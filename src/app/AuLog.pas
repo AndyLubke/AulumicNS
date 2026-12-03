@@ -49,7 +49,8 @@ type
     alOutputCloseSlow,       // LParam: ms Output.Close took (>= 500)
     alAsioTiedWindows,       // LParam: tied to the main thread (low 16 bits), others (high 16 bits)
     alTrackEndedEarly,       // packed 64-bit LParam: reached s (0..19), length s (20..39)
-    alPcmToDsdLowered        // LParam: the DSD rate PCM is converted to now, as a multiple of 44.1 kHz (0 = it stays PCM)
+    alPcmToDsdLowered,       // LParam: the DSD rate PCM is converted to now, as a multiple of 44.1 kHz (0 = it stays PCM)
+    alDamagedAudio           // packed 64-bit LParam: damaged frames so far (0..19), the second in the track (20..39)
   );
 
   TLogEventDef = record
@@ -80,7 +81,8 @@ const
     (LogText: 'Closing the output took %d ms (the audio driver let go of the device slowly).'; NeedsFormat: True; IsError: False),
     (LogText: 'The ASIO driver made windows on threads of its own: %d tied to the main window, %d to its host window.'; NeedsFormat: True; IsError: False),
     (LogText: 'The track ended at %s of %s: the file is incomplete or damaged.'; NeedsFormat: True; IsError: False),
-    (LogText: 'The device refused the DSD rate: PCM is converted to %s instead.'; NeedsFormat: True; IsError: False)
+    (LogText: 'The device refused the DSD rate: PCM is converted to %s instead.'; NeedsFormat: True; IsError: False),
+    (LogText: 'Damaged audio at about %s in the track: played as silence (%d damaged part(s) in this file so far).'; NeedsFormat: True; IsError: True)
   );
 
 const
@@ -548,6 +550,14 @@ begin
     Least := (Q shr 20) and $FFFFF;
     AddWarning('[Audio Engine] ' + Format(Def.LogText, [Format('%d:%.2d', [Secs div 60, Secs mod 60]),
       Format('%d:%.2d', [Least div 60, Least mod 60])]));
+    Exit;
+  end;
+  if Ev = alDamagedAudio then
+  begin
+    Q := Int64(ACode);
+    Secs := (Q shr 20) and $FFFFF;
+    AddWarning('[Audio Engine] ' + Format(Def.LogText, [Format('%d:%.2d', [Secs div 60, Secs mod 60]),
+      Integer(Q and $FFFFF)]));
     Exit;
   end;
   if Ev = alOutputDropout then

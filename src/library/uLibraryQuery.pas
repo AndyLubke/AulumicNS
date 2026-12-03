@@ -94,23 +94,30 @@ begin
             tiComment:
               begin
                 TrackStrVal        := Track^.Comment;
-                TrackCleanValLower := LowerCase(StripAccents(Track^.Comment));
+                TrackCleanValLower := SearchForm(Track^.Comment);
               end;
             tiFilePath:
               begin
                 TrackStrVal        := Track^.FilePath;
                 TrackCleanValLower := Track^.CleanFolder + DirectorySeparator +
-                                      LowerCase(StripAccents(Track^.FileNameOnly));
+                                      SearchForm(Track^.FileNameOnly);
               end;
             tiFileName:
               begin
                 TrackStrVal        := Track^.FileNameOnly;
-                TrackCleanValLower := LowerCase(StripAccents(Track^.FileNameOnly));
+                TrackCleanValLower := SearchForm(Track^.FileNameOnly);
               end;
             tiFolder:
               begin
                 TrackStrVal        := ExtractFileName(ExcludeTrailingPathDelimiter(Track^.FolderDir));
-                TrackCleanValLower := LowerCase(StripAccents(TrackStrVal));
+                TrackCleanValLower := SearchForm(TrackStrVal);
+              end;
+            // the date text of the tag, else the year
+            tiDate:
+              begin
+                if Track^.DateStr <> '' then TrackStrVal := Track^.DateStr
+                else if Track^.Year > 0 then TrackStrVal := IntToStr(Track^.Year);
+                TrackCleanValLower := LowerCase(TrackStrVal);
               end;
 
             tiCodec:

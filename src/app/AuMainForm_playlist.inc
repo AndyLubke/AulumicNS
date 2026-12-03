@@ -63,6 +63,10 @@ begin
   ForceDirectories(AppPlaylistsDir);
   FPlaylists := TPlaylistStore.Create(AppPlaylistsDir + FILE_PLAYLISTS, LBL_DEFAULT_PLAYLIST);
   FPlaylists.Load;
+  { the snapshot or its journal held by another program: nothing is shown
+    from half of the playlists' data }
+  while (FPlaylists.FileInUse <> '') and AskFileInUse(FILE_IN_USE_PLAYLISTS, FPlaylists.FileInUse) do
+    FPlaylists.Load;
   { a NowPlaying.m3u8 in the data folder becomes the Default playlist (once) }
   Old := AppDataDir + 'NowPlaying.m3u8';
   P := FPlaylists.Find(LBL_DEFAULT_PLAYLIST);
@@ -1028,8 +1032,8 @@ end;
   each file of a playlist on a NAS that is down. }
 procedure TMainForm.MnRemoveDead(Sender: TObject);
 var
-  Dead: TIntArray;
-  I, N, Kept: Integer;
+  Dead, Ids: TIntArray;
+  I, N, Kept, Before: Integer;
   Paths, Offline: TStringList;
   KeptText, Ask: string;
 begin
@@ -1037,10 +1041,18 @@ begin
   Paths := TStringList.Create;
   Offline := TStringList.Create;
   try
-    for I := 0 to FPl.EntryCount - 1 do Paths.Add(FPl.Entry(I).FilePath);
+    { the entries by their ids: the list may be sorted again while the drives
+      are looked at or the question is open }
+    Ids := nil;
+    SetLength(Ids, FPl.EntryCount);
+    for I := 0 to FPl.EntryCount - 1 do
+    begin
+      Paths.Add(FPl.Entry(I).FilePath);
+      Ids[I] := FPl.Entry(I).Id;
+    end;
     { Cancel: the playlist stays as it is }
     if not FindOfflineDrivesWithWindow(Self, Paths, Offline, APP_TITLE) then Exit;
-    if FShuttingDown or (FPl.EntryCount <> Paths.Count) then Exit;
+    if FShuttingDown then Exit;
     Dead := nil;
     SetLength(Dead, Paths.Count);
     N := 0;
@@ -1053,7 +1065,7 @@ begin
         case RowFileState(Paths[I], Offline, @DeadItemFileExists) of
           rfsMissing:
             begin
-              Dead[N] := I;
+              Dead[N] := Ids[I];
               Inc(N);
             end;
           rfsDriveOffline: Inc(Kept);
@@ -1080,8 +1092,13 @@ begin
     else Ask := SafeFormat('Remove %d tracks whose files no longer exist from "%s"?', [N, FShownPl]);
     if Kept > 0 then Ask := Ask + sLineBreak + sLineBreak + KeptText;
     if ALMessageDlg('Remove dead items', Ask, 'Remove', 'Cancel', False, mbNo, mkWarning) <> mrYes then Exit;
-    if FShuttingDown or (FPl.EntryCount <> Paths.Count) then Exit;
-    FPl.RemoveEntries(Dead);
+    if FShuttingDown then Exit;
+    { another playlist is shown by now (files handed over meanwhile): its
+      entries have other ids, nothing would go }
+    Before := FPl.EntryCount;
+    FPl.RemoveEntriesById(Dead);
+    N := Before - FPl.EntryCount;
+    if N = 0 then Exit;
     if Kept > 0 then FToast.ShowToast(SafeFormat('%d dead items removed', [N]), KeptText, icTrash, 4500)
     else FToast.ShowToast(SafeFormat('%d dead items removed', [N]), FShownPl, icTrash, 2200);
   finally
@@ -1182,7 +1199,9 @@ function TMainForm.ImportM3UFile(const AFile: string; out AError: string): strin
 var
   Entries: TM3UEntries;
   L: TTrackList;
-  I: Integer;
+  Outside, Unreachable: TStringList;
+  OnlyLibrary, Answers: Boolean;
+  I, J: Integer;
   T: TTrackInfo;
   N: string;
   P: PStoredPlaylist;
@@ -1200,10 +1219,38 @@ begin
       Exit;
     end;
   end;
-  L := TTrackList.Create;
+  { the tags of the tracks outside the library are read below, on this
+    thread: their drives are woken first; a network drive that does not
+    answer leaves its tracks out. Stop in the wait window stops the import:
+    no playlist is made (the name stays '', and no error is named) }
+  Outside := TStringList.Create;
+  Unreachable := TStringList.Create;
   try
     for I := 0 to High(Entries) do
-      if TrackFromM3UEntry(Entries[I], FLibrary, False, T) <> msLeftOut then L.Add(T);
+      if (FLibrary = nil) or not FLibrary.TryGetTrack(Entries[I].Path, T) then Outside.Add(Entries[I].Path);
+    OnlyLibrary := False;
+    if (Outside.Count > 0) and not WakeDrivesWithWindow(Self, Outside, APP_TITLE, Unreachable) then
+    begin
+      AddLog(SafeFormat('[Playlists] The import of "%s" was stopped.', [AFile]));
+      Exit;
+    end;
+    if FShuttingDown then Exit;
+    L := TTrackList.Create;
+    try
+      BeginBusy;
+      try
+        for I := 0 to High(Entries) do
+        begin
+          KeepWindowAlive;
+          Answers := True;
+          for J := 0 to Unreachable.Count - 1 do
+            if SameText(Copy(Entries[I].Path, 1, Length(Unreachable[J])), Unreachable[J]) then Answers := False;
+          if not (TrackFromM3UEntry(Entries[I], FLibrary, OnlyLibrary, T, Answers) in [msLeftOut, msDriveNotAnswering]) then
+            L.Add(T);
+        end;
+      finally
+        EndBusy;
+      end;
     N := FPlaylists.UniqueName(ChangeFileExt(ExtractFileName(AFile), ''));
     P := FPlaylists.Add(N, pkNormal);
     if P = nil then
@@ -1215,8 +1262,12 @@ begin
     SetLength(E, L.Count);
     for I := 0 to L.Count - 1 do E[I] := uPlaylistRows.EntryFromTrack(L[I]^);
     FPlaylists.SetEntries(P, E);
+    finally
+      L.Free;
+    end;
   finally
-    L.Free;
+    Unreachable.Free;
+    Outside.Free;
   end;
   AddLog(SafeFormat('[Playlists] Imported "%s": %d tracks.', [AFile, Length(E)]));
   Result := N;
@@ -1304,9 +1355,10 @@ begin
     finally
       Screen.Cursor := crDefault;
     end;
-    if N = '' then
+    { (no name and no error: the import was stopped) }
+    if (N = '') and (Err <> '') then
       AuMessage('The playlist could not be read: ' + Err, amError, abOK, 'Import playlist')
-    else
+    else if N <> '' then
       ShowPlaylist(N);
   finally
     D.Free;

@@ -77,10 +77,23 @@ type
   private
     fLanguageID: string;
     fDescription: string;
+    // The parts of the frame as it stands in Data; False when it cannot be read
+    function Split(out ALanguage, ADescription, AText: string): boolean;
+    function GetLanguage: string;
+    procedure SetLanguage(const AValue: string);
   public
     function GetAsString: string; override;
     procedure SetAsString(const AValue: string); override;
     constructor Create(AID: string); override; overload;
+    // The description (the "content descriptor") and the text behind it.
+    // A frame without a description is the comment a person wrote; one with
+    // a description (iTunSMPB, iTunNORM ...) belongs to the program that
+    // wrote it.
+    function Description: string;
+    function Text: string;
+    // The three letters of the language; set before AsString, it is
+    // written with the text
+    property Language: string read GetLanguage write SetLanguage;
   end;
 
   { TID3Tags }
@@ -137,6 +150,10 @@ type
     property HasSkippedFrames: boolean read fSkippedFrames;
     property LastWriteDroppedFrames: boolean read fWriteDroppedFrames;
     property HasUnreadableData: boolean read fUnreadableData;
+    // Reads the tag of a tag chunk (AStream is the chunk alone, from its
+    // first byte). A chunk that holds bytes but does not begin with an ID3v2
+    // header counts as unreadable data: a save would replace it unseen.
+    function ReadFromChunk(AStream: TStream): boolean;
     // After a repairing read: True when the tag was damaged. RecoverKept
     // frames stood in front of the damage, RecoverRescued behind it,
     // RecoverDiscarded bytes could not be read, RecoverRaw is the tag as it
@@ -416,7 +433,41 @@ end;
 function TID3Tags.ImportFromID3V1(AStream: TStream): boolean;
 var
   V1Rec: TID3V1Record;
-  Frame: TID3Frame;
+
+  // A field of the ID3v1 tag becomes a frame that holds the field's own
+  // bytes as ISO 8859-1 text. The field ends at its first zero byte. A save
+  // that does not edit the frame writes these bytes, so text in another code
+  // page stays what it was for every program that read the old tag.
+  procedure AddField(const AID: string; const ARaw: rawbytestring; AComment: boolean = False);
+  var
+    Frame: TID3Frame;
+    Raw: rawbytestring;
+    Z: integer;
+  begin
+    Raw := ARaw;
+    Z := Pos(#0, Raw);
+    if Z > 0 then
+      SetLength(Raw, Z - 1);
+    Raw := Trim(Raw);
+    if Raw = '' then
+      Exit;
+    if AComment then
+    begin
+      Frame      := TID3FrameComment.Create(AID);
+      // encoding, a language that says "not known", an empty description
+      Frame.Data := #0'XXX'#0 + Raw;
+    end
+    else
+    begin
+      Frame      := TID3Frame.Create(AID);
+      Frame.Data := #0 + Raw;
+    end;
+    Frame.Tagger := Self;
+    Frame.fFlags := 0;
+    Frame.fSize  := Length(Frame.Data);
+    Add(Frame);
+  end;
+
 begin
   fTotalSize := 0;
   Result     := False;
@@ -432,82 +483,22 @@ begin
     Exit;
 
   Version := TAG_VERSION_2_3;
-  if Trim(V1Rec.Artist) <> '' then
-  begin
-    Frame          := TID3Frame.Create('TPE1');
-    Frame.Tagger   := Self;
-    Frame.fFlags   := 0;
-    Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Artist));
-    Add(Frame);
-  end;
-
-  if Trim(V1Rec.Album) <> '' then
-  begin
-    Frame          := TID3Frame.Create('TALB');
-    Frame.Tagger   := Self;
-    Frame.fFlags   := 0;
-    Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Album));
-    Add(Frame);
-  end;
-
-  if Trim(V1Rec.Title) <> '' then
-  begin
-    Frame          := TID3Frame.Create('TIT2');
-    Frame.Tagger   := Self;
-    Frame.fFlags   := 0;
-    Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Title));
-    Add(Frame);
-  end;
-
-  if Trim(V1Rec.Year) <> '' then
-  begin
-    Frame          := TID3Frame.Create('TYER');
-    Frame.Tagger   := Self;
-    Frame.fFlags   := 0;
-    Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Year));
-    Add(Frame);
-  end;
-
+  AddField('TPE1', V1Rec.Artist);
+  AddField('TALB', V1Rec.Album);
+  AddField('TIT2', V1Rec.Title);
+  AddField('TYER', V1Rec.Year);
   if V1Rec.Genre <= ID3_MaxGenreExtended then
-  begin
-    Frame          := TID3Frame.Create('TCON');
-    Frame.Tagger   := Self;
-    Frame.fFlags   := 0;
-    Frame.AsString := ISO_8859_1ToUTF8(v1Genres[V1Rec.Genre]);
-    Add(Frame);
-  end;
+    AddField('TCON', v1Genres[V1Rec.Genre]);
 
   if V1Rec.Stopper = #00 then
   begin
-    if Trim(V1Rec.Comment) <> '' then
-    begin
-      Frame          := TID3FrameComment.Create('COMM');
-      Frame.Tagger   := Self;
-      Frame.fFlags   := 0;
-      Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Comment));
-      Add(Frame);
-    end;
-
+    // the last two bytes of the comment are a zero and the track number
+    AddField('COMM', V1Rec.Comment, True);
     if V1Rec.Track > 0 then
-    begin
-      Frame          := TID3Frame.Create('TRCK');
-      Frame.Tagger   := Self;
-      Frame.fFlags   := 0;
-      Frame.AsString := IntToStr(V1Rec.Track);
-      Add(Frame);
-    end;
+      AddField('TRCK', IntToStr(V1Rec.Track));
   end
   else
-  begin
-    if Trim(V1Rec.Comment + V1Rec.Stopper + Char(V1Rec.Track)) <> '' then
-    begin
-      Frame          := TID3FrameComment.Create('COMM');
-      Frame.Tagger   := Self;
-      Frame.fFlags   := 0;
-      Frame.AsString := ISO_8859_1ToUTF8(Trim(V1Rec.Comment + V1Rec.Stopper + Char(V1Rec.Track)));
-      Add(Frame);
-    end;
-  end;
+    AddField('COMM', V1Rec.Comment + V1Rec.Stopper + AnsiChar(V1Rec.Track), True);
   Result := True;
 end;
 
@@ -652,7 +643,9 @@ procedure TID3Tags.DecodeFrameToImage(Frame: TID3Frame; Image: TImageElement);
 var
   BufLen, PosIdx, StartIdx, DescLen, ImgBytes: Integer;
   Encoding: Byte;
+  V22Mime: Boolean;
 begin
+  V22Mime := False;
   Image.FrameRef := Frame;
   if (not Assigned(Frame)) or (Frame.fSize < 6) or (Length(Frame.Data) < Integer(Frame.fSize)) then
     Exit;
@@ -664,19 +657,28 @@ begin
   // 1. Extract MIME Type
   if (Version <= TAG_VERSION_2_2) and SameText(Frame.ID, 'PIC') then
   begin
+    // ID3v2.2 names the format with three letters and no end mark ('JPG',
+    // 'PNG'), followed by the kind of picture. A frame that carries a MIME
+    // type with an end mark and no kind instead ('image/jpeg') is read in
+    // that form.
     StartIdx := PosIdx;
     while (PosIdx <= BufLen) and (Frame.Data[PosIdx] <> #0) and ((PosIdx - StartIdx) < 32) do
       Inc(PosIdx);
 
-    if (PosIdx <= BufLen) and (Frame.Data[PosIdx] = #0) and ((PosIdx - StartIdx) <= 16) then
+    V22Mime := (PosIdx <= BufLen) and (Frame.Data[PosIdx] = #0) and ((PosIdx - StartIdx) <= 16) and
+               (Pos('/', Copy(string(Frame.Data), StartIdx, PosIdx - StartIdx)) > 0);
+    if V22Mime then
     begin
       Image.MIMEType := Copy(string(Frame.Data), StartIdx, PosIdx - StartIdx);
       Inc(PosIdx); // Skip #0
     end
     else
     begin
-      PosIdx         := StartIdx;
-      Image.MIMEType := Copy(string(Frame.Data), PosIdx, 3);
+      PosIdx := StartIdx;
+      if SameText(Copy(string(Frame.Data), PosIdx, 3), 'PNG') then
+        Image.MIMEType := 'image/png'
+      else
+        Image.MIMEType := 'image/jpeg';
       Inc(PosIdx, 3);
     end;
   end
@@ -699,13 +701,10 @@ begin
     Image.PictureType := Byte(Frame.Data[PosIdx]);
     Inc(PosIdx);
   end
-  else if PosIdx <= BufLen then
+  else if (PosIdx <= BufLen) and (not V22Mime) then
   begin
-    if Frame.Data[PosIdx] in [#0..#20] then
-    begin
-      Image.PictureType := Byte(Frame.Data[PosIdx]);
-      Inc(PosIdx);
-    end;
+    Image.PictureType := Byte(Frame.Data[PosIdx]);
+    Inc(PosIdx);
   end;
 
   if PosIdx > BufLen then
@@ -836,12 +835,14 @@ var
   FrameHeadSize, MaxFrameCap: Integer;
   ReadOk: Boolean;
   FramePos: Int64;
+  FootMark: array[0..2] of AnsiChar;
 
   // True when the range [AFrom, ATo) contains anything but zero bytes, i.e.
-  // real data rather than padding. Scans at most 1 MB.
+  // real data rather than padding. Scans at most 16 MB; a longer range
+  // counts as data, because what lies behind the part looked at is not known.
   function HasNonZeroBytes(AFrom, ATo: Int64): boolean;
   const
-    MAX_SCAN = 1024 * 1024;
+    MAX_SCAN = 16 * 1024 * 1024;
   var
     Buf: array[0..4095] of byte;
     ToRead, Got, K: Integer;
@@ -849,7 +850,7 @@ var
   begin
     Result := False;
     if ATo - AFrom > MAX_SCAN then
-      ATo := AFrom + MAX_SCAN;
+      Exit(True);
     if ATo <= AFrom then
       Exit;
     SavedPos := AStream.Position;
@@ -1037,6 +1038,10 @@ begin
   fTotalSize := SyncSafe_Decode(header.size);
   fPadding   := Integer(fTotalSize);
   Stop       := False;
+  // Each byte of the size holds seven bits. A size written as a plain number
+  // reads as less than the tag holds, so such a tag is never saved.
+  if (header.size and $80808080) <> 0 then
+    fUnreadableData := True;
 
   TagEndPos := TagStartPos + SizeOf(header) + Int64(fTotalSize);
   if TagEndPos > AStream.Size then
@@ -1191,6 +1196,14 @@ begin
   if fRecovered and (TagEndPos > TagStartPos) then
   begin
     SetLength(fRecoverRaw, TagEndPos - TagStartPos);
+    // with its footer, when the header announces one and it is there
+    if ((header.Flags and $10) <> 0) and (TagEndPos + 10 <= AStream.Size) then
+    begin
+      AStream.Position := TagEndPos;
+      FootMark := #0#0#0;
+      if (AStream.Read(FootMark, 3) = 3) and (FootMark = '3DI') then
+        SetLength(fRecoverRaw, TagEndPos - TagStartPos + 10);
+    end;
     AStream.Position := TagStartPos;
     AStream.ReadBuffer(fRecoverRaw[0], Length(fRecoverRaw));
   end;
@@ -1203,7 +1216,79 @@ end;
 
 { TID3FrameComment }
 
+function TID3Tags.ReadFromChunk(AStream: TStream): boolean;
+var
+  Mark: array[0..2] of AnsiChar;
+  B: Byte;
+begin
+  Result := ReadFromStream(AStream);
+  if (not Assigned(AStream)) or (AStream.Size = 0) then
+    Exit;
+  AStream.Position := 0;
+  Mark := #0#0#0;
+  if (AStream.Read(Mark, 3) = 3) and (Mark = 'ID3') then
+    Exit;
+  AStream.Position := 0;
+  B := 0;
+  while AStream.Read(B, 1) = 1 do
+    if B <> 0 then
+    begin
+      fUnreadableData := True;
+      Break;
+    end;
+end;
+
 function TID3FrameComment.GetAsString: string;
+var
+  Lang, CleanDesc, CleanVal: string;
+begin
+  Result := '';
+  if not Split(Lang, CleanDesc, CleanVal) then
+  begin
+    if (fSize >= 5) and (Length(Data) >= Integer(fSize)) then
+      fLanguageID := '   ';
+    Exit;
+  end;
+  fLanguageID := Lang;
+
+  if (Length(CleanDesc) > 0) and (Length(CleanVal) > 0) then
+    Result := CleanDesc + #13#10 + CleanVal
+  else if Length(CleanDesc) > 0 then
+    Result := CleanDesc
+  else
+    Result := CleanVal;
+end;
+
+function TID3FrameComment.Description: string;
+var
+  Lang, Val: string;
+begin
+  if not Split(Lang, Result, Val) then
+    Result := '';
+end;
+
+function TID3FrameComment.Text: string;
+var
+  Lang, Desc: string;
+begin
+  if not Split(Lang, Desc, Result) then
+    Result := '';
+end;
+
+function TID3FrameComment.GetLanguage: string;
+var
+  Desc, Val: string;
+begin
+  if not Split(Result, Desc, Val) then
+    Result := fLanguageID;
+end;
+
+procedure TID3FrameComment.SetLanguage(const AValue: string);
+begin
+  fLanguageID := Copy(AValue + '   ', 1, 3);
+end;
+
+function TID3FrameComment.Split(out ALanguage, ADescription, AText: string): boolean;
 var
   Encoding: byte;
   TerminatorSize: integer;
@@ -1211,22 +1296,21 @@ var
   NextOffset: integer;
   CleanDesc, CleanVal: string;
 begin
-  Result := '';
+  Result       := False;
+  ALanguage    := '';
+  ADescription := '';
+  AText        := '';
   if (fSize < 5) or (Length(Data) < Integer(fSize)) then
     Exit;
 
-  Encoding    := byte(Data[1]);
-  fLanguageID := Copy(Data, 2, 3);
+  Encoding  := byte(Data[1]);
+  ALanguage := Copy(Data, 2, 3);
 
   case Encoding of
     00, 03: TerminatorSize := 1;
     01, 02: TerminatorSize := 2;
   else
-    begin
-      fLanguageID := '   ';
-      Result      := '';
-      Exit;
-    end;
+    Exit;
   end;
 
   WSize := 0;
@@ -1258,12 +1342,9 @@ begin
   else
     CleanVal := '';
 
-  if (Length(CleanDesc) > 0) and (Length(CleanVal) > 0) then
-    Result := CleanDesc + #13#10 + CleanVal
-  else if Length(CleanDesc) > 0 then
-    Result := CleanDesc
-  else
-    Result := CleanVal;
+  ADescription := CleanDesc;
+  AText        := CleanVal;
+  Result       := True;
 end;
 
 procedure TID3FrameComment.SetAsString(const AValue: string);
@@ -1556,20 +1637,25 @@ begin
     ms.WriteBuffer(B, 1);
 
     MimeA := AnsiString(MIMEType);
-    if MimeA = '' then
+    if IsV22 then
     begin
-      if IsV22 then
-        MimeA := 'JPG'
+      // three letters for the format, no end mark, then the kind of picture
+      if Pos('PNG', UpperCase(string(MimeA))) > 0 then
+        MimeA := 'PNG'
       else
+        MimeA := 'JPG';
+      ms.WriteBuffer(MimeA[1], 3);
+    end
+    else
+    begin
+      if MimeA = '' then
         MimeA := 'image/jpeg';
+      ms.WriteBuffer(MimeA[1], Length(MimeA));
+      B := 0;
+      ms.WriteBuffer(B, 1); // Null terminator for MIME string
     end;
-    ms.WriteBuffer(MimeA[1], Length(MimeA));
 
-    B := 0;
-    ms.WriteBuffer(B, 1); // Null terminator for MIME string
-
-    if not IsV22 then
-      ms.WriteBuffer(PictureType, 1);
+    ms.WriteBuffer(PictureType, 1);
 
     B := 0;
     ms.WriteBuffer(B, 1); // Null terminator for empty Description

@@ -48,13 +48,14 @@ type
     procedure ThePlayerOpensIt;
     procedure ACoverPictureIsLoaded;
     procedure ABookletIsRendered;
+    procedure AVirtualFolderInALongFolderIsRead;
   end;
 
 implementation
 
 uses
   Windows, AuAudioTypes, ALMetadata, AudioTag, baseTag, ALReaderFLAC, TestHelpers,
-  AuGfx, AuPdf, AuDemoLibrary;
+  AuGfx, AuPdf, AuDemoLibrary, uAudioUtils;
 
 { every folder and file below ADir, then ADir (\\?\ paths) }
 procedure RemoveLongTree(const ADir: string);
@@ -264,6 +265,35 @@ begin
     AssertEquals('Height', 48, H);
   finally
     DisposeBitmap(B);
+  end;
+end;
+
+{ The link file of a virtual folder below a long folder: its folders must be
+  read - the editor would otherwise open empty and save that over the link }
+procedure TTestLongPaths.AVirtualFolderInALongFolderIsRead;
+var
+  Link: string;
+  S: TFileStream;
+  Text: AnsiString;
+  L: TStringList;
+begin
+  Link := FLongDir + '\Mixed.aullink';
+  Text := FMusic + #13#10 + FDir + #13#10;
+  S := TFileStream.Create(LongPath(Link), fmCreate);
+  try
+    S.WriteBuffer(Text[1], Length(Text));
+  finally
+    S.Free;
+  end;
+  L := TStringList.Create;
+  try
+    AssertTrue('The link file is read', ParseAulLinkFile(Link, L, False));
+    AssertEquals('Both folders', 2, L.Count);
+    L.Clear;
+    AssertTrue('Its lines as they are', ReadAulLinkLines(Link, L));
+    AssertEquals(FMusic, L[0]);
+  finally
+    L.Free;
   end;
 end;
 

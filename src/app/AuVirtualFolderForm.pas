@@ -104,14 +104,14 @@ begin
   CleanAlb := Trim(ATrack^.CleanAlbum);
   if (CleanAlb = '') or SameText(ATrack^.Album, LBL_UNKNOWN_ALBUM) then Exit;
   LeafName := ExtractFileName(CleanDir);
-  CleanLeaf := LowerCase(StripAccents(Trim(LeafName)));
+  CleanLeaf := SearchForm(Trim(LeafName));
   if CleanLeaf = '' then Exit;
   if (Pos(CleanAlb, CleanLeaf) > 0) or ((Length(CleanLeaf) >= 4) and (Pos(CleanLeaf, CleanAlb) > 0)) then Exit;
   ParentDir := ExcludeTrailingPathDelimiter(ExtractFilePath(CleanDir));
   ParentName := ExtractFileName(ParentDir);
   if (ParentDir = '') or (ParentDir = CleanDir) or (ParentName = '') or
      SameText(IncludeTrailingPathDelimiter(ParentDir), ANormBase) then Exit;
-  CleanParent := LowerCase(StripAccents(Trim(ParentName)));
+  CleanParent := SearchForm(Trim(ParentName));
   if Length(CleanParent) < 2 then Exit;
   ParentIsArtistOrComposer := (CleanParent = ATrack^.CleanAlbumArtist) or (CleanParent = ATrack^.CleanArtist) or
     (CleanParent = ATrack^.CleanComposer);
@@ -529,7 +529,7 @@ begin
   UseAlb := FChecks[2].Checked;
   UseCom := FChecks[3].Checked;
   UseFold := FChecks[4].Checked;
-  Clean := LowerCase(StripAccents(Query));
+  Clean := SearchForm(Query);
   Toks := TStringList.Create;
   Found := TStringList.Create;
   Roots := TStringList.Create;
@@ -558,7 +558,7 @@ begin
         if Found.IndexOf(Cand) >= 0 then Continue;
         Match := True;
         Comment := '';
-        if UseCom and (T^.Comment <> '') then Comment := LowerCase(StripAccents(T^.Comment));
+        if UseCom and (T^.Comment <> '') then Comment := SearchForm(T^.Comment);
         for J := 0 to Toks.Count - 1 do
         begin
           Tok := Toks[J];

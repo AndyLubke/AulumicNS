@@ -67,6 +67,7 @@ type
     procedure AllConditionsMustMatch;
     procedure CodecAndResolution;
     procedure UnknownTagsAreIgnored;
+    procedure DateIsCompared;
   end;
 
   TTestDatabaseLines = class(TTestCase)
@@ -127,11 +128,11 @@ begin
   Result.TrackNumber  := ATrackNr;
   Result.DiscNumber   := ADiscNr;
 
-  Result.CleanTitle       := LowerCase(StripAccents(Result.Title));
-  Result.CleanArtist      := LowerCase(StripAccents(Result.Artist));
-  Result.CleanAlbumArtist := LowerCase(StripAccents(Result.AlbumArtist));
-  Result.CleanAlbum       := LowerCase(StripAccents(Result.Album));
-  Result.CleanFolder      := LowerCase(StripAccents(Result.FolderDir));
+  Result.CleanTitle       := SearchForm(Result.Title);
+  Result.CleanArtist      := SearchForm(Result.Artist);
+  Result.CleanAlbumArtist := SearchForm(Result.AlbumArtist);
+  Result.CleanAlbum       := SearchForm(Result.Album);
+  Result.CleanFolder      := SearchForm(Result.FolderDir);
 end;
 
 // Sorts copies of ATracks with ACompare and returns the titles in order
@@ -596,6 +597,19 @@ begin
   T := MakeTrack('D:\Music\DSD\01 - Track.dsf', 'Track', 'X', 'DSD Album');
   T.SampleRate := 2822400;
   AssertTrue('DSD codec', EvaluateTrack(ParseQuery('%codec% IS dsd'), @T, nil));
+end;
+
+{ The Date field of a rule: the date text of the tag, else the year }
+procedure TTestTrackQuery.DateIsCompared;
+var
+  T: TTrackInfo;
+begin
+  AssertTrue('The year when there is no date text', Matches('%date% HAS 1959'));
+  AssertFalse('Another year', Matches('%date% HAS 1975'));
+  AssertFalse('NOT HAS: not every track', Matches('%date% NOT HAS 1959'));
+  T := FTrack;
+  T.DateStr := '1959-08-17';
+  AssertTrue('Part of the date text', EvaluateTrack(ParseQuery('%date% HAS 1959-08'), @T, nil));
 end;
 
 procedure TTestTrackQuery.UnknownTagsAreIgnored;

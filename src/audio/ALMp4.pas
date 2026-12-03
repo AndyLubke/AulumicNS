@@ -1,7 +1,6 @@
 unit ALMp4;
 
 {$mode ObjFPC}{$H+}
-{$R-}{$Q-}
 
 { ==============================================================================
   AulumicNS - ALMp4
@@ -112,6 +111,9 @@ type
 function Mp4TextEntry(const AName: string; const AValues: array of string): TBytes;
 function Mp4DataEntry(const AName: string; AKind: Integer; const AData: TBytes): TBytes;
 function Mp4FreeFormEntry(const AName: string; const AValues: array of string): TBytes;
+// A free-form entry with new values that keeps every other box of the entry
+// AOld (its 'mean' and 'name' texts); nil when AOld cannot be taken apart
+function Mp4FreeFormEntryLike(const AOld: TBytes; const AValues: array of string): TBytes;
 
 // Writes ASource to ADest with the entries of its tag list replaced by
 // AEntries (the entries one after the other, each with its box header; empty:
@@ -122,6 +124,11 @@ function Mp4FreeFormEntry(const AName: string; const AValues: array of string): 
 // the file has a form this cannot rewrite safely, or the check fails; ADest
 // is then not to be used.
 function Mp4ReplaceTags(const ASource, ADest: string; const AEntries: TBytes; out AError: string): Boolean;
+
+// True when the body of a 'moov' box holds a box with positions in the file
+// that a rewrite does not move ('saio', 'iloc'), or a packed description
+// ('cmov'). Only boxes are looked at, never the text of a tag.
+function Mp4HoldsFixedPositions(const AMoovBody: TBytes): Boolean;
 
 // True when the file starts like an MP4 file (an 'ftyp' box)
 function IsMp4File(const AFileName: string): Boolean;
@@ -192,8 +199,9 @@ begin
   end
   else if Size = 0 then
     Size := ALimit - APos;
-  AEnd := APos + Size;
-  Result := (Size >= ABody - APos) and (AEnd <= ALimit);
+  { compared before it is added: a 64-bit size near the top would wrap }
+  Result := (Size >= ABody - APos) and (Size <= ALimit - APos);
+  if Result then AEnd := APos + Size;
 end;
 
 function TMp4File.FindBox(AFrom, ATo: Int64; const AType: string; out ABody, AEnd: Int64): Boolean;
@@ -382,8 +390,8 @@ end;
 // The entry of 'stsd': what the sound is coded in and the decoder's settings
 procedure TMp4File.ReadDescription(ABody, AEnd: Int64);
 var
-  EntrySize, Version: Integer;
-  Entry, Child, ChildEnd, P, CB, CE: Int64;
+  Version: Integer;
+  EntrySize, Entry, Child, ChildEnd, P, CB, CE: Int64;
   T: string;
 begin
   if (AEnd - ABody < 16) or (BE32(ABody + 4) < 1) then
@@ -792,7 +800,7 @@ begin
       Continue;
     if not (PlainFind(ABody, TB, TE, 'mdia', S0, B1, E1) and PlainFind(ABody, B1, E1, 'minf', S0, B2, E2) and
             PlainFind(ABody, B2, E2, 'stbl', S0, B3, E3)) then
-      Continue;
+      raise EMp4Error.Create('MP4: a track whose tables cannot be read');
     if PlainFind(ABody, B3, E3, 'stco', S0, B4, E4) then
     begin
       if E4 - B4 < 8 then
@@ -839,6 +847,76 @@ begin
   end;
 end;
 
+function Mp4FreeFormEntryLike(const AOld: TBytes; const AValues: array of string): TBytes;
+var
+  P, B, E: Int64;
+  T: string;
+  Body, Part: TBytes;
+  HasMean, HasName: Boolean;
+begin
+  Result := nil;
+  Body := nil;
+  HasMean := False;
+  HasName := False;
+  T := '';
+  P := 8;
+  while PlainBoxAt(AOld, P, Length(AOld), T, B, E) do
+  begin
+    if T <> 'data' then
+    begin
+      Part := Copy(AOld, P, E - P);
+      AppendBytes(Body, Part);
+      if T = 'mean' then HasMean := True;
+      if T = 'name' then HasName := True;
+    end;
+    P := E;
+  end;
+  if (P <> Length(AOld)) or (not HasMean) or (not HasName) then
+    Exit;
+  AppendBytes(Body, TextDataBoxes(AValues));
+  Result := MakeBox('----', Body);
+end;
+
+function Mp4HoldsFixedPositions(const AMoovBody: TBytes): Boolean;
+
+  function Walk(AFrom, ATo: Int64; ADepth: Integer): Boolean;
+  var
+    P, B, E: Int64;
+    T: string;
+  begin
+    Result := False;
+    if ADepth > 8 then
+      Exit;
+    T := '';
+    P := AFrom;
+    while PlainBoxAt(AMoovBody, P, ATo, T, B, E) do
+    begin
+      if (T = 'saio') or (T = 'iloc') or (T = 'cmov') then
+        Exit(True);
+      if (T = 'trak') or (T = 'mdia') or (T = 'minf') or (T = 'stbl') or (T = 'udta') then
+      begin
+        if Walk(B, E, ADepth + 1) then
+          Exit(True);
+      end
+      else if T = 'meta' then
+      begin
+        // four bytes of version and flags in front of its boxes, or none
+        if (E - B >= 4) and PlainTiles(AMoovBody, B + 4, E) then
+        begin
+          if Walk(B + 4, E, ADepth + 1) then
+            Exit(True);
+        end
+        else if Walk(B, E, ADepth + 1) then
+          Exit(True);
+      end;
+      P := E;
+    end;
+  end;
+
+begin
+  Result := Walk(0, Length(AMoovBody), 0);
+end;
+
 procedure CopyRange(ASrc, ADst: TStream; AFrom, ACount: Int64);
 begin
   if ACount <= 0 then
@@ -869,6 +947,11 @@ begin
        ((Length(A.Cookie) > 0) and not CompareMem(@A.Cookie[0], @B.Cookie[0], Length(A.Cookie))) then
     begin
       AError := 'the description of the sound changed';
+      Exit;
+    end;
+    if A.PacketCount <= 0 then
+    begin
+      AError := 'no sound to compare';
       Exit;
     end;
     for I := 0 to B.TagBoxCount - 1 do
@@ -1094,6 +1177,16 @@ begin
       if NewSize > Int64($FFFFFFFF) then
         raise EMp4Error.Create('MP4: the description of the file would grow beyond its limit');
       Delta := NewSize - Tops[MoovIdx].Size;
+      // what lies behind the description moves: positions kept anywhere but
+      // in the tables of the tracks would then point beside their data
+      if (Delta <> 0) and (MoovIdx < High(Tops)) then
+      begin
+        for I := 0 to High(Tops) do
+          if Tops[I].Kind = 'meta' then
+            raise EMp4Error.Create('MP4: the file holds positions that a save cannot move');
+        if Mp4HoldsFixedPositions(Body) then
+          raise EMp4Error.Create('MP4: the file holds positions that a save cannot move');
+      end;
       if SoundBehind and (Delta <> 0) then
         ShiftChunkOffsets(NewBody, MoovPos, MoovEnd, Delta);
 

@@ -52,6 +52,7 @@ type
     procedure DriveListTextForAMessage;
     procedure NothingToWakeStartsNoWorker;
     procedure WakesRealFilesAndFolders;
+    procedure WakesCueTracksAndLongPaths;
     procedure SlowDriveKeepsCallingTheWait;
     procedure ADriveThatJustAnsweredIsNotWokenAgain;
     procedure TheReportSaysWhereTheTimeWent;
@@ -80,7 +81,7 @@ type
 implementation
 
 uses
-  Windows, WinSock2, TypInfo, TestHelpers;
+  Windows, WinSock2, TypInfo, AuAudioTypes, TestHelpers;
 
 var
   // The simulated slow drive (DriveWakeProc runs on the worker thread)
@@ -362,6 +363,41 @@ begin
     AssertTrue('A missing file: done anyway', WakeDrives(Paths, @OnWait));
   finally
     Paths.Free;
+  end;
+end;
+
+{ A track of a cue sheet is known by a path that names no file of its own,
+  and a file may lie below a folder path of more than 260 characters: both
+  are read to wake their drive, as any other file }
+procedure TTestDriveWake.WakesCueTracksAndLongPaths;
+const
+  PART = 'A folder name of forty characters - 0123';
+var
+  F, LongDir, LongFile: string;
+begin
+  F := FDir + 'image.wav';
+  WriteTestWav(F);
+  AssertTrue('The file itself', WakeFile(F));
+  AssertTrue('A track of its cue sheet', WakeFile(CueTrackPath(F, 2)));
+
+  LongDir := ExcludeTrailingPathDelimiter(FDir);
+  while Length(LongDir) < 270 do
+  begin
+    LongDir := LongDir + '\' + PART;
+    AssertTrue('Folder made', Windows.CreateDirectoryW(PWideChar(UTF8Decode(LongPath(LongDir))), nil));
+  end;
+  LongFile := LongDir + '\a.wav';
+  AssertTrue('Copied below the long folder',
+    Windows.CopyFileW(PWideChar(UTF8Decode(F)), PWideChar(UTF8Decode(LongPath(LongFile))), False));
+  try
+    AssertTrue('A file below a long folder', WakeFile(LongFile));
+  finally
+    Windows.DeleteFileW(PWideChar(UTF8Decode(LongPath(LongFile))));
+    while Length(LongDir) > Length(FDir) do
+    begin
+      Windows.RemoveDirectoryW(PWideChar(UTF8Decode(LongPath(LongDir))));
+      LongDir := ExtractFileDir(LongDir);
+    end;
   end;
 end;
 
@@ -772,6 +808,7 @@ begin
   AssertTrue('The drive is noted as awake', DriveAnsweredRecently(F));
 
   AssertTrue('An empty file', SaveTextFileAside(F, '', '', @OnWait, Err) = fsrSaved);
+  AssertFalse('Nothing is left beside the file', FileExists(F + '.new'));
   AssertEquals('Written anew, empty', '', FileBytes(F));
 end;
 

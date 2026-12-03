@@ -61,12 +61,20 @@ type
     FItems: TFPList;              // PStoredPlaylist
     FDirty: Boolean;
     FLoadFailed: Boolean;
+    FFileInUse: Boolean;
+    FSnapshotTries: Integer;
+    FSnapshotFailed: Boolean;     // the last snapshot could not be written
+    FSnapshotError: string;
+    FSnapshotRetryAt: QWord;      // no snapshot for the journal's size before this tick
     FDefaultName: string;
     procedure ClearItems;
     procedure EnsureDefault;
+    procedure JournalAppend(const ARecord: TBytes);
     procedure JournalPut(P: PStoredPlaylist);
     procedure JournalDelete(const AName: string);
-    procedure ApplyJournalRecord(const AData: TBytes);
+    procedure ApplyJournalRecord(const AData: TBytes; const AKeepName: string = '');
+    function ApplyJournal(AAtStart: Boolean; const AKeepName: string = ''): Integer;
+    procedure ReadUnreadJournal(const AKeepName: string = '');
     procedure PutItem(const AItem: TStoredPlaylist);
   public
     { AFile: the snapshot (playlists.adb); ADefaultName: the Default playlist }
@@ -94,6 +102,21 @@ type
     property Dirty: Boolean read FDirty;
     property DefaultName: string read FDefaultName;
     property FileName: string read FFile;
+    { the file of the store that Load could not open because another program
+      holds it: the snapshot (nothing is saved or journaled until Load has
+      read it) or the journal (read again before the next change is written;
+      a list shown meanwhile lacks its changes). '' when both were read. }
+    function FileInUse: string;
+    { something is not on the disk as it should be: the last snapshot could
+      not be written, or a change since the last snapshot could not be
+      journaled (that change is in memory only). Over with the next snapshot
+      that is written. A store that writes nothing because its file was in
+      use at the start (FileInUse) has not failed. }
+    function SaveFailed: Boolean;
+    { why, as the system said it ('' when nothing has failed) }
+    function SaveError: string;
+    { how often a snapshot was written or tried }
+    property SnapshotTries: Integer read FSnapshotTries;
   end;
 
 { a name a playlist may have: trimmed, no control characters }
@@ -336,6 +359,19 @@ end;
 
 { ---- journal ---- }
 
+{ One record into the journal. A record that cannot be written leaves its
+  change in memory only (SaveFailed); logged the first time since the last
+  snapshot. A held journal takes nothing on purpose and is no failure. }
+procedure TPlaylistStore.JournalAppend(const ARecord: TBytes);
+var
+  WasFailed: Boolean;
+begin
+  WasFailed := FJournal.Failed;
+  FJournal.Append(ARecord);
+  if FJournal.Failed and not WasFailed then
+    AddLog(SafeFormat(FMT_LOG_PLAYLISTS_JOURNAL_FAILED, [FJournal.LastError]), False, True);
+end;
+
 procedure TPlaylistStore.JournalPut(P: PStoredPlaylist);
 var
   W: TDbWriter;
@@ -344,11 +380,14 @@ begin
   try
     W.U8(JR_PL_PUT);
     WritePlaylist(W, P^);
-    FJournal.Append(W.Bytes);
+    JournalAppend(W.Bytes);
   finally
     W.Free;
   end;
-  if FJournal.Size > PL_JOURNAL_COMPACT_BYTES then Save;
+  { a snapshot that could not be written is not tried again at every change:
+    each try writes all playlists into a temporary file for nothing }
+  if (FJournal.Size > PL_JOURNAL_COMPACT_BYTES) and
+     ((not FSnapshotFailed) or (GetTickCount64 >= FSnapshotRetryAt)) then Save;
 end;
 
 procedure TPlaylistStore.JournalDelete(const AName: string);
@@ -359,26 +398,34 @@ begin
   try
     W.U8(JR_PL_DELETE);
     W.Str(AName);
-    FJournal.Append(W.Bytes);
+    JournalAppend(W.Bytes);
   finally
     W.Free;
   end;
 end;
 
-procedure TPlaylistStore.ApplyJournalRecord(const AData: TBytes);
+{ AKeepName: the playlist of this name is left as it is }
+procedure TPlaylistStore.ApplyJournalRecord(const AData: TBytes; const AKeepName: string);
 var
   R: TDbReader;
   T: Byte;
   I: Integer;
+  Put: TStoredPlaylist;
+  Name: string;
 begin
   R := TDbReader.Create(AData);
   try
     T := R.U8;
     if T = JR_PL_PUT then
-      PutItem(ReadPlaylist(R))
+    begin
+      Put := ReadPlaylist(R);
+      if (AKeepName = '') or not SameText(Put.Name, AKeepName) then PutItem(Put);
+    end
     else if T = JR_PL_DELETE then
     begin
-      I := IndexOf(R.Str);
+      Name := R.Str;
+      if (AKeepName <> '') and SameText(Name, AKeepName) then Exit;
+      I := IndexOf(Name);
       if I >= 0 then
       begin
         Dispose(Item(I));
@@ -390,6 +437,69 @@ begin
   end;
 end;
 
+{ The journal of the snapshot over the playlists. AAtStart: the journals kept
+  aside first, and the journal's file given half a second to become free;
+  else one try of the journal alone. Returns the records read. }
+function TPlaylistStore.ApplyJournal(AAtStart: Boolean; const AKeepName: string): Integer;
+var
+  Payloads: TList;
+  I: Integer;
+begin
+  Payloads := TList.Create;
+  try
+    if AAtStart then
+    begin
+      FJournal.ReplayAside(FGeneration, Payloads);
+      FJournal.Replay(FGeneration, Payloads);
+    end
+    else
+      FJournal.Replay(FGeneration, Payloads, 1);
+    Result := Payloads.Count;
+    for I := 0 to Payloads.Count - 1 do
+      try
+        ApplyJournalRecord(PDbPayload(Payloads[I])^.Data, AKeepName);
+      except
+        // a damaged record (its CRC was right): skipped
+      end;
+  finally
+    FreePayloads(Payloads);
+    Payloads.Free;
+  end;
+end;
+
+{ The journal could not be opened by Load: read now, before a change is
+  written (which would put the file aside unread). AKeepName: the playlist
+  the caller is changing - its pointer stays valid and its content is the
+  caller's. }
+procedure TPlaylistStore.ReadUnreadJournal(const AKeepName: string);
+begin
+  if not FJournal.Unread then Exit;
+  if ApplyJournal(False, AKeepName) > 0 then
+  begin
+    FDirty := True;
+    EnsureDefault;
+  end;
+end;
+
+function TPlaylistStore.SaveFailed: Boolean;
+begin
+  Result := FSnapshotFailed or FJournal.Failed;
+end;
+
+function TPlaylistStore.SaveError: string;
+begin
+  if FSnapshotFailed then Result := FSnapshotError
+  else if FJournal.Failed then Result := FJournal.LastError
+  else Result := '';
+end;
+
+function TPlaylistStore.FileInUse: string;
+begin
+  if FFileInUse then Result := FFile
+  else if FJournal.Unread then Result := FJournal.FileName
+  else Result := '';
+end;
+
 { ---- load / save ---- }
 
 procedure TPlaylistStore.Load;
@@ -399,13 +509,18 @@ var
   Gen: QWord;
   R: TDbReader;
   N, I: Integer;
-  Payloads: TList;
+  Found: TDbLoad;
 begin
   ClearItems;
   FDirty := False;
   FLoadFailed := False;
+  FSnapshotFailed := False;
+  FSnapshotError := '';
   FGeneration := 0;
-  if LoadSnapshot(FFile, PL_MAGIC, Gen, Body, Err) then
+  FJournal.Held := False;
+  Found := LoadSnapshotEx(FFile, PL_MAGIC, Gen, Body, Err);
+  FFileInUse := Found = dlInUse;
+  if Found = dlLoaded then
   begin
     R := TDbReader.Create(Body);
     try
@@ -424,36 +539,28 @@ begin
       R.Free;
     end;
   end;
-  if Err <> '' then
+  if FFileInUse then
+  begin
+    { held by another program, not damaged: no copy, and nothing is written
+      until the file has been read }
+    FLoadFailed := True;
+    AddLog(SafeFormat(FMT_LOG_PLAYLISTS_IN_USE, [Err]), False, True);
+  end
+  else if Err <> '' then
   begin
     FLoadFailed := True;
     AddLog(SafeFormat(FMT_LOG_PLAYLISTS_LOAD_FAILED, [Err]), False, True);
-    if BackupFileWithTimestamp(FFile, BackupPath) then
+    if BackupFileOnce(FFile, BackupPath) then
     begin
       AddLog(SafeFormat(FMT_LOG_PLAYLISTS_BACKUP, [BackupPath]), False, True);
-      BackupFileWithTimestamp(FJournal.FileName, BackupPath);
+      BackupFileOnce(FJournal.FileName, BackupPath);
       FLoadFailed := False;
     end;
   end;
-  if not FLoadFailed then
-  begin
-    Payloads := TList.Create;
-    try
-      if FJournal.Replay(FGeneration, Payloads) > 0 then
-      begin
-        for I := 0 to Payloads.Count - 1 do
-          try
-            ApplyJournalRecord(PDbPayload(Payloads[I])^.Data);
-          except
-            // a damaged record (its CRC was right): skipped
-          end;
-        FDirty := True;
-      end;
-    finally
-      FreePayloads(Payloads);
-      Payloads.Free;
-    end;
-  end;
+  { a journal next to a snapshot that was not read belongs to that snapshot:
+    it is neither read nor written }
+  FJournal.Held := FLoadFailed;
+  if (not FLoadFailed) and (ApplyJournal(True) > 0) then FDirty := True;
   EnsureDefault;
 end;
 
@@ -463,19 +570,29 @@ var
   I: Integer;
   Err: string;
 begin
-  if FLoadFailed and FileExists(FFile) then Exit;
+  if FLoadFailed and (FFileInUse or FileExists(FFile)) then Exit;
+  ReadUnreadJournal;
   W := TDbWriter.Create;
   try
     W.U32(FItems.Count);
     for I := 0 to FItems.Count - 1 do WritePlaylist(W, Item(I)^);
+    Inc(FSnapshotTries);
     if SaveSnapshot(FFile, PL_MAGIC, FGeneration + 1, W.Bytes, Err) then
     begin
       Inc(FGeneration);
-      FJournal.Reset(FGeneration);
+      FLoadFailed := False;
+      FSnapshotFailed := False;
+      FSnapshotError := '';
+      FJournal.StartAfterSnapshot(FGeneration);
       FDirty := False;
     end
     else
+    begin
+      FSnapshotFailed := True;
+      FSnapshotError := Err;
+      FSnapshotRetryAt := GetTickCount64 + SNAPSHOT_RETRY_MS;
       AddLog(SafeFormat(FMT_LOG_PLAYLISTS_SAVE_FAILED, [Err]), False, True);
+    end;
   finally
     W.Free;
   end;
@@ -488,6 +605,7 @@ var
   N: string;
 begin
   Result := nil;
+  ReadUnreadJournal;
   N := CleanPlaylistName(AName);
   if (N = '') or (IndexOf(N) >= 0) then Exit;
   New(Result);
@@ -508,6 +626,7 @@ var
   J: Integer;
 begin
   Result := False;
+  ReadUnreadJournal;
   N := CleanPlaylistName(ANewName);
   P := Find(AOldName);
   if (P = nil) or (N = '') or IsDefault(AOldName) or IsDefault(N) then Exit;
@@ -517,8 +636,13 @@ begin
   P^.Name := N;
   P^.Modified := Now;
   FDirty := True;
-  JournalDelete(Old);
+  { the new name first: cut off between the two records (a crash, a full
+    disk), the playlist is there under both names, never under none. A name
+    that only changed its capitals is one record - the record of the new
+    name takes the old one's place, and a delete of the old name would take
+    the playlist away again }
   JournalPut(P);
+  if not SameText(Old, N) then JournalDelete(Old);
   Result := True;
 end;
 
@@ -527,6 +651,7 @@ var
   I: Integer;
 begin
   Result := False;
+  ReadUnreadJournal;
   if IsDefault(AName) then Exit;
   I := IndexOf(AName);
   if I < 0 then Exit;
@@ -540,6 +665,7 @@ end;
 procedure TPlaylistStore.Changed(P: PStoredPlaylist);
 begin
   if P = nil then Exit;
+  ReadUnreadJournal(P^.Name);
   P^.Modified := Now;
   FDirty := True;
   JournalPut(P);
@@ -548,6 +674,7 @@ end;
 procedure TPlaylistStore.SetEntries(P: PStoredPlaylist; const AEntries: TPlaylistEntries);
 begin
   if P = nil then Exit;
+  ReadUnreadJournal(P^.Name);
   P^.Entries := Copy(AEntries);
   Changed(P);
 end;

@@ -6,6 +6,240 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.27 (3 December 2026)
+-------------------------------------------------------------------------------
+
+File formats
+  - Fixed: a cover stored in front of the tags in a FLAC file (as some
+    converters write it) was not shown, and was removed from the file when its
+    tags or ReplayGain values were saved. Such covers are now shown and kept.
+  - Fixed: on a drive that cannot replace a file in one step (some NAS and
+    mounted drives), a tag save could lose the music file when another
+    program had it open at that moment. The old file is now kept until the
+    new one is in its place.
+  - Fixed: editing the comment of an MP3, AAC, WAV, AIFF, DSF or DFF file
+    removed the data other programs keep in comment fields of their own (the
+    gapless playback data of iTunes, for example). Only the comment itself is
+    changed now, and the Comment field no longer shows that data.
+  - Fixed: the first save of an MP3 or AAC file that only had an old ID3v1 tag
+    (a ReplayGain scan was enough) could turn its title, artist and album into
+    wrong letters for other programs when that text was not Western. The text
+    is now copied as it is.
+  - A FLAC file with an ID3 tag in front of its data loses that tag when its
+    tags are saved. The tag is now copied to the TagBackups folder first, and
+    the file is not saved when that copy cannot be made.
+  - Fixed: saving tags to a file named .flac that is not a plain FLAC file (an
+    Ogg stream, for example) could leave it broken. Such a file is no longer
+    changed.
+  - Fixed: saving tags to an AIFF file above 4 GB could write the tag into the
+    middle of its sound. Such a file is no longer changed.
+  - Tags are no longer saved to a file whose structure is not in order: a DSF
+    or DFF file that is cut short or points to a tag that is not there, a WAV
+    or AIFF file that ends inside a chunk, a FLAC or ID3 tag that holds more
+    than it announces, an M4A file whose track cannot be read. Before, such a
+    save could lose part of the tag or of the file. The file still plays.
+  - Fixed: saving tags to an MP3 file whose tag announces a footer that is not
+    there removed the first ten bytes of the sound.
+  - Tags are no longer saved when the file could not be read in full, or when
+    another program changed it while the tags were written.
+  - An M4A file that holds positions a save cannot move is no longer changed.
+  - Fixed: the cover of an MP3 file with an ID3v2.2 tag (as early versions of
+    iTunes wrote it) was not shown and was written in the wrong form.
+  - Fixed: ReplayGain values in an ID3v2.2 tag were not read.
+  - Fixed: after every tag of an MP3 file was removed, the values of its old
+    ID3v1 tag came back.
+  - Fixed: repairing an MP3 tag that announces more than it holds could remove
+    the start of the music.
+  - Fixed: editing a field that another program stored in an M4A file under a
+    name of its own stored it under another name.
+  - Some smaller fixes in saving tags.
+  - Fixed: a damaged DFF or FLAC file could make the program hang when it
+    was opened or a position in it was chosen.
+  - Fixed: a damaged part of a FLAC or Apple Lossless file played as a burst
+    of noise or ended the track. It is now silence of its length, the music
+    goes on after it, and the log says where it was.
+  - A FLAC file whose header gives no length (a stream recording, for
+    example) now has its length, a progress and a place to seek to.
+  - Cue files in UTF-16 with the high byte first are now read.
+
+Library
+  - Fixed: after the clocks changed to summer time, the next refresh scan
+    read every file of the library again, as if all of them had changed.
+  - Fixed: a playlist rule on the Date field never found a track.
+  - Fixed: a file that could not be read during a scan (still being copied,
+    for example) became a track without tags. It is now read at the next
+    scan. A file replaced by an older one is read again too.
+  - Fixed: a music file that an interrupted tag save had left under another
+    name was missing in the library. A scan now gives such a file its name
+    back and says so in the log. Other files left behind by a tag save are
+    named in the log and never deleted.
+  - Fixed: when one library folder went away (a USB disk unplugged), new
+    files in the other folders were no longer noticed.
+  - Fixed: when the statistics file was damaged, the plays and ratings of
+    the time since the last save were lost too. They are now kept with the
+    backup of the damaged file.
+  - Fixed: when another program changed the artist, album or title tag of a
+    file, the track lost its rating, favourite mark and play count. They now
+    go along with the new tags at the next scan, as long as the track has
+    the length it had. What was lost this way before cannot be brought back.
+  - The heart in the Now Playing banner no longer replaces ratings of 1 to 4
+    stars. It now gives 5 stars to the playing track and to the tracks of
+    the album that have no rating.
+  - Fixed: a track whose album artist tag was added or changed by another
+    program could show no rating and no plays any more after it was played
+    or rated once.
+  - Fixed: a rating set to none on a track of an album marked with the heart
+    could come back as 5 stars after a restart.
+  - Fixed: the track playing when Windows shut down could miss its play
+    count.
+  - Fixed: editing a virtual folder whose link file could not be read
+    opened an empty list, and OK saved that over the link. Such a link is
+    now not opened, with a message. Links in very long folder paths are
+    read now.
+  - Fixed: the program could close with an error when a scan ended while
+    the right-click menu of the library or a virtual folder dialog was
+    open.
+  - Opening artists, albums and folders in the tree is faster in a large
+    library, and so is the search.
+  - The search and the rules of an auto-playlist now take capitals and small
+    letters as the same in Cyrillic and Greek text too.
+  - Fixed: closing the program during a scan could take a minute or more
+    when a drive of the library did not answer. It now closes after a few
+    seconds.
+
+Playlists
+  - Fixed: with shuffle on, showing the playing playlist again, pressing F5
+    or saving tags shuffled the play queue anew, so tracks already played
+    could come again.
+  - Fixed: Remove dead items could remove other tracks than the ones it
+    named when the list was sorted again while its question was open.
+  - Fixed: a playlist with thousands of albums kept every album picture it
+    had shown in memory.
+  - Importing an M3U file now also reads addresses of files (file://...),
+    paths with forward slashes and paths from the root of a drive; lines
+    that name no music file are left out. Stop in the "Waiting for drive..."
+    window stops the import.
+  - Fixed: a playlist could be lost when the program was ended by force at
+    the moment the playlist was renamed.
+  - Some speed improvements with very large playlists.
+
+Playback
+  - Fixed: when the DAC could not be opened for another reason than its
+    sample rate (exclusive mode switched off in Windows, for example), the
+    program asked to play the track resampled. The reason is now shown.
+  - Fixed: with PCM to DSD at a rate the DAC does not take, the next track
+    was not played and the first one started again.
+  - Fixed: Pause pressed in the last second of a track did not hold the next
+    track.
+  - Fixed: with PCM to DSD64, two tracks played without a break had a tiny
+    gap in the DSD stream at the join.
+  - Fixed: Pause and Play pressed quickly around a jump in the track could
+    leave the sound off for two seconds.
+  - ASIO: a driver that does not change to the sample rate asked for now
+    gives a message instead of playing at the wrong speed.
+  - ASIO: the last moment of a track is no longer cut when the stream is
+    closed after it (the end of the queue, or another sample rate next).
+  - A track now starts a little sooner with PCM to DSD, and a long raw AAC
+    file opens faster.
+
+Properties
+  - Setting a new cover for many files at once now uses far less memory.
+  - Track and Disc now take a total: "5/12" writes the number and the total.
+    The two fields accept only digits and "/".
+  - Fixed: text that is no number in Track or Disc ("CD1") removed the number
+    from the selected files.
+  - Fixed: a new cover, or removing the cover, deleted every picture stored in
+    the file. Only the cover shown is replaced or removed now; a back cover or
+    booklet pages in the file stay.
+  - Long comments (lyrics, a review) are now shown and saved in full. Before,
+    Properties showed only the first 4000 characters or so, and a very long
+    comment in an MP3, WAV, AIFF, DSF or DFF file could not be changed
+    afterwards. Such a file takes about 32,000 characters; a longer comment
+    is shortened to that and the log says so.
+  - Fixed: with several files selected, Backspace or Delete in an empty field
+    that shows "Varies" emptied that field in every selected file. Such a
+    field now leaves each file's own value until a text is typed into it.
+
+ReplayGain
+  - Fixed: an album whose files have no album artist tag (a sampler, an album
+    with guest artists) was measured as one album per artist, so its files
+    got different album gains. Such files in one folder with the same album
+    name are now measured as one album. To correct albums scanned before:
+    scan them again with "recalculate all".
+  - The album artist is now also read from the tag field "ALBUM ARTIST".
+  - The values of a scan are no longer saved to a file that was changed after
+    it was measured.
+  - Files with more than two channels are now measured as the stereo mix
+    that is played. Before, their channels were measured one by one, some
+    with the wrong weight. Scan such albums again with "recalculate all" to
+    correct their values.
+  - A file with damaged parts is no longer measured; the log names it.
+  - A file whose values could not be saved now counts as not scanned, so a
+    scan of the missing files measures its album again.
+
+General
+  - When Windows shuts down while tags are still being written to music
+    files, Aulumic now asks Windows to wait and says why on the shutdown
+    screen. The choice to shut down anyway stays; files not written yet then
+    keep their old tags.
+  - Fixed: Ctrl+V without text in the clipboard removed the selected text.
+  - The title bar now has a button for the full screen view beside the one
+    for the mini player.
+  - Fixed: after a tag save, the library could miss what another program had
+    changed in that file before.
+  - Fixed: a message that came up while Aulumic waited for a drive could not
+    be answered, and the program had to be ended in Task Manager.
+  - Fixed: when another program (a backup or a virus scanner, for example)
+    held the file of the library, of the ratings and play counts or of the
+    playlists at the moment Aulumic started, that file was taken for
+    damaged: Aulumic started with an empty library or without playlists and
+    could save that over the good file. Aulumic now says which file is in
+    use and offers Try again and Quit; nothing is changed meanwhile.
+  - Fixed: a damaged data file was copied again at every start. It is now
+    copied once.
+  - Artist pictures are now only downloaded over a secure connection.
+  - Aulumic now wakes a sleeping drive (with the "Waiting for drive..." window)
+    before it reads files dropped on it, imported from an M3U file or listed
+    in the folder dialog, and before Properties or the Cover Art Viewer read
+    a file again. Before, the window could freeze until the disk spun up.
+  - Fixed: a sleeping drive was not woken for the tracks of a cue sheet and
+    for files in very long folder paths.
+  - Fixed: closing the Booklet Viewer while a large booklet was still
+    loading froze the program until it was loaded.
+  - Fixed: a broken answer from the internet (Artist Info, the update check)
+    could end the program.
+  - Fixed: Aulumic started while the copy before was still closing did
+    nothing. It now waits for that copy to end and starts.
+  - Music files opened from Explorer while a dialog is open are now added
+    when the dialog is closed, not underneath it.
+  - Fixed: a maximized window that was closed while minimized came back as
+    a normal window.
+  - The folder dialog now opens folders with very long paths.
+  - Changes that were not saved yet (plays, ratings, playlists) are no
+    longer lost when another program holds their file for a moment at the
+    start; a virtual folder is saved in one step.
+  - Aulumic now says when the library, the ratings and play counts, the
+    playlists or the settings could not be saved (a full disk, a read-only
+    file): a note in the status line when it happens, and at closing a
+    message with the reason and the choices Try again and Close anyway.
+    Before, such changes were lost without a word.
+  - Fixed: when the data folder next to the program could not be written for
+    a moment at the start (several music files opened at once from the file
+    manager, for example), Aulumic started with an empty library and default
+    settings from another folder, without a word. It now stays with its data
+    folder, and says so at the start when that folder cannot be written.
+  - A data folder is now used by one copy of Aulumic at a time: a second copy
+    on the same folder (another Windows user, another PC) says that the data
+    is in use and ends. Before, the copy that closed last replaced the
+    changes of the other.
+  - Fixed: settings saved by a copy that was closing could be replaced by
+    older ones when Aulumic was started again at that moment.
+  - Fixed: with a Windows user name in letters the PC's own language does not
+    have, Aulumic could not keep its data when it ran from a folder it cannot
+    write to.
+  - The log now names the data folder at every start.
+
+
 Version 1.1.0.26 (2 December 2026)
 -------------------------------------------------------------------------------
 

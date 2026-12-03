@@ -65,7 +65,8 @@ procedure ReleaseUpdateCheck(var ACheck: TUpdateCheck);
 implementation
 
 uses
-  Windows, fpjson, jsonparser;
+  Windows, fpjson, jsonparser,
+  uLastFmScraper;   // GetCheckedJSON
 
 const
   LATEST_HOST: UnicodeString = 'api.github.com';
@@ -178,7 +179,7 @@ begin
   Data := nil;
   try
     try
-      Data := GetJSON(AJson);
+      Data := GetCheckedJSON(AJson);
       if Assigned(Data) and (Data.JSONType = jtObject) then
       begin
         Node := Data.FindPath('tag_name');

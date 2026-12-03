@@ -34,6 +34,7 @@ type
     procedure SheetsThatAreNotRight;
     procedure ASheetInsideAFile;
     procedure DamagedSheetsAreReadWithoutAFault;
+    procedure ASlowFolderDoesNotHoldUpTheOthers;
   end;
 
   TTestCueLibrary = class(TTestCase)
@@ -92,6 +93,33 @@ implementation
 uses
   ALCueSheet, AuAudioTypes, ALMetadata, ALReaders, ALSourceFactory, ALAudioTypes, uAppStrings, uReplayGainScan,
   AudioTag, baseTag, tag_vorbis, TestHelpers, Forms, AuPlaylistPane;
+
+{ ---- one thread asks for a file's sheet ---- }
+
+type
+  TSheetAsker = class(TThread)
+  public
+    MusicFile: string;
+    procedure Execute; override;
+  end;
+
+var
+  GSlowEntered, GSlowGo: PRTLEvent;
+
+procedure TSheetAsker.Execute;
+var
+  S: TCueSheet;
+  I: Integer;
+begin
+  CueSheetOf(MusicFile, S, I);
+end;
+
+function SlowEmbeddedText(const AFile: string): string;
+begin
+  RTLEventSetEvent(GSlowEntered);
+  RTLEventWaitFor(GSlowGo, 5000);
+  Result := '';
+end;
 
 const
   // three tracks in a file of ten seconds
@@ -178,6 +206,51 @@ begin
   // and without
   B := BytesOf('TITLE "Caf'#$C3#$A9'"');
   AssertEquals('TITLE "Caf'#$C3#$A9'"', DecodeCueBytes(B));
+  // UTF-16, the low byte first and the high byte first
+  B := BytesOf(#$FF#$FE'C'#0'a'#0'f'#0#$E9#0);
+  AssertEquals('UTF-16 LE', 'Caf'#$C3#$A9, DecodeCueBytes(B));
+  B := BytesOf(#$FE#$FF#0'C'#0'a'#0'f'#0#$E9);
+  AssertEquals('UTF-16 BE', 'Caf'#$C3#$A9, DecodeCueBytes(B));
+end;
+
+{ Reading what a folder holds can take seconds (a drive that spins up, a
+  FLAC file whose tags are read for its sheet): a question about a file of
+  another folder must not wait for it }
+procedure TTestCueSheet.ASlowFolderDoesNotHoldUpTheOthers;
+var
+  Dir: string;
+  Slow, Other: TSheetAsker;
+  Old: TCueEmbeddedText;
+  InTime: Boolean;
+begin
+  Dir := CreateTestDir;
+  Old := CueEmbeddedTextOf;
+  GSlowEntered := RTLEventCreate;
+  GSlowGo := RTLEventCreate;
+  CueEmbeddedTextOf := @SlowEmbeddedText;
+  ForgetCueSheets;
+  Slow := TSheetAsker.Create(True);
+  Other := TSheetAsker.Create(True);
+  try
+    Slow.MusicFile := Dir + 'slow\a.flac';
+    Other.MusicFile := Dir + 'other\b.wav';
+    Slow.Start;
+    RTLEventWaitFor(GSlowEntered, 5000);
+    Other.Start;
+    InTime := WaitForThreadTerminate(Other.Handle, 2000) = 0;
+    RTLEventSetEvent(GSlowGo);
+    Slow.WaitFor;
+    Other.WaitFor;
+    AssertTrue('The other folder was answered while the slow one was read', InTime);
+  finally
+    CueEmbeddedTextOf := Old;
+    Slow.Free;
+    Other.Free;
+    RTLEventDestroy(GSlowEntered);
+    RTLEventDestroy(GSlowGo);
+    ForgetCueSheets;
+    RemoveTestTree(Dir);
+  end;
 end;
 
 procedure TTestCueSheet.ASheetWithOneFilePerTrackHasNoImage;

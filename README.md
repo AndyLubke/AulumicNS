@@ -61,6 +61,8 @@ Aulumic does one thing: it plays your own music files, unchanged, on Windows. So
 
 Wishes are welcome under **Discussions**, faults under **Issues**; the Support section below says what to expect.
 
+Aulumic only changes a music file when asked to: saving tags, a cover or ReplayGain values. As with any program that does, a backup of the music collection is a good idea. Aulumic comes without warranty; see the Licence section.
+
 ## Download
 
 Take `AulumicNS-<version>-win64.zip` from the **Releases** page of this repository, unpack it into a folder of your choice and start `AulumicNS.exe`.

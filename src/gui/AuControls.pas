@@ -432,6 +432,7 @@ type
     FMin, FMax: Integer;
     FSpinHot: Integer;            // -1 none, 0 up arrow, 1 down arrow
     FPlaceholder: string;
+    FAllowedChars: string;
     FOnChange, FOnEnterKey: TNotifyEvent;
     function GetText: string;
     function SpinLeft: Integer;
@@ -478,6 +479,9 @@ type
       the command itself (the same as its key) }
     function CanEditCommand(ACmd: TAuEditCommand): Boolean;
     procedure EditCommand(ACmd: TAuEditCommand);
+    { what Ctrl+V does with the clipboard's text: it replaces the selection;
+      no text leaves the field as it is }
+    procedure PasteText(const AText: string); virtual;
     { the selection as caret and anchor (0-based positions in the text) }
     procedure SetSelection(ACaret, AAnchor: Integer);
     function SelectedText: string;
@@ -486,6 +490,8 @@ type
     property MinValue: Integer read FMin write FMin;
     property MaxValue: Integer read FMax write FMax;
     property Numeric: Boolean read FNumeric write FNumeric;
+    { the only characters the field takes, typed or pasted ('' = all) }
+    property AllowedChars: string read FAllowedChars write FAllowedChars;
     property Spin: Boolean read FSpin write FSpin;
     property Search: Boolean read FSearch write FSearch;
     property ReadOnly: Boolean read FReadOnly write FReadOnly;
@@ -544,6 +550,7 @@ type
     function PanBy(DX, DY: Integer): Boolean; override;   // touch
   public
     function ScrollOffset: Integer; override;
+    procedure PasteText(const AText: string); override;
   protected
     procedure DoPaint(G: TGfx); override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
@@ -2954,18 +2961,26 @@ end;
 
 procedure TAuEdit.InsertText(const T: UnicodeString);
 var
-  U: UnicodeString;
+  U, Allowed: UnicodeString;
   I: Integer;
 begin
   if FReadOnly then Exit;
   U := '';
+  Allowed := UTF8Decode(FAllowedChars);
   for I := 1 to Length(T) do
-    if T[I] >= ' ' then U := U + T[I];
+    if (T[I] >= ' ') and ((Allowed = '') or (Pos(T[I], Allowed) > 0)) then U := U + T[I];
+  { nothing to insert: the selection stays }
+  if U = '' then Exit;
   if HasSel then DeleteSel;
   Insert(U, FText, FCaret + 1);
   Inc(FCaret, Length(U));
   FAnchor := FCaret;
   DoChanged;
+end;
+
+procedure TAuEdit.PasteText(const AText: string);
+begin
+  InsertText(UTF8Decode(AText));
 end;
 
 function TAuEdit.TextLeft: Integer;
@@ -3127,21 +3142,33 @@ begin
     VK_BACK:
       if not FReadOnly then
       begin
-        if HasSel then DeleteSel
+        { a key with nothing to delete is no change of the text }
+        if HasSel then
+        begin
+          DeleteSel;
+          DoChanged;
+        end
         else if FCaret > 0 then
         begin
           Delete(FText, FCaret, 1);
           Dec(FCaret);
           FAnchor := FCaret;
+          DoChanged;
         end;
-        DoChanged;
       end;
     VK_DELETE:
       if not FReadOnly then
       begin
-        if HasSel then DeleteSel
-        else if FCaret < Length(FText) then Delete(FText, FCaret + 1, 1);
-        DoChanged;
+        if HasSel then
+        begin
+          DeleteSel;
+          DoChanged;
+        end
+        else if FCaret < Length(FText) then
+        begin
+          Delete(FText, FCaret + 1, 1);
+          DoChanged;
+        end;
       end;
     VK_ESCAPE:
       if FSearch and (FText <> '') then
@@ -3173,7 +3200,7 @@ begin
               DoChanged;
             end;
           end;
-        Ord('V'): if not FReadOnly then InsertText(UTF8Decode(Clipboard.AsText));
+        Ord('V'): PasteText(Clipboard.AsText);
       else
         Exit;
       end;
@@ -3622,11 +3649,18 @@ begin
   for I := 1 to Length(T) do
     if (T[I] >= ' ') or (T[I] = #10) then U := U + T[I]
     else if T[I] = #9 then U := U + ' ';
+  { nothing to insert: the selection stays }
+  if U = '' then Exit;
   if HasSel then DeleteSel;
   Insert(U, FText, FCaret + 1);
   Inc(FCaret, Length(U));
   FAnchor := FCaret;
   MemoChanged;
+end;
+
+procedure TAuMemo.PasteText(const AText: string);
+begin
+  InsertMemo(UTF8Decode(StringReplace(AText, #13#10, #10, [rfReplaceAll])));
 end;
 
 procedure TAuMemo.Resize;
@@ -3794,7 +3828,7 @@ begin
     Ord('V'):
       if (Shift = [ssCtrl]) and not FReadOnly then
       begin
-        InsertMemo(UTF8Decode(StringReplace(Clipboard.AsText, #13#10, #10, [rfReplaceAll])));
+        PasteText(Clipboard.AsText);
         Key := 0;
         Exit;
       end;

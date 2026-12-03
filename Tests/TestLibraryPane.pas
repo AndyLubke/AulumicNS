@@ -39,6 +39,7 @@ type
   published
     procedure ARebuildKeepsOpenNodesSelectionAndScrollPosition;
     procedure ANodeThatIsGoneLeavesTheFocusOnItsParent;
+    procedure AMenusNodeIsFoundAgainByItsPathAfterARebuild;
     procedure AnEmptiedSearchGivesTheTreeBack;
     procedure ASearchOnScreenSurvivesARebuild;
     procedure ATileSearchShowsTheAlbumsOfTheTracksFound;
@@ -204,6 +205,31 @@ begin
   AssertNotNull(FPane.Tree.FocusedNode);
   AssertEquals('Artists', FPane.Tree.FocusedNode.Caption);
   AssertTrue('the group is still open', Artists.Expanded);
+end;
+
+{ A context menu or a dialog of its entries may stay open while the tree is
+  built again (a scan or a tag batch ends): its node is then freed. The main
+  window keeps the path and asks for the node again - the new node, or none
+  when it is gone, never its parent }
+procedure TTestLibraryPane.AMenusNodeIsFoundAgainByItsPathAfterARebuild;
+var
+  N: TAuTreeNode;
+  Kept, Gone: string;
+begin
+  Fill(10);
+  FPane.Init(FLib);
+  FPane.Tree.Expand(Artists);
+  N := Open('Artists' + SEP + 'Artist 05');
+  Kept := FPane.Tree.NodePath(N);
+  N := FPane.Tree.FindPath('Artists' + SEP + 'Artist 10' + SEP + 'Album 10-1', True);
+  Gone := FPane.Tree.NodePath(N);
+  Fill(9);
+  FPane.RefreshLibrary;
+  AssertTrue('The tree says that nodes left it', FPane.Tree.Removals > 0);
+  N := FPane.Tree.NodeAtPath(Kept, True);
+  AssertNotNull('A node that is still there is found', N);
+  AssertEquals('By its own path', Kept, FPane.Tree.NodePath(N));
+  AssertNull('A node that is gone gives nil, not its parent', FPane.Tree.NodeAtPath(Gone, True));
 end;
 
 procedure TTestLibraryPane.AnEmptiedSearchGivesTheTreeBack;

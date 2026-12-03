@@ -139,7 +139,16 @@ begin
       begin
         FLastChange := GetTickCount64;
         InterlockedExchange(FChanged, 1);
-        if not FindNextChangeNotification(H[W - WAIT_OBJECT_0]) then Break;
+        { a folder that went away (deleted, its disk unplugged) is no longer
+          watched; the others are, as before }
+        I := W - WAIT_OBJECT_0;
+        if not FindNextChangeNotification(H[I]) then
+        begin
+          FindCloseChangeNotification(H[I]);
+          if I < N - 1 then Move(H[I + 1], H[I], (N - 1 - I) * SizeOf(THandle));
+          Dec(N);
+          InterlockedExchange(FWatched, N - 1);
+        end;
       end;
     end;
   finally

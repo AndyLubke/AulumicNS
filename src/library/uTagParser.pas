@@ -345,7 +345,7 @@ begin
               SetLength(Cond.SubValues, SubCount + 1);
               Cond.SubValues[SubCount].RawStr     := SubStr;
               Cond.SubValues[SubCount].LowerStr   := LowerCase(SubStr);
-              Cond.SubValues[SubCount].CleanLower := LowerCase(StripAccents(SubStr));
+              Cond.SubValues[SubCount].CleanLower := SearchForm(SubStr);
               if Cond.DataType = dtNumeric then
                 Cond.SubValues[SubCount].NumVal := StrToInt64Def(SubStr, 0)
               else

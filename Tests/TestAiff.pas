@@ -51,6 +51,7 @@ type
     procedure ASaveKeepsTheSoundAndEveryOtherChunk;
     procedure ATagIsReplacedNotAdded;
     procedure ADamagedFileIsNotRewritten;
+    procedure AFileAbove4GBIsNotRewritten;
     procedure TheLibraryReadsItsProperties;
   end;
 
@@ -64,7 +65,91 @@ implementation
 
 uses
   Math, ALAudioTypes, ALReaders, ALReaderAIFF, ALSourceFactory, ALMetadata, uAudioUtils, uAppStrings,
-  AudioTag, baseTag, tag_id3v2, TestHelpers;
+  AudioTag, baseTag, tag_id3v2, AuAudioTypes, TestHelpers;
+
+{ ---- a file of more than 4 GB that exists in memory only ---- }
+
+type
+  { a file of ASize bytes that begins with AHead; zeros behind it }
+  TBigStream = class(TStream)
+  private
+    FHead: AnsiString;
+    FLen, FPos: Int64;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(const AHead: AnsiString; ASize: Int64);
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+var
+  BigHead: AnsiString;
+  BigSize: Int64;
+  BigWritten: Boolean;       // the save opened a file to write into
+
+constructor TBigStream.Create(const AHead: AnsiString; ASize: Int64);
+begin
+  inherited Create;
+  FHead := AHead;
+  FLen := ASize;
+end;
+
+function TBigStream.GetSize: Int64;
+begin
+  Result := FLen;
+end;
+
+function TBigStream.Read(var Buffer; Count: Longint): Longint;
+var
+  N: Int64;
+begin
+  Result := Count;
+  if FPos + Result > FLen then Result := FLen - FPos;
+  if Result <= 0 then Exit(0);
+  FillChar(Buffer, Result, 0);
+  if FPos < Length(FHead) then
+  begin
+    N := Length(FHead) - FPos;
+    if N > Result then N := Result;
+    Move(FHead[FPos + 1], Buffer, N);
+  end;
+  Inc(FPos, Result);
+end;
+
+function TBigStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  case Origin of
+    soBeginning: FPos := Offset;
+    soCurrent: FPos := FPos + Offset;
+    soEnd: FPos := FLen + Offset;
+  end;
+  Result := FPos;
+end;
+
+function BigOpen(const AFileName: string; AMode: Word; out AStream: TStream): Boolean;
+begin
+  Result := Pos('mem:\', AFileName) = 1;
+  if not Result then Exit;
+  if (AMode and fmCreate) = fmCreate then
+  begin
+    BigWritten := True;
+    AStream := TMemoryStream.Create;
+  end
+  else
+    AStream := TBigStream.Create(BigHead, BigSize);
+end;
+
+function BigExists(const AFileName: string; out AExists: Boolean): Boolean;
+begin
+  Result := Pos('mem:\', AFileName) = 1;
+  AExists := Result and (AFileName = 'mem:\big.aiff');
+end;
+
+function BigDelete(const AFileName: string): Boolean;
+begin
+  Result := Pos('mem:\', AFileName) = 1;
+end;
 
 { ---- bytes ---- }
 
@@ -675,6 +760,41 @@ begin
   SaveBytes(F, Before);
   AssertTrue('Refused', Retitle(F) <> '');
   AssertTrue('The file is as it was', FileBytes(F) = Before);
+end;
+
+{ sound of more than 4 GB written with sizes that wrapped around: the FORM
+  "ends" inside the samples, where a save would put the tag }
+procedure TTestAiff.AFileAbove4GBIsNotRewritten;
+const
+  GB4: Int64 = 4294967296;
+  REST = 1024 * 1024;         // what the wrapped sizes still describe
+var
+  R: TTagReader;
+  Saved: Boolean;
+begin
+  BigHead := 'FORM' + BE32(4 + 26 + 8 + REST) + 'AIFF' + Comm(2, 1000, 16, 44100) +
+    'SSND' + BE32(REST) + BE32(0) + BE32(0);
+  BigSize := GB4 + 8 + 4 + 26 + 8 + REST;
+  BigWritten := False;
+  AuOpenFileHook := @BigOpen;
+  AuFileExistsHook := @BigExists;
+  AuDeleteFileHook := @BigDelete;
+  try
+    R := GetFileTagsObject('mem:\big.aiff');
+    try
+      AssertFalse('The file is read', R.LoadFailed);
+      R.Tags.SetFrameValue('TIT2', 'New title', TID3Frame);
+      Saved := R.SaveToFile('mem:\out.aiff');
+    finally
+      R.Free;
+    end;
+  finally
+    AuOpenFileHook := nil;
+    AuFileExistsHook := nil;
+    AuDeleteFileHook := nil;
+  end;
+  AssertFalse('The save is refused', Saved);
+  AssertFalse('Nothing was written', BigWritten);
 end;
 
 procedure TTestAiff.TheLibraryReadsItsProperties;

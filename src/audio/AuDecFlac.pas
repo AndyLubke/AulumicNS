@@ -54,6 +54,8 @@ type
     FBlock: array of Int32;     // interleaved samples of the current frame
     FBlockFrames, FBlockPos: Integer;
     FBlockFirst: Int64;         // sample number of the first sample in FBlock
+    FDamagedFrames: Integer;    // frames given as silence (checksum or content wrong)
+    FDamagedRun: Integer;       // of them, those in a row up to now
     procedure Refill(Need: Integer);
     function ByteAt: Byte; inline;
     function FilePos: Int64; inline;
@@ -69,26 +71,36 @@ type
     procedure DecodeResidual(BlockSize, Order: Integer; Dest: PInt64);
     function FindNextFrame(out FirstSample: Int64): Boolean;
     procedure ReadMetadata;
+    procedure FindLength;
   public
     destructor Destroy; override;
     procedure Open(const AFileName: string); override;
     function ReadPcm(Dest: PInt32; MaxFrames: Integer): Integer; override;
     procedure Seek(Frame: Int64); override;
+    { frames whose checksum or content was wrong: each was given as silence
+      of its length, and the stream went on at the next frame }
+    property DamagedFrames: Integer read FDamagedFrames;
   end;
 
 implementation
 
 const
+  { damaged frames in a row that are given as silence; one more and the
+    stream ends there with the format error (a file whose frames all fail is
+    not played as silence from end to end) }
+  MAX_DAMAGED_RUN = 16;
   WindowSize = 4 * 1024 * 1024;
   MinAhead = 2 * 1024 * 1024 + 64;    // a frame never needs more
 
 var
   Crc8Table: array[0..255] of Byte;
+  Crc16Table: array[0..255] of Word;
 
 procedure InitCrc8;
 var
   I, J: Integer;
   C: Byte;
+  W: Word;
 begin
   for I := 0 to 255 do
   begin
@@ -96,6 +108,14 @@ begin
     for J := 0 to 7 do
       if C and $80 <> 0 then C := (C shl 1) xor $07 else C := C shl 1;
     Crc8Table[I] := C;
+  end;
+  { the frame's CRC-16: polynomial x^16 + x^15 + x^2 + 1 }
+  for I := 0 to 255 do
+  begin
+    W := Word(I shl 8);
+    for J := 0 to 7 do
+      if W and $8000 <> 0 then W := Word((W shl 1) xor $8005) else W := Word(W shl 1);
+    Crc16Table[I] := W;
   end;
 end;
 
@@ -171,6 +191,7 @@ end;
 function TAuFlacDecoder.ReadBits(N: Integer): QWord;
 begin
   if N = 0 then Exit(0);
+  if N < 0 then raise EAuAudio.CreateKind(aekFormat, 'FLAC: a negative bit count');
   if N > 56 then
   begin
     Result := ReadBits(N - 32) shl 32;
@@ -370,10 +391,47 @@ begin
   ReadMetadata;
   FFirstFrame := FilePos;
   SetLength(FSub, FInfo.Channels);
+  if FInfo.TotalFrames < 0 then FindLength;
+  SeekFile(FFirstFrame);
   FBlockFrames := 0;
   FBlockPos := 0;
   FBlockFirst := 0;
   FPos := 0;
+  FDamagedFrames := 0;
+  FDamagedRun := 0;
+end;
+
+{ STREAMINFO gives no length (an encoder writing into a pipe, a stream
+  recording): the frames at the end of the file are decoded, and the last one
+  whose checksum is right gives it - its first sample and its size. The end is
+  searched in a larger part of the file until a frame is found }
+procedure TAuFlacDecoder.FindLength;
+var
+  Back, Last: Int64;
+  Damaged: Integer;
+begin
+  Last := 0;
+  Back := 1024 * 1024;
+  repeat
+    if Back > FFileSize - FFirstFrame then Back := FFileSize - FFirstFrame;
+    SeekFile(FFileSize - Back);
+    FBlockFrames := 0;
+    FBlockPos := 0;
+    FDamagedRun := 0;
+    try
+      while True do
+      begin
+        Damaged := FDamagedFrames;
+        if not DecodeFrame then Break;
+        if FDamagedFrames = Damaged then Last := Math.Max(Last, FBlockFirst + FBlockFrames);
+      end;
+    except
+      on EAuAudio do ;
+    end;
+    if (Last > 0) or (Back >= FFileSize - FFirstFrame) then Break;
+    Back := Back * 4;
+  until False;
+  if Last > 0 then FInfo.TotalFrames := Last;
 end;
 
 { ---- frames ---- }
@@ -490,6 +548,9 @@ begin
   if ReadBits(1) = 1 then
   begin
     Wasted := ReadUnary + 1;
+    { a sample keeps at least one bit; a negative size would read nothing and
+      step the reader back in front of the frame }
+    if Wasted >= Bps then raise EAuAudio.CreateKind(aekFormat, 'FLAC: more wasted bits than the sample has');
     Dec(Bps, Wasted);
   end;
   if Length(FSub[Ch]) < BlockSize then SetLength(FSub[Ch], BlockSize);
@@ -544,6 +605,9 @@ end;
 function TAuFlacDecoder.DecodeFrame: Boolean;
 var
   BlockSize, Bps, CA, Ch, I, NCh: Integer;
+  StartPos, Start: Int64;
+  Crc: Word;
+  Bad: Boolean;
   First: Int64;
   A, B, M: Int64;
   L, R: PInt64;
@@ -553,24 +617,64 @@ begin
   ByteAlign;
   Refill(MinAhead);
   if FIdx >= FLen then Exit;
+  { where the frame begins in the file. A whole frame is in the window from
+    here on (MinAhead), so its bytes are there for the checksum - unless
+    damaged content made the reader run on and the window moved }
+  StartPos := FilePos;
   if not ParseHeader(BlockSize, Bps, CA, First) then
   begin
     { lost sync (damaged file): search the next frame }
     if not FindNextFrame(First) then Exit;
+    StartPos := FilePos;
     if not ParseHeader(BlockSize, Bps, CA, First) then Exit;
   end;
   if CA <= 7 then NCh := CA + 1 else NCh := 2;
   if NCh <> FInfo.Channels then raise EAuAudio.CreateKind(aekFormat, 'FLAC: channel count changes');
-  for Ch := 0 to NCh - 1 do
-  begin
-    { the side channel has one bit more }
-    if ((CA = 8) and (Ch = 1)) or ((CA = 9) and (Ch = 0)) or ((CA = 10) and (Ch = 1)) then
-      DecodeSubframe(Ch, BlockSize, Bps + 1)
+  { a frame whose content cannot be decoded or whose checksum is wrong (a bad
+    sector, a broken download) is silence of its length; the next frame is
+    looked for after its header }
+  Bad := False;
+  try
+    for Ch := 0 to NCh - 1 do
+    begin
+      { the side channel has one bit more }
+      if ((CA = 8) and (Ch = 1)) or ((CA = 9) and (Ch = 0)) or ((CA = 10) and (Ch = 1)) then
+        DecodeSubframe(Ch, BlockSize, Bps + 1)
+      else
+        DecodeSubframe(Ch, BlockSize, Bps);
+    end;
+    ByteAlign;
+    Crc := 0;
+    Start := StartPos - FWinStart;
+    if (Start >= 0) and (FIdx >= Start) and (FIdx <= FLen) then
+    begin
+      for I := Integer(Start) to FIdx - 1 do
+        Crc := Word((Crc shl 8) xor Crc16Table[(Crc shr 8) xor FData[I]]);
+      Bad := ReadBits(16) <> Crc;
+    end
     else
-      DecodeSubframe(Ch, BlockSize, Bps);
+      Bad := True;         // the window moved: the frame was not what it said
+  except
+    on EAuAudio do
+    begin
+      Bad := True;
+      SeekFile(StartPos + 2);
+    end;
   end;
-  ByteAlign;
-  ReadBits(16);   // frame CRC-16 (not verified; the stream MD5 is checked by the tests)
+  if not Bad then FDamagedRun := 0;
+  if Bad then
+  begin
+    Inc(FDamagedRun);
+    if FDamagedRun > MAX_DAMAGED_RUN then
+      raise EAuAudio.CreateKind(aekFormat, 'FLAC: too many damaged frames in a row');
+    Inc(FDamagedFrames);
+    if Length(FBlock) < BlockSize * NCh then SetLength(FBlock, BlockSize * NCh);
+    FillChar(FBlock[0], BlockSize * NCh * SizeOf(Int32), 0);
+    FBlockFrames := BlockSize;
+    FBlockPos := 0;
+    FBlockFirst := First;
+    Exit(True);
+  end;
   if CA >= 8 then
   begin
     L := @FSub[0][0];
@@ -716,9 +820,14 @@ begin
       Inc(Tries);
     until Tries > 30;
   end;
-  { 2. decode forward to the frame that holds the target sample }
+  { 2. decode forward to the frame that holds the target sample; a frame that
+    does not move the position on ends the search }
   while FBlockFirst + FBlockFrames <= Frame do
+  begin
+    First := FBlockFirst;
     if not DecodeFrame then Break;
+    if FBlockFirst <= First then Break;
+  end;
   FBlockPos := Integer(Math.Max(0, Math.Min(Frame - FBlockFirst, FBlockFrames)));
   FPos := FBlockFirst + FBlockPos;
 end;

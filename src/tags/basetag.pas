@@ -21,7 +21,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
   AulumicTag is a fork of OvoTag (C) 2011 Marco Caselli; see README.md.
   Changes:
     Data-safe saving: temporary file, flush to disk and atomic replacement
-    (MoveFileExW); restricted Delete+Rename fallback; LastUpdateError and
+    (MoveFileExW); restricted fallback that moves the old file aside and
+    never deletes it under its own name; LastUpdateError and
     LoadFailed (no save when the existing tag could not be read); image stream
     handling fixes.
 }
@@ -145,6 +146,11 @@ type
     procedure Add(Frame: TFrameElement);
     procedure Remove(Frame: TFrameElement);
     procedure AddImage(Image: TImageElement);
+    // Takes one picture out of the list and frees it
+    procedure RemoveImage(Image: TImageElement);
+    // ANew takes the place of AOld among the frames (AOld is freed); added
+    // at the end when AOld is not in the list
+    procedure ReplaceFrame(AOld, ANew: TFrameElement);
     procedure Clear;
     function GetFrameValue(const ID: string): string;
     procedure SetFrameValue(const ID: string; const Value: string; FrameClass: TFrameElementClass);
@@ -158,6 +164,28 @@ type
     procedure ClearImages;
   end;
 
+  { TCheckedReadStream }
+  // A file being read, with a note of every read that returned fewer bytes
+  // than asked although the file holds them: a read error. A reader that
+  // loads through it must not take such a file as read - what the failed
+  // read would have found (a tag chunk, a frame) would count as absent, and
+  // a save would then replace it. Owns the stream it reads.
+  TCheckedReadStream = class(TStream)
+  private
+    FInner: TStream;
+    FInnerSize: Int64;
+    FShortRead: Boolean;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(AInner: TStream);
+    destructor Destroy; override;
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+    property ShortRead: Boolean read FShortRead;
+  end;
+
   { TTagReader }
   TTagReaderClass = class of TTagReader;
 
@@ -168,6 +196,10 @@ type
     // Human-readable reason why the last UpdateFile failed
     // ('' after success), so callers can report skipped files.
     FLastUpdateError: string;
+    // True when the last UpdateFile left the complete new file under its
+    // temporary name and the old file under its aside name (neither could
+    // get the file's name)
+    FNewFileLeft: boolean;
     // True when the file could not be read when this reader was
     // created (LoadFromFile returned False). UpdateFile then refuses to save:
     // the tag in memory is empty or incomplete, and saving would replace the
@@ -196,6 +228,7 @@ type
     property Duration: int64 read GetDuration;
     property MediaProperty: TMediaProperty read DumpInfo;
     property LastUpdateError: string read FLastUpdateError;
+    property NewFileLeft: boolean read FNewFileLeft;
     property LoadFailed: boolean read FLoadFailed;
     property TextOnly: boolean read FTextOnly;
   end;
@@ -214,6 +247,33 @@ threadvar
   // reader may save. Set through audiotag.GetFileTagsObject, never directly.
   TagReadRecover: boolean;
 
+// The steps by which UpdateFile puts the new file in the place of the old
+// one. A test answers for them through TagExchangeHook (True = handled; AOk
+// and, for a refused replace, the Windows error in AErr), so that a drive
+// that cannot replace or rename a file can be played through.
+type
+  TTagExchangeStep = (xsReplace, xsRename, xsDelete);
+  TTagExchangeHook = function(AStep: TTagExchangeStep; const AFrom, ATo: string;
+    out AOk: Boolean; out AErr: Cardinal): Boolean;
+
+var
+  TagExchangeHook: TTagExchangeHook = nil;
+  // Called by UpdateFile when the new file is written and the old one not
+  // yet replaced: a test changes the old file here, as another program might
+  TagSavedHook: procedure(const AFile: string) = nil;
+  // The saves that are between writing their new file and giving it its name
+  // (any thread). While it is not 0, a file under a temporary or an aside
+  // name may belong to a save that is still at work.
+  TagSavesRunning: LongInt = 0;
+
+// Rename and delete as UpdateFile does them (names as given, long form included)
+function TagExchangeRename(const AFrom, ATo: string): Boolean;
+function TagExchangeDelete(const AName: string): Boolean;
+// The names UpdateFile uses next to AFileName: the new file while it is
+// written, and the old file while the new one takes its name
+function TagTempName(const AFileName: string): string;
+function TagAsideName(const AFileName: string): string;
+
 function GetTagByID(const Tags: TcommonTags; Field: TIDFields): string; inline;
 procedure SetTagByID(var Tags: TcommonTags; Field: TIDFields; const Value: string); inline;
 function ExportToJson(const Tags: TcommonTags): string;
@@ -223,6 +283,97 @@ implementation
 uses
   fpjson{$IFDEF WINDOWS}, Windows{$ENDIF},
   AuAudioTypes;   // LongPath (paths of 260 characters and more)
+
+{ TCheckedReadStream }
+
+constructor TCheckedReadStream.Create(AInner: TStream);
+begin
+  inherited Create;
+  FInner     := AInner;
+  FInnerSize := AInner.Size;
+end;
+
+destructor TCheckedReadStream.Destroy;
+begin
+  FInner.Free;
+  inherited Destroy;
+end;
+
+function TCheckedReadStream.GetSize: Int64;
+begin
+  Result := FInnerSize;
+end;
+
+function TCheckedReadStream.Read(var Buffer; Count: Longint): Longint;
+var
+  P: Int64;
+begin
+  P := FInner.Position;
+  Result := FInner.Read(Buffer, Count);
+  if (Result < Count) and (P + Count <= FInnerSize) then
+    FShortRead := True;
+end;
+
+function TCheckedReadStream.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+function TCheckedReadStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  Result := FInner.Seek(Offset, Origin);
+end;
+
+// The size and the time of the last write of a file (ALongName: its name as
+// LongPath gives it). False when they cannot be asked for.
+function FileStamp(const ALongName: string; out ASize, ATime: Int64): Boolean;
+{$IFDEF WINDOWS}
+var
+  Info: WIN32_FILE_ATTRIBUTE_DATA;
+begin
+  ASize := 0;
+  ATime := 0;
+  Info := Default(WIN32_FILE_ATTRIBUTE_DATA);
+  Result := Windows.GetFileAttributesExW(PWideChar(UTF8Decode(ALongName)), GetFileExInfoStandard, @Info);
+  if Result then
+  begin
+    ASize := (Int64(Info.nFileSizeHigh) shl 32) or Info.nFileSizeLow;
+    ATime := (Int64(Info.ftLastWriteTime.dwHighDateTime) shl 32) or Info.ftLastWriteTime.dwLowDateTime;
+  end;
+end;
+{$ELSE}
+begin
+  ASize := 0;
+  ATime := 0;
+  Result := False;
+end;
+{$ENDIF}
+
+function TagExchangeRename(const AFrom, ATo: string): Boolean;
+var
+  Err: Cardinal;
+begin
+  if Assigned(TagExchangeHook) and TagExchangeHook(xsRename, AFrom, ATo, Result, Err) then Exit;
+  Result := SysUtils.RenameFile(AFrom, ATo);
+end;
+
+function TagExchangeDelete(const AName: string): Boolean;
+var
+  Err: Cardinal;
+begin
+  if Assigned(TagExchangeHook) and TagExchangeHook(xsDelete, AName, '', Result, Err) then Exit;
+  Result := SysUtils.DeleteFile(AName);
+end;
+
+function TagTempName(const AFileName: string): string;
+begin
+  Result := ChangeFileExt(AFileName, '.~.' + ExtractFileExt(AFileName));
+end;
+
+function TagAsideName(const AFileName: string): string;
+begin
+  Result := ChangeFileExt(AFileName, '.~.old' + ExtractFileExt(AFileName));
+end;
 
 operator = (const t1, t2: TCommonTags) b: boolean;
 begin
@@ -444,11 +595,11 @@ var
   // the \\?\ forms of FileName and SaveFile for the file
   // calls (a path of 260 characters and more; the temporary name is longer
   // than the file's). SaveToFile takes SaveFile and does the same itself.
-  LName, LSave: string;
-  // True once the original file was deleted by the fallback.
-  // From then on the temporary file may be the only copy and is never deleted.
-  OriginalDeleted: boolean;
-  // The Delete + Rename fallback is only allowed when replacing
+  LName, LSave, LAside: string;
+  // True while the fallback has the original under its aside name. The
+  // temporary file is never deleted then.
+  OriginalAside: boolean;
+  // The aside + rename fallback is only allowed when replacing
   // is not supported at all, never after 'file in use' errors
   AllowFallback: boolean;
   {$IFDEF WINDOWS}
@@ -466,13 +617,18 @@ var
   {$ENDIF}
 var
   Flushed: boolean;
+  // the file as it was before the new one was written
+  Stamped: boolean;
+  Size0, Time0, Size1, Time1: Int64;
 begin
-  SaveFile         := ChangeFileExt(FileName, '.~.' + ExtractFileExt(FileName));
+  SaveFile         := TagTempName(FileName);
   LName            := LongPath(FileName);
   LSave            := LongPath(SaveFile);
+  LAside           := LongPath(TagAsideName(FileName));
   Result           := False;
   FLastUpdateError := '';
-  OriginalDeleted  := False;
+  FNewFileLeft     := False;
+  OriginalAside    := False;
   AllowFallback    := False;
 
   // Never save when the existing tag could not be read: the tag
@@ -489,12 +645,27 @@ begin
     Exit(False);
   end;
 
+  InterlockedIncrement(TagSavesRunning);
   try
+    Stamped := FileStamp(LName, Size0, Time0);
     Result := SaveToFile(SaveFile);
 
     if not Result then
       FLastUpdateError := 'the tag could not be written safely (the existing tag ' +
                           'contains data that would be lost, or the file is damaged)';
+
+    if Result and Assigned(TagSavedHook) then
+      TagSavedHook(FileName);
+
+    // The new file was made from the old one as it was read. When another
+    // program has written to the old one meanwhile, the new file is a mix of
+    // two states and must not take its place.
+    if Result and Stamped and
+       ((not FileStamp(LName, Size1, Time1)) or (Size1 <> Size0) or (Time1 <> Time0)) then
+    begin
+      Result := False;
+      FLastUpdateError := 'the file was changed by another program while its tags were written';
+    end;
 
     if Result then
     begin
@@ -537,14 +708,22 @@ begin
       begin
         for Attempt := 1 to TRANSIENT_RETRIES do
         begin
-          Result := Windows.MoveFileExW(
-                      PWideChar(WideSave),
-                      PWideChar(WideTarget),
-                      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH
-                    );
-          if Result then
-            Break;
-          Err := Windows.GetLastError;
+          if Assigned(TagExchangeHook) and TagExchangeHook(xsReplace, LSave, LName, Result, Err) then
+          begin
+            if Result then
+              Break;
+          end
+          else
+          begin
+            Result := Windows.MoveFileExW(
+                        PWideChar(WideSave),
+                        PWideChar(WideTarget),
+                        MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH
+                      );
+            if Result then
+              Break;
+            Err := Windows.GetLastError;
+          end;
           if not IsTransient(Err) then
             Break;
           Sleep(TRANSIENT_DELAY_MS);
@@ -570,18 +749,38 @@ begin
       AllowFallback := True;
       {$ENDIF}
 
-      // Fallback if MoveFileExW is unsupported by a network/NAS filesystem
+      // Fallback if MoveFileExW is unsupported by a network/NAS filesystem.
+      // The original is moved aside, never deleted under its own name: a
+      // deleted file that another program holds open keeps its name until
+      // that handle closes, so the new file could not take the name and the
+      // original would vanish afterwards.
       if (not Result) and Flushed and AllowFallback then
       begin
-        Result := SysUtils.DeleteFile(LName);
-        if Result then
+        if FileExists(LAside) then
+          FLastUpdateError := Format('an older copy "%s" is in the way; ' +
+            'it must be moved or deleted first', [ExtractFileName(TagAsideName(FileName))])
+        else if TagExchangeRename(LName, LAside) then
         begin
-          OriginalDeleted := True;
-          Result := SysUtils.RenameFile(LSave, LName);
+          OriginalAside := True;
+          Result := TagExchangeRename(LSave, LName);
           if not Result then
           begin
             Sleep(25);
-            Result := SysUtils.RenameFile(LSave, LName);
+            Result := TagExchangeRename(LSave, LName);
+          end;
+          if Result then
+          begin
+            // the new file is flushed and has the name: the old one can go
+            OriginalAside := False;
+            TagExchangeDelete(LAside);
+          end
+          else if TagExchangeRename(LAside, LName) then
+            OriginalAside := False
+          else
+          begin
+            FNewFileLeft     := True;
+            FLastUpdateError := Format('the file could not get its name back: the old file is now ' +
+              '"%s" and the new one "%s"', [ExtractFileName(TagAsideName(FileName)), ExtractFileName(SaveFile)]);
           end;
         end;
       end;
@@ -590,13 +789,15 @@ begin
         FLastUpdateError := '';
     end;
   finally
-    // CRITICAL: Only delete the temporary SaveFile while the original was never
-    // deleted and still exists on disk! If DeleteFile(FileName) succeeded and
-    // RenameFile failed, SaveFile is the ONLY surviving copy of the user's audio
-    // track (the original may still be visible as 'delete pending').
-    if (not OriginalDeleted) and FileExists(LName) and FileExists(LSave) then
-    begin
-      SysUtils.DeleteFile(LSave);
+    // The temporary file is only deleted while the original is in its place.
+    // With the original moved aside, both files stay.
+    try
+      if (not OriginalAside) and FileExists(LName) and FileExists(LSave) then
+      begin
+        TagExchangeDelete(LSave);
+      end;
+    finally
+      InterlockedDecrement(TagSavesRunning);
     end;
   end;
 end;
@@ -694,6 +895,25 @@ procedure TTags.AddImage(Image: TImageElement);
 begin
   if Assigned(Image) then
     ImagesList.Add(Image);
+end;
+
+procedure TTags.RemoveImage(Image: TImageElement);
+begin
+  if Assigned(Image) then
+    ImagesList.Remove(Image);
+end;
+
+procedure TTags.ReplaceFrame(AOld, ANew: TFrameElement);
+var
+  Idx: Integer;
+begin
+  if not Assigned(ANew) then
+    Exit;
+  Idx := FramesList.IndexOf(AOld);
+  if Idx >= 0 then
+    FramesList[Idx] := ANew     // the list frees the old frame
+  else
+    FramesList.Add(ANew);
 end;
 
 procedure TTags.Clear;

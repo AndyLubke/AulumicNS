@@ -162,10 +162,46 @@ function CompareTrackInfo(Item1, Item2: Pointer): integer;
 // insensitive); an empty RawString matches the "Unknown Artist / Genre" labels
 function ContainsDelimitedItem(const RawString, TargetItem: string): boolean;
 
+{ The date and size of a file (as a scan reads them: DOS time, local) against
+  those of its record: True when they are the same file. Windows gives a
+  file's time in local time with the bias of TODAY, so after the clocks
+  change every unchanged file is one hour off; exactly one hour with the
+  same size counts as the same file. }
+function SameFileStamp(ATime, ASize, ARecordTime, ARecordSize: Int64): Boolean;
+// The file is not the one its record was made of (another date or size,
+// except the one hour of a clock change): it has to be read again
+function FileNewerThanRecord(ATime, ASize, ARecordTime, ARecordSize: Int64): Boolean;
+
 implementation
 
 uses
-  Windows, contnrs, uAppStrings;
+  Windows, Math, contnrs, uAppStrings;
+
+function OneHourApart(A, B: Int64): Boolean;
+var
+  DA, DB: TDateTime;
+begin
+  Result := False;
+  if (A <= 0) or (B <= 0) or (A > High(LongInt)) or (B > High(LongInt)) then Exit;
+  try
+    DA := FileDateToDateTime(LongInt(A));
+    DB := FileDateToDateTime(LongInt(B));
+  except
+    Exit;
+  end;
+  { one hour, to the two seconds of a DOS time }
+  Result := Abs(Abs(DA - DB) - 1 / 24) < 2 / 86400;
+end;
+
+function SameFileStamp(ATime, ASize, ARecordTime, ARecordSize: Int64): Boolean;
+begin
+  Result := (ASize = ARecordSize) and ((ATime = ARecordTime) or OneHourApart(ATime, ARecordTime));
+end;
+
+function FileNewerThanRecord(ATime, ASize, ARecordTime, ARecordSize: Int64): Boolean;
+begin
+  Result := not SameFileStamp(ATime, ASize, ARecordTime, ARecordSize);
+end;
 
 { TTrackList }
 
@@ -393,7 +429,9 @@ begin
 
   SetLength(Items, AList.Count);
   KeyCount := 0;
-  Names    := TFPDataHashTable.Create;
+  { as many slots as tracks: a table of the default size takes longer to make
+    than a short list takes to sort }
+  Names    := TFPDataHashTable.CreateWith(Max(389, AList.Count), @RSHash);
   Ptrs     := TList.Create;
   try
     for I := 0 to AList.Count - 1 do

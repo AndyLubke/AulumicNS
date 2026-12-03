@@ -240,6 +240,8 @@ begin
   try
     try
       fStream   := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
       fFileSize := fStream.Size;
 
       if fFileSize < SizeOf(WAVHeader) then
@@ -314,20 +316,20 @@ begin
         // Read the ID3 chunk via a dedicated TMemoryStream so
         // TID3Tags.ReadFromStream starts at Position = 0 regardless of where the
         // chunk sits in the WAV file!
-        if TagCopySize >= 10 then
+        if TagCopySize >= 1 then
         begin
           TagMem := TMemoryStream.Create;
           try
             TagMem.CopyFrom(fStream, TagCopySize);
             TagMem.Position := 0;
-            fTags.ReadFromStream(TagMem);
+            fTags.ReadFromChunk(TagMem);
           finally
             TagMem.Free;
           end;
         end;
       end;
 
-      Result := True;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       on E: Exception do
         Result := False;
@@ -366,7 +368,8 @@ begin
 
   try
     try
-      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // other programs may read the file while it is copied, not write to it
+      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyWrite);
       // Refuse to rewrite WAV files larger than the 4 GB RIFF limit
       if (SourceStream.Size < SizeOf(WAVHeader)) or (SourceStream.Size > (MAX_RIFF_WAV_SIZE + 8)) then
         Exit(False);
@@ -470,6 +473,16 @@ begin
       // Never overwrite a WAV file if the 'data' chunk was not preserved!
       if not SawDataChunk then
         Exit(False);
+
+      // The form ends inside the header of a chunk: those bytes belong to
+      // something this code cannot take apart, so the file is not rewritten
+      // (a few zero bytes at the end of the form are nothing to lose)
+      while SourceStream.Position < RiffLimit do
+      begin
+        PadByte := 0;
+        if (SourceStream.Read(PadByte, 1) < 1) or (PadByte <> 0) then
+          Exit(False);
+      end;
 
       // Bytes after the declared RIFF form (e.g. a trailing ID3v1
       // 'TAG' block or chunks appended without updating the RIFF size) are kept

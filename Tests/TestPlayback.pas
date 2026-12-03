@@ -110,6 +110,8 @@ type
     procedure FormatRefusedForAMomentPlays;
     procedure MissingDeviceIsReportedAtOnce;
     procedure DeviceInUseIsTriedThreeMoreTimes;
+    procedure AFailedOpenIsNotASampleRateQuestion;
+    procedure OnlyKnownErrorsAreNotAboutTheFormat;
     procedure LostBufferRecoversWithoutLoss;
     procedure StopEndsThePlayback;
     procedure FullVolumeOn24In32StaysBitPerfect;
@@ -199,6 +201,7 @@ implementation
 uses
   Math, uAppConsts, TestHelpers,
   ALWasapiApi,                   // TTestNativeLayouts
+  ALOutputWasapi,                // WasapiOpenFailure
   ALAudioEngine;                 // TTestDeviceNames
 
 const
@@ -680,6 +683,41 @@ begin
   AssertTrue('No device system: an error', FThread.HasError);
   AssertEquals('No device system: endpoint error', Ord(aeEndpointFail), Ord(FThread.ErrorType));
   AssertEquals('No device system: every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ An open that fails for another reason than the format (exclusive mode not
+  allowed, access denied, a driver error) is reported with the output's own
+  text - not as a sample rate the device does not take, whose question would
+  change the resampler setting and fail the same way }
+procedure TTestPlayback.AFailedOpenIsNotASampleRateQuestion;
+begin
+  WritePatternWav(FDir + 'a.wav', 10000);
+  FRecorder.FailNextOpens([oorFailed]);
+  Play(FDir + 'a.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  AssertTrue('An error', FThread.HasError);
+  AssertTrue('Not the sample rate question', FThread.ErrorType <> aeSampleRateUnsupported);
+  AssertEquals('The output''s own error', Ord(aeAudioFail), Ord(FThread.ErrorType));
+  AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+
+  { a refused format still is the sample rate question }
+  Restart;
+  FRecorder.FailNextOpens([oorFormatUnsupported]);
+  Play(FDir + 'a.wav');
+  AssertTrue('Refused: ends', WaitForEnd(END_WAIT_MS));
+  AssertEquals('Refused: the sample rate', Ord(aeSampleRateUnsupported), Ord(FThread.ErrorType));
+end;
+
+{ which answers of Windows to the start of a stream are not about the format }
+procedure TTestPlayback.OnlyKnownErrorsAreNotAboutTheFormat;
+begin
+  AssertTrue('exclusive mode not allowed: a message', WasapiOpenFailure(HRESULT($8889000E)) = oorFailed);
+  AssertTrue('access denied: a message', WasapiOpenFailure(HRESULT($80070005)) = oorFailed);
+  AssertTrue('unsupported format', WasapiOpenFailure(HRESULT($88890008)) = oorFormatUnsupported);
+  AssertTrue('an invalid argument: taken for the format', WasapiOpenFailure(HRESULT($80070057)) = oorFormatUnsupported);
+  AssertTrue('an error of the driver''s own: taken for the format', WasapiOpenFailure(HRESULT($80004005)) = oorFormatUnsupported);
+  AssertTrue('in use', WasapiOpenFailure(HRESULT($8889000A)) = oorInUse);
+  AssertTrue('device gone', WasapiOpenFailure(HRESULT($88890004)) = oorLostWhileStarting);
 end;
 
 procedure TTestPlayback.DeviceInUseIsTriedThreeMoreTimes;

@@ -156,6 +156,56 @@ begin
   end;
 end;
 
+{ The path a line of an M3U file names: an address of a file
+  (file:///C:/..., file://server/share/...; %xx are bytes of UTF-8), forward
+  slashes, a path from the root of the list's drive (\folder\file), a path
+  beside the list. '' for an address that is no file (http://...). }
+function M3ULinePath(const ALine, ABaseDir: string): string;
+var
+  S, Hex: string;
+  I, V: Integer;
+begin
+  S := ALine;
+  if SameText(Copy(S, 1, 7), 'file://') then
+  begin
+    Delete(S, 1, 7);
+    { %xx }
+    Result := '';
+    I := 1;
+    while I <= Length(S) do
+    begin
+      if (S[I] = '%') and (I + 2 <= Length(S)) then
+      begin
+        Hex := Copy(S, I + 1, 2);
+        V := StrToIntDef('$' + Hex, -1);
+        if V >= 0 then
+        begin
+          Result := Result + Chr(V);
+          Inc(I, 3);
+          Continue;
+        end;
+      end;
+      Result := Result + S[I];
+      Inc(I);
+    end;
+    S := StringReplace(Result, '/', '\', [rfReplaceAll]);
+    if SameText(Copy(S, 1, 10), 'localhost\') then Delete(S, 1, 9);
+    { \C:\... is a local path, server\share\... a share }
+    if (Length(S) >= 3) and (S[1] = '\') and (S[3] = ':') then Delete(S, 1, 1)
+    else if (S <> '') and (S[1] <> '\') and not ((Length(S) >= 2) and (S[2] = ':')) then S := '\\' + S;
+    Exit(S);
+  end;
+  { any other address is no file }
+  I := Pos('://', S);
+  if (I > 1) and (I <= 10) then Exit('');
+  S := StringReplace(S, '/', '\', [rfReplaceAll]);
+  if (Length(S) >= 2) and ((S[2] = ':') or (Copy(S, 1, 2) = '\\')) then
+    Result := S
+  else if S[1] = '\' then
+    Result := ExtractFileDrive(ABaseDir) + S
+  else
+    Result := ExpandFileName(IncludeTrailingPathDelimiter(ABaseDir) + S);
+end;
 procedure ParseM3UEntries(const AM3UPath: string; out AEntries: TM3UEntries);
 var
   SL: TStringList;
@@ -195,8 +245,14 @@ begin
 
       if LinePath[1] = '#' then Continue;
 
-      if (Length(LinePath) < 2) or ((LinePath[2] <> ':') and (Copy(LinePath, 1, 2) <> '\\')) then
-        LinePath := ExpandFileName(IncludeTrailingPathDelimiter(BaseDir) + LinePath);
+      LinePath := M3ULinePath(LinePath, BaseDir);
+      { a web address, a picture, another playlist: no track }
+      if (LinePath = '') or not IsValidMusicFile(LinePath) then
+      begin
+        ExtTitle := '';
+        ExtSecs  := 0;
+        Continue;
+      end;
 
       AEntries[Count].Path     := LinePath;
       AEntries[Count].ExtTitle := ExtTitle;

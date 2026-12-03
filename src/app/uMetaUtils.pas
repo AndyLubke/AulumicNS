@@ -47,6 +47,9 @@ procedure AddPeople(var AList: TPersonArray; const ARawTag: string;
   AWithRoles: Boolean; const ARole: string = '');
 
 function StripAccents(const S: string): string;
+// The form of a text that searches and playlist rules compare: without
+// accents and in small letters, in every alphabet
+function SearchForm(const S: string): string;
 
 // Returns a single formatted string (perfect for standard labels)
 function FormatTagString(const RawTags: string; MaxItems: Integer = 0;
@@ -287,6 +290,23 @@ begin
   end;
 end;
 
+// LowerCase knows A..Z alone: what is left of other letters once the accents
+// are gone (Cyrillic, Greek, a few Latin ones) is lowered by its Unicode
+// rule. Plain text, which is nearly all of a western library, never gets
+// that far. The Greek capital sigma has two small forms (the one at the end
+// of a word is its own letter): both count as the same.
+function SearchForm(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := LowerCase(StripAccents(S));
+  for I := 1 to Length(Result) do
+    if Ord(Result[I]) > 127 then
+    begin
+      Result := StringReplace(UTF8LowerCase(Result), #$CF#$82, #$CF#$83, [rfReplaceAll]);
+      Exit;
+    end;
+end;
 // Strips accents (used when searching by the user)
 function StripAccents(const S: string): string;
 var

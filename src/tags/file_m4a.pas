@@ -484,7 +484,7 @@ var
     V: array of string;
     N: Integer;
     EntryName, FreeName: string;
-    Num: TBytes;
+    Num, Kept: TBytes;
   begin
     if AValues.Count = 0 then
       Exit;                                 // the field was emptied
@@ -514,7 +514,15 @@ var
         FreeName := LowerCase(AField)
       else
         FreeName := AField;
-      Append(Entries, Mp4FreeFormEntry(FreeName, V));
+      // an entry of the file keeps its other boxes (the text that says whose
+      // field it is)
+      Kept := nil;
+      if (AOld >= 0) and fEntries[AOld].FreeForm then
+        Kept := Mp4FreeFormEntryLike(fEntries[AOld].Raw, V);
+      if Kept <> nil then
+        Append(Entries, Kept)
+      else
+        Append(Entries, Mp4FreeFormEntry(FreeName, V));
     end;
   end;
 

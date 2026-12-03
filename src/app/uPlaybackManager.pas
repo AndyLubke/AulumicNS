@@ -115,6 +115,7 @@ type
     FIOWorker          : TPlaybackIOWorker;
     FOpenGeneration    : Integer;   // Current "open track" request
     FOpenPending       : Boolean;   // A track is being opened in the background
+    FOpenPaused    : Boolean;   // the track being opened starts paused (Pause came at the end of the one before)
     FOpenFilePath      : string;    // the file of that open request
     FGaplessGeneration : Integer;   // Current gapless probe request
     FProbePath         : string;    // Next track being probed
@@ -695,12 +696,141 @@ end;
 
 procedure TPlaybackManager.SyncQueue(NewQueueItems: TList; AKeepCurrent: Boolean = False);
 var
-  I, TargetID, OldPlace: Integer;
+  I, TargetID, OldPlace, OldCur: Integer;
   Found: Boolean;
   Kept: PQueueItem;
   TargetFilePath: string;
   TrackStillExists: Boolean;
   OldState: TPlaybackState;
+  OldIds: array of Integer;
+  OldPaths: array of string;
+  NewSorted: array of Pointer;   // the new items, ordered by address
+  HasCopies: Boolean;            // an item is in the new list twice
+
+  procedure SortNew(L, R: Integer);
+  var
+    I, J: Integer;
+    P, T: Pointer;
+  begin
+    while L < R do
+    begin
+      I := L;
+      J := R;
+      P := NewSorted[(L + R) div 2];
+      repeat
+        while PtrUInt(NewSorted[I]) < PtrUInt(P) do Inc(I);
+        while PtrUInt(NewSorted[J]) > PtrUInt(P) do Dec(J);
+        if I <= J then
+        begin
+          T := NewSorted[I];
+          NewSorted[I] := NewSorted[J];
+          NewSorted[J] := T;
+          Inc(I);
+          Dec(J);
+        end;
+      until I > J;
+      { the shorter part by a call, the longer one in this loop }
+      if J - L < R - I then
+      begin
+        SortNew(L, J);
+        L := I;
+      end
+      else
+      begin
+        SortNew(I, R);
+        R := J;
+      end;
+    end;
+  end;
+
+  function InNewItems(P: Pointer): Boolean;
+  var
+    Lo, Hi, Mid: Integer;
+  begin
+    Lo := 0;
+    Hi := High(NewSorted);
+    while Lo <= Hi do
+    begin
+      Mid := (Lo + Hi) div 2;
+      if NewSorted[Mid] = P then Exit(True);
+      if PtrUInt(NewSorted[Mid]) < PtrUInt(P) then Lo := Mid + 1 else Hi := Mid - 1;
+    end;
+    Result := False;
+  end;
+
+  { a shuffled order goes on as it was: the new items take the places of the
+    old ones (by file; among copies of a file the one with the old id first),
+    new tracks go to random places after the current one }
+  procedure KeepShuffledOrder;
+  var
+    Keys: TStringList;
+    Used: array of Boolean;
+    K, J, Cur, Lo: Integer;
+
+    function Take(const APath: string; AId: Integer): Integer;
+    var
+      P, Q: Integer;
+    begin
+      Result := -1;
+      if not Keys.Find(APath, P) then Exit;
+      while (P > 0) and (Keys[P - 1] = APath) do Dec(P);
+      Q := P;
+      while (Q < Keys.Count) and (Keys[Q] = APath) do
+      begin
+        J := Integer(PtrInt(Keys.Objects[Q]));
+        if not Used[J] then
+        begin
+          if Result < 0 then Result := J;
+          if PQueueItem(FOriginalQueue[J])^.TrackId = AId then Exit(J);
+        end;
+        Inc(Q);
+      end;
+    end;
+
+  begin
+    Keys := TStringList.Create;
+    try
+      { the paths as they are, compared byte by byte: the same entries come
+        back with the same text, and a comparison by language would cost a
+        second for a playlist of tens of thousands of tracks }
+      Keys.CaseSensitive := True;
+      Keys.UseLocale := False;
+      Keys.Duplicates := dupAccept;
+      for K := 0 to FOriginalQueue.Count - 1 do
+        Keys.AddObject(PQueueItem(FOriginalQueue[K])^.FilePath, TObject(PtrInt(K)));
+      Keys.Sorted := True;
+      SetLength(Used, FOriginalQueue.Count);
+      FPlayQueue.Clear;
+      Cur := -1;
+      for K := 0 to High(OldPaths) do
+      begin
+        J := Take(OldPaths[K], OldIds[K]);
+        if J < 0 then Continue;
+        Used[J] := True;
+        if K = OldCur then Cur := FPlayQueue.Count;
+        FPlayQueue.Add(FOriginalQueue[J]);
+      end;
+      for K := 0 to FOriginalQueue.Count - 1 do
+        if not Used[K] then
+        begin
+          if FShuffleMode = smTrack then
+          begin
+            Lo := Cur + 1;
+            J := Lo + Random(FPlayQueue.Count - Lo + 1);
+            FPlayQueue.Insert(J, FOriginalQueue[K]);
+          end
+          else
+            FPlayQueue.Add(FOriginalQueue[K]);
+        end;
+    finally
+      Keys.Free;
+    end;
+    ChangeRevision;
+    if Cur >= 0 then FCurrentIndex := Cur
+    else if FPlayQueue.Count > 0 then FCurrentIndex := 0
+    else FCurrentIndex := -1;
+  end;
+
 begin
   // Process any pending track swap against the current queue
   // BEFORE rebuilding the queue!
@@ -746,11 +876,41 @@ begin
   if FState = psPlaying then
     FState := psPaused;
 
+  // the shuffled order as it is, to go on with
+  OldIds := nil;
+  OldPaths := nil;
+  OldCur := FCurrentIndex;
+  if FShuffleMode <> smOff then
+  begin
+    SetLength(OldIds, FPlayQueue.Count);
+    SetLength(OldPaths, FPlayQueue.Count);
+    for I := 0 to FPlayQueue.Count - 1 do
+    begin
+      OldIds[I] := PQueueItem(FPlayQueue[I])^.TrackId;
+      OldPaths[I] := PQueueItem(FPlayQueue[I])^.FilePath;
+    end;
+  end;
+
+  { the new items in the order of their addresses: looking each old item up
+    in the list itself would be a walk over the whole list per item, which is
+    seconds for a playlist of tens of thousands of tracks }
+  NewSorted := nil;
+  HasCopies := False;
+  if Assigned(NewQueueItems) then
+  begin
+    SetLength(NewSorted, NewQueueItems.Count);
+    for I := 0 to NewQueueItems.Count - 1 do
+      NewSorted[I] := NewQueueItems[I];
+    SortNew(0, High(NewSorted));
+    for I := 1 to High(NewSorted) do
+      if (NewSorted[I] <> nil) and (NewSorted[I] = NewSorted[I - 1]) then
+        HasCopies := True;
+  end;
+
   // Only dispose old items that are NOT present in NewQueueItems
   for I := 0 to FOriginalQueue.Count - 1 do
   begin
-    if Assigned(FOriginalQueue[I]) and
-       ((not Assigned(NewQueueItems)) or (NewQueueItems.IndexOf(FOriginalQueue[I]) < 0)) then
+    if Assigned(FOriginalQueue[I]) and not InNewItems(FOriginalQueue[I]) then
       Dispose(PQueueItem(FOriginalQueue[I]));
   end;
   FOriginalQueue.Clear;
@@ -762,18 +922,24 @@ begin
   if Assigned(NewQueueItems) then
   begin
     for I := 0 to NewQueueItems.Count - 1 do
-      if Assigned(NewQueueItems[I]) and (FOriginalQueue.IndexOf(NewQueueItems[I]) < 0) then
+      if Assigned(NewQueueItems[I]) and
+         ((not HasCopies) or (FOriginalQueue.IndexOf(NewQueueItems[I]) < 0)) then
         FOriginalQueue.Add(NewQueueItems[I]);
   end;
 
-  // 2. Try to restore by the exact ID (Handles normal Drag & Drop perfectly)
-  RebuildPlayQueue(TargetID);
+  // 2. Try to restore by the exact ID (Handles normal Drag & Drop perfectly);
+  // a shuffled order goes on as it was
+  if Length(OldPaths) > 0 then
+    KeepShuffledOrder
+  else
+    RebuildPlayQueue(TargetID);
 
   if OldState <> psStopped then
   begin
     TrackStillExists := False;
     if (FCurrentIndex >= 0) and (FCurrentIndex < FPlayQueue.Count) then
-      TrackStillExists := (PQueueItem(FPlayQueue[FCurrentIndex])^.TrackId = TargetID);
+      TrackStillExists := (PQueueItem(FPlayQueue[FCurrentIndex])^.TrackId = TargetID) or
+        ((TargetFilePath <> '') and SameText(PQueueItem(FPlayQueue[FCurrentIndex])^.FilePath, TargetFilePath));
 
     // If the ID vanished, search the ENTIRE queue for the file path
     if (not TrackStillExists) and (TargetFilePath <> '') then
@@ -874,6 +1040,7 @@ begin
   end;
 
   WasEngineActive     := FAudioEngine.IsPlaying;
+  FOpenPaused         := False;
   FState              := psStopped;
   FQueuedNextFilePath := '';
   FQueuedNextTrackId  := 0;
@@ -940,6 +1107,13 @@ begin
   try
     FAudioEngine.Play(Item^.FilePath, FConfig.DeviceID);
     SetState(psPlaying);
+    { Pause was pressed while the track before played out: this one waits }
+    if FOpenPaused then
+    begin
+      FOpenPaused := False;
+      FAudioEngine.Pause;
+      SetState(psPaused);
+    end;
 
     TriggerTrackChange;
     UpdateGapless;
@@ -1747,6 +1921,7 @@ begin
   CancelBackgroundIO;
 
   FState              := psStopped;
+  FOpenPaused         := False;
   FQueuedNextFilePath := '';
   FQueuedNextTrackId  := 0;
   FCurrentMeta        := Default(TAudioMetadata);
@@ -1883,6 +2058,7 @@ end;
 
 procedure TPlaybackManager.Update;
 var
+  WasPaused: Boolean;
   FailedIndex: Integer;
   FailedItem: PQueueItem;
   LocalErrType: TAudioErrorType;
@@ -1956,7 +2132,11 @@ begin
   end
   else if FAudioEngine.HasFinished then
   begin
+    { the play thread plays a track's last buffers out even while paused:
+      the next one then starts paused, not playing }
+    WasPaused := FState = psPaused;
     TrackEnded;
+    if WasPaused and FOpenPending then FOpenPaused := True;
   end;
 end;
 

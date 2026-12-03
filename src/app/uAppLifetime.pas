@@ -32,11 +32,72 @@ procedure FreeAppSingletons;
 
 procedure EndProcessIfThreadsLeft;
 
+{ The data folder at the start, once a message window can be shown and before
+  anything is written: its place goes into the log; a folder that cannot be
+  written is said (Start anyway / Quit); the folder's lock is taken, and when
+  another copy holds it - another Windows user, another PC on a shared folder -
+  that is said (Try again / Quit). Quit raises EQuitAtStart.
+  The tool modes (ErrorBoxesOff) show no window and go on, without the lock
+  when another copy holds it. The debug build's --test-in-use=quit / retry
+  answers the second message without the window. }
+procedure CheckDataFolderAtStart;
+
 implementation
 
 uses
-  Windows, SysUtils, uSettingsManager, uEngineStateManager, uFileLockRegistry, uOSUtils,
-  uCrashTracer, ALAudioEngine, uAppConsts, uDriveKeepAlive, AuLog;
+  Windows, SysUtils, Controls, Dialogs, Forms, uSettingsManager, uEngineStateManager, uFileLockRegistry, uOSUtils,
+  uCrashTracer, ALAudioEngine, uAppConsts, uAppStrings, uDriveKeepAlive, AuLog, AuSettings, AuDialogs;
+
+const
+  { a copy that is ending holds the lock for a moment after its mutex is gone }
+  DATA_LOCK_WAIT_MS = 2000;
+
+procedure CheckDataFolderAtStart;
+var
+  Folder: TDataFolder;
+begin
+  Folder := AppDataFolder;
+  if Folder.Kind = dfkPortable then
+    AddLog(SafeFormat(FMT_LOG_DATA_FOLDER, [Folder.Data, LOG_DATA_FOLDER_PORTABLE]))
+  else
+    AddLog(SafeFormat(FMT_LOG_DATA_FOLDER, [Folder.Data, LOG_DATA_FOLDER_ROAMING]));
+  if not Folder.Writable then
+  begin
+    AddLog(LOG_DATA_NOT_WRITABLE, False, True);
+    if (not ErrorBoxesOff) and
+       (ALMessageDlg(TITLE_DATA_NOT_WRITABLE, SafeFormat(FMT_MSG_DATA_NOT_WRITABLE, [Folder.Data]),
+          BTN_START_ANYWAY, BTN_QUIT, False, mbYes, mkWarning) <> mrYes) then
+      raise EQuitAtStart.Create('');
+  end;
+  repeat
+    case LockAppData(DATA_LOCK_WAIT_MS) of
+      dlkTaken: Exit;
+      dlkFailed:
+        begin
+          { a folder that cannot be written has been said above }
+          if Folder.Writable then AddLog(LOG_DATA_LOCK_FAILED, False, True);
+          Exit;
+        end;
+    end;
+    {$IFDEF DEBUG}
+    if Application.HasOption('test-in-use') then
+    begin
+      AddLog(LOG_DATA_IN_USE, False, True);
+      if Application.GetOptionValue('test-in-use') <> 'retry' then raise EQuitAtStart.Create('');
+      Continue;
+    end;
+    {$ENDIF}
+    if ErrorBoxesOff then
+    begin
+      AddLog(LOG_DATA_IN_USE_TOOL, False, True);
+      Exit;
+    end;
+    AddLog(LOG_DATA_IN_USE, False, True);
+    if ALMessageDlg(TITLE_DATA_IN_USE, SafeFormat(FMT_MSG_DATA_IN_USE, [Folder.Data]),
+         BTN_TRY_AGAIN, BTN_QUIT, False, mbYes, mkWarning) <> mrYes then
+      raise EQuitAtStart.Create('');
+  until False;
+end;
 
 procedure FreeAppSingletons;
 begin

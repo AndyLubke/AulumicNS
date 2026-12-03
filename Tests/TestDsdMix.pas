@@ -42,6 +42,7 @@ type
     procedure SeekStartsAgainWithAFadeIn;
     procedure TheFactoryConvertsAlsoWithDsdSentAsDsd;
     procedure OnlyUpToTwoChannelsGoOutAsDsd;
+    procedure AMonoFilePlaysOnBothSides;
   end;
 
   TTestPlaybackDsdMix = class(TPlaybackTestBase)
@@ -595,6 +596,49 @@ begin
   AssertTrue('One channel: as DSD', DsdGoesOutAsDsd(True, FDir + 'one.dsf'));
   AssertFalse('Not when that is switched off', DsdGoesOutAsDsd(False, FDir + 'two.dsf'));
   AssertFalse('A PCM file never', DsdGoesOutAsDsd(True, FDir + 'a.wav'));
+end;
+
+// A DSD file with one channel, as DSF and as DFF: sent as DSD it is two
+// channels, converted it gives the samples of a stereo file that has the
+// same channel on both sides
+procedure TTestDsdMix.AMonoFilePlaysOnBothSides;
+var
+  C: TPlayThreadConfig;
+  S: TAudioSource;
+  InRate, OutRate, F, I: Integer;
+  Want, Got: TBytes;
+  Name: string;
+begin
+  Want := StereoOf(FDir, K_A, K_A);
+  WriteKindDsf(FDir + 'one.dsf', 1, Kinds([K_A]));
+  WriteKindDff(FDir + 'one.dff', ['C   '], Kinds([K_A]));
+  for F := 0 to 1 do
+  begin
+    if F = 0 then Name := 'one.dsf' else Name := 'one.dff';
+    C := Default(TPlayThreadConfig);
+    C.DsdLowPassFilter := True;
+    C.UseDoP := True;
+    S := CreateSourceFor(C, 6, nil, FDir + Name, InRate, OutRate);
+    try
+      AssertTrue(Name + ': sent as DSD', S.IsDoP);
+      AssertEquals(Name + ': two channels', 2, Integer(S.GetChannels));
+    finally
+      S.Free;
+    end;
+    C.UseDoP := False;
+    S := CreateSourceFor(C, 6, nil, FDir + Name, InRate, OutRate);
+    try
+      AssertFalse(Name + ': converted', S.IsDoP);
+      AssertEquals(Name + ': two channels as PCM', 2, Integer(S.GetChannels));
+      Got := ReadAll(S, 64 * 1024);
+    finally
+      S.Free;
+    end;
+    AssertEquals(Name + ': as long as the stereo file', Length(Want), Length(Got));
+    for I := 0 to High(Want) do
+      if Got[I] <> Want[I] then
+        Fail(Name + ': differs from the stereo file at byte ' + IntToStr(I));
+  end;
 end;
 
 { TTestPlaybackDsdMix }

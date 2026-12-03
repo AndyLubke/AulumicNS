@@ -32,7 +32,8 @@ function CreateCoverViewer(AOwner: TComponent; const AMeta: TAudioMetadata; cons
 implementation
 
 uses
-  AuAudioTypes, uMetaUtils, uAppConsts, uAppStrings, uOSUtils, uAudioUtils, uSettingsManager;
+  AuAudioTypes, uMetaUtils, uAppConsts, uAppStrings, uOSUtils, uAudioUtils, uSettingsManager,
+  AuTagLoader;   // WakePathWithWindow
 
 const
   TOKEN_EMBEDDED = '<EMBEDDED>';
@@ -234,7 +235,8 @@ begin
     FBaseInfo := '';
   Screen.Cursor := crHourGlass;
   try
-    if AFilePath <> '' then FindAllCoverArt(AFilePath, FPaths);
+    { the folder's pictures are looked for on its drive: woken first }
+    if (AFilePath <> '') and WakePathWithWindow(Self, AFilePath) then FindAllCoverArt(AFilePath, FPaths);
     if AMeta.HasCover and (Length(AMeta.CoverData) > 0) then
     begin
       FCover := Copy(AMeta.CoverData, 0, Length(AMeta.CoverData));
@@ -282,6 +284,8 @@ begin
   else if AIndex >= FPaths.Count then AIndex := 0;
   FIndex := AIndex;
   P := FPaths[FIndex];
+  { the viewer may have stayed open while the drive went to sleep }
+  if (P <> TOKEN_EMBEDDED) and not WakePathWithWindow(Self, P) then P := TOKEN_EMBEDDED;
   Screen.Cursor := crHourGlass;
   try
     if P = TOKEN_EMBEDDED then FView.Bitmap := ImageFromBytes(FCover, 2400)

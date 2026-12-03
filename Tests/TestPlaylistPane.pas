@@ -29,7 +29,9 @@ type
     FPane: TPlaylistPane;
     FTracks: TTrackList;
     FLookups: Integer;
+    FChanges: Integer;
     function Lookup(const APath: string; out ATrack: TTrackInfo): Boolean;
+    procedure PaneChanged(Sender: TObject);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -51,6 +53,8 @@ type
     procedure ALongTotalReadsInDaysAndHours;
     procedure AnArtistThatOnlyAddsNamesIsNotRepeated;
     procedure ALineUpOnMostTracksIsNotShownAGuestIs;
+    procedure TagsReadAgainWithoutAChangeChangeNothing;
+    procedure EntriesRemovedByIdAreTheOnesMeant;
   end;
 
 implementation
@@ -74,6 +78,28 @@ begin
       Exit(True);
     end;
   Result := False;
+end;
+
+procedure TTestPlaylistPane.PaneChanged(Sender: TObject);
+begin
+  Inc(FChanges);
+end;
+
+{ F5, a finished tag batch: the entries again from the library. When no tag
+  changed, the playlist has not changed - no save, no new play queue (which
+  would shuffle again) }
+procedure TTestPlaylistPane.TagsReadAgainWithoutAChangeChangeNothing;
+begin
+  FPane.SetView(gmAlbum, '%album%', '%title%', '', False);
+  FPane.AddTracks(FTracks);
+  FPane.OnChange := @PaneChanged;
+  FChanges := 0;
+  FPane.SyncWithLibrary;
+  AssertEquals('Nothing changed', 0, FChanges);
+  FTracks[2]^.Title := 'A new title';
+  FPane.SyncWithLibrary;
+  AssertEquals('A title changed', 1, FChanges);
+  AssertEquals('A new title', FPane.Entry(2).Title);
 end;
 
 procedure TTestPlaylistPane.SetUp;
@@ -279,6 +305,39 @@ begin
   AssertEquals('one row selected', 1, FPane.List.SelCount);
   AssertTrue('the same track', FPane.List.Selected[FPane.RowOfEntry(E)]);
   AssertEquals('the focus on it', FPane.RowOfEntry(E), FPane.List.FocusedRow);
+end;
+
+{ Remove dead items asks first; meanwhile a finished tag batch may sort the
+  entries again. What was found is removed by the ids of its entries, never by
+  the places they had }
+procedure TTestPlaylistPane.EntriesRemovedByIdAreTheOnesMeant;
+var
+  I: Integer;
+  Ids: TIntArray;
+  Gone: string;
+begin
+  for I := 0 to 5 do
+  begin
+    FTracks[I]^.Artist := Chr(Ord('F') - I);
+    FTracks[I]^.AlbumArtist := FTracks[I]^.Artist;
+  end;
+  FPane.SetView(gmAlbum, '%album%', '%title%', '', False, psArtist);
+  FPane.AddTracks(FTracks);
+  SetLength(Ids, 1);
+  Ids[0] := FPane.Entry(0).Id;
+  Gone := FPane.Entry(0).FilePath;
+  { the sort is turned round by a tag edit }
+  for I := 0 to 5 do
+  begin
+    FTracks[I]^.Artist := Chr(Ord('A') + I);
+    FTracks[I]^.AlbumArtist := FTracks[I]^.Artist;
+  end;
+  FPane.SyncWithLibrary;
+  AssertTrue('the place now holds another track', FPane.Entry(0).FilePath <> Gone);
+  FPane.RemoveEntriesById(Ids);
+  AssertEquals('one less', 5, FPane.EntryCount);
+  for I := 0 to FPane.EntryCount - 1 do
+    AssertTrue('the track meant is gone', FPane.Entry(I).FilePath <> Gone);
 end;
 
 { a file that is in the playlist twice: the copy that was selected is selected

@@ -49,7 +49,8 @@ type
     // has more than one comment block. SaveToFile then refuses to save, because
     // the old picture / comment blocks are replaced by what was read.
     FReadIncomplete: boolean;
-    FLeadingData: boolean;
+    FLeadingSize: Int64;
+    function GetLeadingData: boolean;
   protected
     function GetDuration: int64; override;
     function GetTags: TTags; override;
@@ -60,7 +61,9 @@ type
     function isUpdateable: boolean; override;
     // True when the file has something in front of its FLAC data (an ID3v2
     // tag, as some programs write it). SaveToFile writes the FLAC data only.
-    property HasLeadingData: boolean read FLeadingData;
+    property HasLeadingData: boolean read GetLeadingData;
+    // How many bytes that is: the file's first LeadingSize bytes
+    property LeadingSize: Int64 read FLeadingSize;
   end;
 
 implementation
@@ -72,6 +75,7 @@ const
   FLAC_IDENTIFIER           = 'fLaC';
   BLOCK_TYPE_VORBIS_COMMENT = 4;
   BLOCK_TYPE_PICTURE        = 6;
+  BLOCK_TYPE_LAST_KNOWN     = 6;   // the kinds above it are not defined
   MAX_FLAC_BLOCK_SIZE       = $FFFFFF; // 24-bit FLAC block size limit (16,777,215 bytes)
 
 type
@@ -152,6 +156,52 @@ begin
   end;
 end;
 
+// True when the FLAC marker at AMarkerPos is where a FLAC file has it: at the
+// start of the file, or right behind an ID3v2 tag that begins the file. A
+// marker anywhere else can be part of another container (an Ogg stream holds
+// one at byte 37). The position of the stream is left as it is.
+function MarkerIsInPlace(Stream: TStream; AMarkerPos: Int64): Boolean;
+var
+  H: array[0..9] of Byte;
+  Keep, TagEnd: Int64;
+begin
+  if AMarkerPos = 0 then
+    Exit(True);
+  Result := False;
+  Keep := Stream.Position;
+  try
+    Stream.Position := 0;
+    if Stream.Read(H[0], 10) < 10 then
+      Exit;
+    if (H[0] <> $49) or (H[1] <> $44) or (H[2] <> $33) then
+      Exit;
+    TagEnd := 10 + ((Int64(H[6] and $7F) shl 21) or (Int64(H[7] and $7F) shl 14) or
+                    (Int64(H[8] and $7F) shl 7) or Int64(H[9] and $7F));
+    // a tag with a footer is ten bytes longer than its size says
+    Result := (AMarkerPos = TagEnd) or (((H[5] and $10) <> 0) and (AMarkerPos = TagEnd + 10));
+  finally
+    Stream.Position := Keep;
+  end;
+end;
+
+// True when the stream is at the end of the file or at the header of a FLAC
+// frame, which is what follows the last metadata block. The position of the
+// stream is left as it is.
+function FrameOrEndFollows(Stream: TStream): Boolean;
+var
+  B: array[0..1] of Byte;
+  Keep: Int64;
+begin
+  Keep := Stream.Position;
+  if Keep >= Stream.Size then
+    Exit(True);
+  try
+    Result := (Stream.Read(B[0], 2) = 2) and (B[0] = $FF) and ((B[1] and $FE) = $F8);
+  finally
+    Stream.Position := Keep;
+  end;
+end;
+
 { TFlacReader }
 
 function TFlacReader.GetDuration: int64;
@@ -160,6 +210,11 @@ begin
     Result := Trunc((Double(FSamples) / Double(FSampleRate)) * 1000.0)
   else
     Result := 0;
+end;
+
+function TFlacReader.GetLeadingData: boolean;
+begin
+  Result := FLeadingSize > 0;
 end;
 
 function TFlacReader.GetTags: TTags;
@@ -185,6 +240,7 @@ var
   BlockStart: Int64;
   DurMS: Int64;
   VorbisBlocks: Integer;
+  OggMark: array[1..4] of AnsiChar;
 begin
   inherited LoadFromFile(AFileName);
   Result          := False;
@@ -193,7 +249,7 @@ begin
   FChannels       := 0;
   FBitsPerSample  := 0;
   FReadIncomplete := False;
-  FLeadingData    := False;
+  FLeadingSize    := 0;
   VorbisBlocks    := 0;
   fMediaProperty  := Default(TMediaProperty);
 
@@ -206,9 +262,13 @@ begin
     try
       fStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
 
+      // An Ogg stream that holds FLAC is not a FLAC file, whatever its name
+      if (fStream.Read(OggMark, 4) = 4) and (OggMark = 'OggS') then
+        Exit(False);
+
       if not SkipID3AndFindFlacMarker(fStream) then
         Exit(False);
-      FLeadingData := fStream.Position > 0;
+      FLeadingSize := fStream.Position;
 
       if fStream.Read(Header, SizeOf(Header)) < SizeOf(Header) then
         Exit(False);
@@ -275,6 +335,14 @@ begin
                 BlockMem.CopyFrom(fStream, BlockLength);
                 BlockMem.Position := 0;
                 fTags.ReadFromStream(BlockMem);
+                // Bytes behind the comments the block announces (anything but
+                // zeros) are comments that were not read: a save would drop them
+                while BlockMem.Position < BlockMem.Size do
+                  if BlockMem.ReadByte <> 0 then
+                  begin
+                    FReadIncomplete := True;
+                    Break;
+                  end;
               finally
                 BlockMem.Free;
               end;
@@ -361,11 +429,17 @@ begin
 
   try
     try
-      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
-      DestStream   := AuOpenFile(AFileName, fmCreate or fmOpenReadWrite);
+      // other programs may read the file while it is copied, not write to it
+      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyWrite);
 
       if not SkipID3AndFindFlacMarker(SourceStream) then
         Exit(False);
+      // A marker that is not where a FLAC file has it: the file may be
+      // something else, and what stands in front would be cut off
+      if not MarkerIsInPlace(SourceStream, SourceStream.Position) then
+        Exit(False);
+
+      DestStream := AuOpenFile(AFileName, fmCreate or fmOpenReadWrite);
 
       if SourceStream.Read(Header, SizeOf(Header)) < SizeOf(Header) then
         Exit(False);
@@ -396,6 +470,9 @@ begin
 
           if (BlockLength < 0) or ((SourceStream.Position + BlockLength) > SourceStream.Size) then
             Exit(False);
+          // A block of no known kind: these bytes are no chain of blocks
+          if BlockType > BLOCK_TYPE_LAST_KNOWN then
+            Exit(False);
 
           if (BlockType <> BLOCK_TYPE_VORBIS_COMMENT) and (BlockType <> BLOCK_TYPE_PICTURE) then
           begin
@@ -414,6 +491,11 @@ begin
           end;
         until IsLastBlock;
       end;
+
+      // Behind the last block the sound begins. Anything else there means
+      // the blocks were not read as they are, so nothing is rewritten.
+      if not FrameOrEndFollows(SourceStream) then
+        Exit(False);
 
       // 2. Generate the new Vorbis Comment Block
       if not Assigned(fTags) then

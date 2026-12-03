@@ -50,6 +50,9 @@ uses
   AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
+  { what the program saves by itself, as CheckSaves looks at it }
+  TSaveKind = (skLibrary, skStats, skPlaylists, skSettings);
+
   { TMainForm }
 
   TMainForm = class(TAuForm)
@@ -75,6 +78,16 @@ type
     FFull: TFullScreenForm;           // Now Playing over the whole monitor (nil: not shown)
     FMini: TMiniPlayerForm;           // the mini player; the main window is hidden meanwhile
     FShuttingDown: Boolean;
+    FSessionEnding: Boolean;          // the close runs because Windows ends the session: no window
+    { saves that failed (CheckSaves) }
+    FSaveFailedSeen: array[TSaveKind] of Boolean;   // as the last look found them
+    FSaveNoteText: string;            // the note in the status line ...
+    FSaveNoteTick: QWord;             // ... and since when it is shown (0 = none)
+    FSaveRetryTick: QWord;            // when a failed save was last tried again
+    FCloseSavesAsked: Boolean;        // SaveBeforeClose has run for this close
+    {$IFDEF DEBUG}
+    FNotSavedAnswers: Integer;        // --test-not-saved: the answers given so far
+    {$ENDIF}
     { playback }
     FPlayback: TPlaybackManager;
     FUiTimer: TTimer;
@@ -119,7 +132,11 @@ type
     FCheckPaths: TStringList;    // Tag consistency: the files of the checked part (nil: the whole library)
     FWatchMuteUntil: QWord;      // the watcher's changes are the program's own writes until then
     FOwnWrites: Integer;         // > 0: the program is writing a file of its own into a library folder
-    FCtxNode: TAuTreeNode;       // the node of the library context menu
+    { the node of the library context menu, by its path: the tree may be
+      built again while the menu or a dialog of its entries is open }
+    FCtxPath: string;
+    FCtxNode: TAuTreeNode;       // the node itself, good while FCtxRemovals is the tree's count
+    FCtxRemovals: Integer;
     FCtxTile: Integer;           // the tile of the library context menu
     FStartupScanDone: Boolean;
     FPlSelNames: array of string;    // the playlists shown in this run ...
@@ -206,6 +223,15 @@ type
     procedure SaveWindowSettings;
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     function ConfirmCloseWhileBusy: Boolean;
+    // A save that failed: noted in the status line when it happens, tried
+    // again every few minutes, and asked about when the program closes
+    function SaveHasFailed(AKind: TSaveKind): Boolean;
+    function FailedSavesText: string;
+    procedure TrySavesAgain;
+    procedure CheckSaves;
+    function SaveNote: string;
+    function AskNotSaved(const AItems: string): Boolean;
+    procedure SaveBeforeClose;
     // Windows is shutting down, restarting or logging off: everything is
     // saved when Windows asks; when the session really ends, the close runs
     procedure AppQueryEndSession(var Cancel: Boolean);
@@ -335,6 +361,7 @@ type
     function ExportPlaylistM3U(const AName, AFile: string; out AError: string): Boolean;
     { ---- AuMainForm_library.inc ---- }
     procedure InitLibrary;
+    function AskFileInUse(const AWhat, AFile: string): Boolean;
     procedure FreeLibrary;
     function LibLookup(const APath: string; out ATrack: TTrackInfo): Boolean;
     procedure RequestLibraryScan(FullRebuild, SilentQueue: Boolean);
@@ -395,7 +422,6 @@ type
     procedure CountPlay(DeltaSec: Double);
     procedure CommitPlay;
     procedure SaveHeadroom;
-    function TrackStatsFingerprint(const APath: string; const AMeta: TAudioMetadata): string;
     function TrackStats(const APath: string; const AMeta: TAudioMetadata): PUserTrackStats;
     { events }
     procedure TitleBack(Sender: TObject; G: TGfx);
@@ -429,6 +455,7 @@ type
     procedure AddSizeLine(AMenu: TAuMenu; APlaylist: Boolean);
     procedure TreeActivate(Sender: TObject; Node: TAuTreeNode; var Handled: Boolean);
     procedure TreeContext(Sender: TObject; Node: TAuTreeNode; ScreenPt: TPoint);
+    function CtxNode: TAuTreeNode;
     procedure TilesActivate(Sender: TObject; Index: Integer);
     procedure TilesPlay(Sender: TObject; Index: Integer);
     procedure TilesContext(Sender: TObject; Index: Integer; ScreenPt: TPoint);
@@ -526,7 +553,7 @@ implementation
 uses
   AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
-  AuAbout, uVersionHelper, uInputBlock, AuFormatBoxes, uStartTimes;
+  AuAbout, uVersionHelper, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes;
 
 const
   { what NowViewAsync does once the click or key that asked for it is over }
@@ -680,10 +707,13 @@ begin
       program's menu is looked for; the icon itself opens Windows' window menu) }
     TitleBar.AddButton(icMenu, 'Main menu', @TitleMenuClick, True);
     TitleBar.AddButton(icMiniPlayer, 'Mini player (F12)', @MnMiniPlayer);
+    TitleBar.AddButton(icFit, 'Full screen (F11)', @MnFullScreen);
     TitleBar.AddButton(icSettings, 'Preferences (Ctrl+P)', @TitlePrefsClick);
   end;
   BuildUI;
   BuildMenus;
+  { the folder dialog wakes a drive before it lists a folder of it }
+  FolderPickerWake := @WakeFolderForPicker;
   StartMark('building the window');
   FPl.OnLookup := @LibLookup;
   FPl.OnChange := @PlChanged;
@@ -1052,6 +1082,7 @@ var
   P: TPlaybackManager;
 begin
   FShuttingDown := True;
+  FolderPickerWake := nil;
   { traced step by step; a failing step is written to
     ShutdownTraceLog.txt and the next ones still run (see FormCloseQuery) }
   WriteShutDownTrace('Destroy: closing the tool windows');
@@ -1552,6 +1583,7 @@ begin
   StopHangWatch;
   BeginShutdownTrace;
   FShuttingDown := True;
+  StopReceiving;         // a later start no longer hands its files to this copy
   WriteShutDownTrace('Close: stopping the timer and the playback');
   try
     if FUiTimer <> nil then FUiTimer.Enabled := False;
@@ -1579,6 +1611,12 @@ begin
   except
     LogShutdownStepError('Close: save the window settings');
   end;
+  WriteShutDownTrace('Close: saving the library, asking about what could not be saved');
+  try
+    SaveBeforeClose;
+  except
+    LogShutdownStepError('Close: save the library and ask about failed saves');
+  end;
   WriteShutDownTrace('Close: saving the log');
   try
     { always when Preferences > System says so, else only
@@ -1587,6 +1625,156 @@ begin
   except
     LogShutdownStepError('Close: save the log');
   end;
+end;
+
+{ ---- a save that failed ---- }
+
+const
+  SAVE_WHAT: array[TSaveKind] of string = (SAVE_WHAT_LIBRARY, SAVE_WHAT_STATS,
+    SAVE_WHAT_PLAYLISTS, SAVE_WHAT_SETTINGS);
+  SAVE_NOTE_MS  = 10000;            // as the other notes of the status line
+  SAVE_RETRY_MS = 5 * 60 * 1000;
+
+{ A store that writes nothing on purpose - its file was in use at the start -
+  has not failed: the stores themselves leave that case out. }
+function TMainForm.SaveHasFailed(AKind: TSaveKind): Boolean;
+begin
+  case AKind of
+    skLibrary:   Result := (FLibrary <> nil) and FLibrary.SaveFailed;
+    skStats:     Result := (UserStatsManager <> nil) and UserStatsManager.SaveFailed;
+    skPlaylists: Result := (FPlaylists <> nil) and FPlaylists.SaveFailed;
+    else         Result := AppSettings.SaveFailed;
+  end;
+end;
+
+{ one entry per save that has failed: what, its file and the reason ('' when
+  everything is saved) }
+function TMainForm.FailedSavesText: string;
+var
+  K: TSaveKind;
+  FileName, Reason: string;
+begin
+  Result := '';
+  for K := Low(TSaveKind) to High(TSaveKind) do
+  begin
+    if not SaveHasFailed(K) then Continue;
+    case K of
+      skLibrary:
+        begin
+          FileName := FLibrary.DatabaseFile;
+          Reason := FLibrary.SaveError;
+        end;
+      skStats:
+        begin
+          FileName := UserStatsManager.FilePath;
+          Reason := UserStatsManager.SaveError;
+        end;
+      skPlaylists:
+        begin
+          FileName := FPlaylists.FileName;
+          Reason := FPlaylists.SaveError;
+        end;
+      else
+        begin
+          FileName := AppSettings.IniPath;
+          Reason := AppSettings.SaveError;
+        end;
+    end;
+    Result := Result + SafeFormat(FMT_MSG_NOT_SAVED_ITEM, [SAVE_WHAT[K], FileName, Reason]);
+  end;
+end;
+
+procedure TMainForm.TrySavesAgain;
+begin
+  if SaveHasFailed(skPlaylists) then FPlaylists.Save;
+  if SaveHasFailed(skSettings) then AppSettings.Save(Self);
+  if SaveHasFailed(skLibrary) and not FLibrary.IsScanning then FLibrary.SaveDatabase;
+  if SaveHasFailed(skStats) then UserStatsManager.SaveToFile;
+end;
+
+{ From the UI timer. A save that has just failed is said once in the status
+  line (the stores write the log line); while one has failed, the saves are
+  tried again every few minutes - what is not journaled would else stay in
+  memory until something else starts a save. }
+procedure TMainForm.CheckSaves;
+var
+  K: TSaveKind;
+  Failed, Any: Boolean;
+begin
+  Any := False;
+  for K := Low(TSaveKind) to High(TSaveKind) do
+  begin
+    Failed := SaveHasFailed(K);
+    if Failed and not FSaveFailedSeen[K] then
+    begin
+      FSaveNoteText := SafeFormat(FMT_STATUS_NOT_SAVED, [SAVE_WHAT[K]]);
+      FSaveNoteTick := GetTickCount64;
+      FSaveRetryTick := FSaveNoteTick;
+      FLastStatusTick := 0;         // the status line now
+    end;
+    FSaveFailedSeen[K] := Failed;
+    Any := Any or Failed;
+  end;
+  if Any and (GetTickCount64 - FSaveRetryTick >= SAVE_RETRY_MS) then
+  begin
+    FSaveRetryTick := GetTickCount64;
+    TrySavesAgain;
+  end;
+end;
+
+{ the note of CheckSaves while it is shown, else '' }
+function TMainForm.SaveNote: string;
+begin
+  if (FSaveNoteTick <> 0) and (GetTickCount64 - FSaveNoteTick < SAVE_NOTE_MS) then
+    Result := FSaveNoteText
+  else
+  begin
+    FSaveNoteTick := 0;
+    Result := '';
+  end;
+end;
+
+{ True = try again. No window when Windows ends the session (it would hold
+  the shutdown up) and none in the tool modes: the log has the lines.
+  The debug build's --test-not-saved answers without the window: Try again
+  once, then Close anyway. }
+function TMainForm.AskNotSaved(const AItems: string): Boolean;
+begin
+  Result := False;
+  {$IFDEF DEBUG}
+  if Application.HasOption('test-not-saved') then
+  begin
+    Inc(FNotSavedAnswers);
+    Exit(FNotSavedAnswers = 1);
+  end;
+  {$ENDIF}
+  if FSessionEnding or ErrorBoxesOff then Exit;
+  Result := ALMessageDlg(TITLE_NOT_SAVED, SafeFormat(FMT_MSG_NOT_SAVED, [AItems]),
+    BTN_TRY_AGAIN, BTN_CLOSE_ANYWAY, False, mbYes, mkWarning) = mrYes;
+end;
+
+{ The last step of the close that saves. The library and the statistics are
+  saved here already (the destructor saves them once more, for the play count
+  of the last track), so that everything that could not be saved can still be
+  said - and tried again while the window with the question is open. }
+procedure TMainForm.SaveBeforeClose;
+var
+  Items: string;
+begin
+  { once per close, also should the close query run again (a second close
+    request while the question is open) }
+  if FCloseSavesAsked then Exit;
+  FCloseSavesAsked := True;
+  if (FLibrary <> nil) and FLibrary.IsDirty and not FLibrary.IsScanning then FLibrary.SaveDatabase;
+  if (UserStatsManager <> nil) and UserStatsManager.IsDirty then UserStatsManager.SaveToFile;
+  repeat
+    Items := FailedSavesText;
+    if Items = '' then Exit;
+    AddLog(SafeFormat(FMT_LOG_NOT_SAVED_AT_CLOSE,
+      [StringReplace(Trim(Items), sLineBreak, ' ', [rfReplaceAll])]), False, True);
+    if not AskNotSaved(Items) then Exit;
+    TrySavesAgain;
+  until False;
 end;
 
 { ---- Windows ends the session ---- }
@@ -1637,13 +1825,22 @@ begin
   end;
 end;
 
-{ Windows asks whether the session may end: never refused, but saved now -
-  after this the process may be ended at any moment }
+{ Windows asks whether the session may end: saved now - after this the process
+  may be ended at any moment. While tags are being written the answer is no,
+  with a reason for the screen on which Windows lists the programs that hold
+  a shutdown up: files not written yet would keep their old tags. The person
+  at the PC decides there whether to wait or to shut down anyway. }
 procedure TMainForm.AppQueryEndSession(var Cancel: Boolean);
 begin
   Cancel := False;
   if FShuttingDown then Exit;
   SaveForSessionEnd;
+  if (AppStateManager <> nil) and AppStateManager.HasState(esBackgroundIOBusy) and
+     SetShutdownBlock(Handle, SHUTDOWN_REASON_TAGS) then
+  begin
+    Cancel := True;
+    AddLog(LOG_SHUTDOWN_HELD_FOR_TAGS);
+  end;
 end;
 
 { the session ends now: the close without its question (the playback stops,
@@ -1655,13 +1852,17 @@ procedure TMainForm.AppEndSession(Sender: TObject);
 var
   CanClose: Boolean;
 begin
+  ClearShutdownBlock;
   if FShuttingDown then Exit;
   FShuttingDown := True;
+  FSessionEnding := True;       // what cannot be saved is logged, not asked about
+  StopReceiving;
   CanClose := True;
   FormCloseQuery(Self, CanClose);
   try
-    if (FLibrary <> nil) and FLibrary.IsDirty then FLibrary.SaveDatabase;
-    if (UserStatsManager <> nil) and UserStatsManager.IsDirty then UserStatsManager.SaveToFile;
+    { the track that was playing counts now: the destructor, which counts it
+      at a normal close, may never run }
+    SaveAtSessionEnd(@CommitPlay, FLibrary, UserStatsManager);
   except
     LogShutdownStepError('Session end: save the library and the statistics');
   end;
@@ -2348,7 +2549,7 @@ begin
     if FileExists(FShotDir + 'anchors.txt') then SL.LoadFromFile(FShotDir + 'anchors.txt');
     Org := ClientToScreen(Point(0, 0));
     Put('mainmenu', TitleBar.ButtonScreenRect(0));
-    Put('preferences', TitleBar.ButtonScreenRect(2));
+    Put('preferences', TitleBar.ButtonScreenRect(3));
     PutPart('banner', FBanner, 0.45, 0.65, 0.05, 0.5);
     PutControl('meter', FBanner.Meter);
     PutControl('search', FLib.Search);
@@ -3155,6 +3356,32 @@ begin
         View.SetPosition(84 / 372, '1:24', '6:12', True);
         Result := View;
       end;
+    44: begin
+          { the message at closing when saves have failed (made-up folders;
+            all four at once, the tallest it gets) }
+          AName := '55-not-saved';
+          Result := CreateTwoButtonMessage(TITLE_NOT_SAVED, SafeFormat(FMT_MSG_NOT_SAVED, [
+            SafeFormat(FMT_MSG_NOT_SAVED_ITEM, [SAVE_WHAT_LIBRARY,
+              'D:\Programs\Aulumic\Data\Library\library.adb', OSErrorText(112)]) +
+            SafeFormat(FMT_MSG_NOT_SAVED_ITEM, [SAVE_WHAT_STATS,
+              'D:\Programs\Aulumic\Data\Library\stats.adb', OSErrorText(112)]) +
+            SafeFormat(FMT_MSG_NOT_SAVED_ITEM, [SAVE_WHAT_PLAYLISTS,
+              'D:\Programs\Aulumic\Data\Playlists\playlists.adb', OSErrorText(112)]) +
+            SafeFormat(FMT_MSG_NOT_SAVED_ITEM, [SAVE_WHAT_SETTINGS,
+              'D:\Programs\Aulumic\Data\AulumicNS.ini', OSErrorText(5)])]),
+            BTN_TRY_AGAIN, BTN_CLOSE_ANYWAY, mkWarning);
+        end;
+    45: begin
+          { the messages of the start about the data folder (made-up folders) }
+          AName := '56-data-not-writable';
+          Result := CreateTwoButtonMessage(TITLE_DATA_NOT_WRITABLE, SafeFormat(FMT_MSG_DATA_NOT_WRITABLE,
+            ['D:\Programs\Aulumic\Data\']), BTN_START_ANYWAY, BTN_QUIT, mkWarning);
+        end;
+    46: begin
+          AName := '57-data-in-use';
+          Result := CreateTwoButtonMessage(TITLE_DATA_IN_USE, SafeFormat(FMT_MSG_DATA_IN_USE,
+            ['D:\Programs\Aulumic\Data\']), BTN_TRY_AGAIN, BTN_QUIT, mkWarning);
+        end;
   end;
 end;
 {$ENDIF}

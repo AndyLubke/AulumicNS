@@ -42,6 +42,8 @@ type
     procedure DsdFilesAreLeftAsTheyAre;
     procedure ADsdFileToPcmAndResampledGoesOnToDsd;
     procedure TwoTracksJoinWithoutABreak;
+    procedure TheNextTrackPlaysAfterARefusedRate;
+    procedure AnOddJoinAtDsd64IsTheOneStream;
     procedure TheSnapshotSaysPcmToDsd;
     procedure ADsdRateIsATargetOfBothFamilies;
     procedure TheRatesLeftAloneStayPcm;
@@ -444,6 +446,86 @@ begin
   { the tone across the join (at 70560 frames) as strong as anywhere }
   Level := ToneLevel(D, 60000, 82000, 2822400, TONE_HZ);
   AssertEquals('the tone goes on over the join', TONE_LEVEL, Level, TONE_LEVEL * 0.04);
+end;
+
+{ The device refuses the DSD rate chosen; the next track was prepared with
+  that rate (the manager prepares it right after Play, before the refusal).
+  At the end of the first track the reopen is refused again, and the rate is
+  lowered for the track that is to play then - the second one, not the
+  first one again }
+procedure TTestPcmToDsdPlayback.TheNextTrackPlaysAfterARefusedRate;
+var
+  Params: TNextPrepareParams;
+  Prep: TPreparedNext;
+  O: TRecordedOpen;
+  D: TBytes;
+begin
+  WriteToneWav(FDir + 'a.wav', 1000, TONE_DB, 0.4, 44100);
+  WriteToneWav(FDir + 'b.wav', 3000, TONE_DB, 0.4, 44100);
+  FRecorder.RefuseRate(705600);
+  FRecorder.HoldAfterBuffers(1);
+  PlayToDsd(FDir + 'a.wav', 256);
+  AssertTrue('held after one buffer', FRecorder.WaitUntilHeld(5000));
+  FThread.GetPrepareParams(Params);
+  AssertEquals('lowered to DSD128 for the first track', 128, Params.Config.PcmToDsd44);
+  { the second track as it was prepared before the refusal }
+  Params.Config.PcmToDsd44 := 256;
+  Params.Config.PcmToDsd48 := 256;
+  AssertTrue('prepared', PrepareNextSource(Params, FDir + 'b.wav', Prep));
+  AssertTrue('queued', FThread.SetPreparedNext(Prep));
+  FRecorder.GoOn;
+  AssertTrue('ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  O := FRecorder.Opens(FRecorder.OpenCount - 1);
+  AssertTrue('the last open succeeded', O.Result = oorOK);
+  AssertEquals('at the DoP rate of DSD128', 352800, Integer(O.Rate));
+  D := Copy(FRecorder.Data, O.DataStart, MaxInt);
+  AssertTrue('the second track was played', Length(D) div 8 > 100000);
+  AssertEquals('its tone (3 kHz)', TONE_LEVEL, ToneLevel(D, 20000, 100000, 5644800, 3000), TONE_LEVEL * 0.05);
+  AssertTrue('not the first track again (1 kHz)', ToneLevel(D, 20000, 100000, 5644800, 1000) < TONE_LEVEL * 0.1);
+end;
+
+{ At DSD64 a PCM frame (at 352.8 kHz) gives one DSD byte and a DoP frame
+  takes two: a track of an odd number of frames ends with half a frame. Joined
+  without a break, the next track must go on in that frame - two parts of one
+  file make the same bits as the whole file }
+procedure TTestPcmToDsdPlayback.AnOddJoinAtDsd64IsTheOneStream;
+const
+  WHOLE = 70560;      // 0.2 s at 352.8 kHz
+  CUT = 35281;        // an odd number of frames
+var
+  W, A, B, One, Two: TBytes;
+  N, I: Integer;
+begin
+  WriteToneWav(FDir + 'whole.wav', 1000, TONE_DB, WHOLE / 352800, 352800);
+  W := ReadFileBytes(FDir + 'whole.wav');
+  A := Copy(W, 44, CUT * 4);
+  B := Copy(W, 44 + CUT * 4, (WHOLE - CUT) * 4);
+  WriteWavData(FDir + 'a.wav', 352800, 16, 2, A);
+  WriteWavData(FDir + 'b.wav', 352800, 16, 2, B);
+
+  PlayToDsd(FDir + 'whole.wav', 64);
+  AssertTrue('the whole file ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  One := Copy(FRecorder.Data, 0, MaxInt);
+
+  Restart;
+  FRecorder.HoldAfterBuffers(1);
+  PlayToDsd(FDir + 'a.wav', 64);
+  AssertTrue('held after one buffer', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+  AssertTrue('the two parts end', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('not reopened', 1, FRecorder.OpenCount);
+  Two := FRecorder.Data;
+
+  { the DoP frames of the music (one per two PCM frames), the last few left out }
+  N := (WHOLE div 2 - 16) * 8;
+  AssertTrue('both runs are long enough', (Length(One) >= N) and (Length(Two) >= N));
+  for I := 0 to N - 1 do
+    if One[I] <> Two[I] then
+      Fail(Format('The streams part at DoP frame %d (the join is at %d)', [I div 8, CUT div 2]));
 end;
 
 procedure TTestPcmToDsdPlayback.TheSnapshotSaysPcmToDsd;

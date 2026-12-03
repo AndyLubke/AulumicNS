@@ -67,8 +67,11 @@ type
 // IncludeAllTags: also fill AllTagsDisplay with every text frame (tag editor
 // Inspector only; never during scans, to keep memory use low)
 // KeepCommentLineBreaks: the comment keeps its line breaks (as CR LF), and
-// several comment frames are separated by an empty line (tag editor only;
-// scans and playback keep the one-line comment)
+// several comment fields of a Vorbis comment are separated by an empty line
+// (tag editor only; scans and playback keep the one-line comment).
+// The comment of an ID3 tag is its first comment frame without a
+// description; frames with one (iTunSMPB, iTunNORM ...) belong to the
+// program that wrote them.
 function ReadTrackMetadata(const FileName: string;
   ExtractPicture: boolean = True; IncludeAllTags: boolean = False;
   KeepCommentLineBreaks: boolean = False; ARepair: boolean = False): TAudioMetadata;
@@ -85,10 +88,22 @@ function TryReadTrackMetadata(const FileName: string; out AMeta: TAudioMetadata)
 // ReplayGain values and the album of a track before it plays.
 function ReadTrackTextTags(const FileName: string): TAudioMetadata;
 
+const
+  // An ID3 text frame above this size is neither decoded nor shown: the
+  // ceiling against damaged frames of many megabytes
+  MAX_FRAME_RAW_LEN      = 65536;
+  // The longest comment the tag editor shows, in bytes; more than a frame of
+  // MAX_FRAME_RAW_LEN holds in any encoding
+  MAX_EDITOR_COMMENT_LEN = 131072;
+
 // One-line form of a comment, as scans store it in the library
 function CompactCommentText(const S: string): string;
 
 function ExtractTagNumber(const TagStr: string): Integer;
+// A typed track or disc number: '5', '5/12' or nothing. False when the part
+// in front of the '/' is no number (ANumber is 0 then; a total behind the
+// '/' is still given). An empty text is True with 0: no number.
+function SplitTagNumber(const AText: string; out ANumber, ATotal: Integer): Boolean;
 
 implementation
 
@@ -108,7 +123,6 @@ uses
 const
   MAX_STANDARD_TAG_LEN = 1024;
   MAX_COMMENT_TAG_LEN  = 4096;
-  MAX_FRAME_RAW_LEN    = 16384; // Hard ceiling against corrupt multi-MB text frames
   MAX_CUE_TAG_LEN      = 262144; // a cue sheet in a tag: long albums have long sheets
 
 function ClearMetaData: TAudioMetaData;
@@ -329,6 +343,46 @@ begin
   Result := SanitizeAndCompactTag(S, MAX_COMMENT_TAG_LEN);
 end;
 
+function SplitTagNumber(const AText: string; out ANumber, ATotal: Integer): Boolean;
+var
+  S, NumStr, TotStr: string;
+  SlashPos: Integer;
+
+  function Digits(const T: string): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := (T <> '') and (Length(T) <= 6);
+    if Result then
+      for I := 1 to Length(T) do
+        if not (T[I] in ['0'..'9']) then
+          Exit(False);
+  end;
+
+begin
+  ANumber := 0;
+  ATotal  := 0;
+  S := Trim(AText);
+  if S = '' then
+    Exit(True);
+  SlashPos := Pos('/', S);
+  if SlashPos > 0 then
+  begin
+    NumStr := Trim(Copy(S, 1, SlashPos - 1));
+    TotStr := Trim(Copy(S, SlashPos + 1, MaxInt));
+  end
+  else
+  begin
+    NumStr := S;
+    TotStr := '';
+  end;
+  if Digits(TotStr) then
+    ATotal := StrToInt(TotStr);
+  Result := Digits(NumStr);
+  if Result then
+    ANumber := StrToInt(NumStr);
+end;
+
 function ExtractTagNumber(const TagStr: string): Integer;
 var
   CleanStr : string;
@@ -487,6 +541,8 @@ var
   UpperClean : string;
   PairDesc   : string;
   PairValue  : string;
+  CommentRaw : string;
+  Id3CommentTaken: boolean;
 begin
   Result := ClearMetaData;
 
@@ -582,6 +638,7 @@ begin
         if MaxTags > 250 then
           MaxTags := 250;
 
+        Id3CommentTaken := False;
         for I := 0 to MaxTags - 1 do
         begin
           Frame := TagReader.Tags.Frames[I];
@@ -622,7 +679,7 @@ begin
 
           // Only append ReplayGain / R128 frames to AllTags!
           if (Pos(TAG_RG_PREFIX, UpperID) > 0) or (Pos(TAG_R128_PREFIX, UpperID) > 0) or
-             (UpperID = 'TXXX') or (UpperID = 'COMMENT') or (UpperID = 'COMM') then
+             (UpperID = 'TXXX') or (UpperID = 'TXX') or (UpperID = 'COMMENT') or (UpperID = 'COMM') then
           begin
             UpperClean := UpperCase(CleanStr);
             if (Pos(TAG_RG_PREFIX, UpperID) > 0) or (Pos(TAG_R128_PREFIX, UpperID) > 0) or
@@ -648,23 +705,40 @@ begin
               AppendTag(Result.Genre, SanitizeAndCompactTag(CleanStr, 512), 1024);
             'ARTIST', 'TPE1', 'TP1':
               AppendTag(Result.Artist, SanitizeAndCompactTag(CleanStr, 512), 1024);
-            'ALBUMARTIST', 'TPE2', 'TP2':
-              AppendTag(Result.AlbumArtist, SanitizeAndCompactTag(CleanStr, 512), 1024);
+            // "ALBUM ARTIST" is the same field as some programs spell it; a
+            // file that carries both spellings names its album artist once
+            'ALBUMARTIST', 'ALBUM ARTIST', 'TPE2', 'TP2':
+              if not SameText(Result.AlbumArtist, SanitizeAndCompactTag(CleanStr, 512)) then
+                AppendTag(Result.AlbumArtist, SanitizeAndCompactTag(CleanStr, 512), 1024);
             'COMPOSER', 'TCOM', 'TCM':
               AppendTag(Result.Composer, SanitizeAndCompactTag(CleanStr, 512), 1024);
             'PERFORMER', 'TPE3', 'TP3':
               AppendTag(Result.Performer, SanitizeAndCompactTag(CleanStr, 512), 1024);
             'COMMENT', 'COMM', 'COM':
               begin
-                // Ignore ID3v2 iTunNORM / ReplayGain hex dumps inside standard comments
-                if Pos('ITUNNORM', UpperCase(CleanStr)) = 0 then
+                CommentRaw := '';
+                if Frame is TID3FrameComment then
+                begin
+                  // (IsEditorComment is the same test in the tag writer)
+                  if (not Id3CommentTaken) and (TID3FrameComment(Frame).Description = '') and
+                     (Pos('ITUNNORM', UpperCase(CleanStr)) = 0) then
+                  begin
+                    Id3CommentTaken := True;
+                    CommentRaw      := TID3FrameComment(Frame).Text;
+                  end;
+                end
+                // Ignore iTunNORM / ReplayGain hex dumps inside standard comments
+                else if Pos('ITUNNORM', UpperCase(CleanStr)) = 0 then
+                  CommentRaw := Frame.AsString;
+
+                if CommentRaw <> '' then
                 begin
                   if KeepCommentLineBreaks then
                     AppendTag(Result.Comment,
-                      SanitizeCommentKeepLines(Frame.AsString, MAX_COMMENT_TAG_LEN),
-                      MAX_COMMENT_TAG_LEN, #13#10#13#10)
+                      SanitizeCommentKeepLines(CommentRaw, MAX_EDITOR_COMMENT_LEN),
+                      MAX_EDITOR_COMMENT_LEN, #13#10#13#10)
                   else
-                    AppendTag(Result.Comment, SanitizeAndCompactTag(CleanStr, MAX_COMMENT_TAG_LEN), MAX_COMMENT_TAG_LEN);
+                    AppendTag(Result.Comment, SanitizeAndCompactTag(CommentRaw, MAX_COMMENT_TAG_LEN), MAX_COMMENT_TAG_LEN);
                 end;
               end;
             'TPOS', 'TPA', 'DISCNUMBER':
@@ -689,7 +763,7 @@ begin
           // frames that the editor never writes or removes. For FLAC this is the
           // DESCRIPTION field (shown when there is no COMMENT).
           else if not (TagReader.Tags is TID3Tags) then
-            Result.Comment := SanitizeCommentKeepLines(CommonTags.Comment, MAX_COMMENT_TAG_LEN);
+            Result.Comment := SanitizeCommentKeepLines(CommonTags.Comment, MAX_EDITOR_COMMENT_LEN);
         end;
       end;
 

@@ -78,6 +78,7 @@ type
     FRoot: TAuTreeNode;
     FRows: array of TAuTreeNode;
     FRowsDirty: Boolean;
+    FRemovals: Integer;
     FScroll: TAuScrollBar;
     FTop, FRowH: Integer;
     FFocus, FAnchor, FHoverNode: TAuTreeNode;
@@ -167,6 +168,13 @@ type
       selection after a restart) }
     function NodePath(N: TAuTreeNode): string;
     function FindPath(const APath: string; LoadChildren: Boolean): TAuTreeNode;
+    { the node of exactly this path (NodePath), nil when it is gone - FindPath
+      gives the last part it finds }
+    function NodeAtPath(const APath: string; LoadChildren: Boolean): TAuTreeNode;
+    { counts every node taken out of the tree: a node pointer kept across
+      something that may rebuild the tree is still good while this number
+      is the one it had when the pointer was taken }
+    property Removals: Integer read FRemovals;
     function NodeAtPoint(X, Y: Integer): TAuTreeNode;
     function NodeRect(N: TAuTreeNode): TRect;
     property FocusedNode: TAuTreeNode read FFocus;
@@ -306,6 +314,7 @@ procedure TAuTreeView.NodeRemoved(N: TAuTreeNode);
 var
   I: Integer;
 begin
+  Inc(FRemovals);
   { a removed node (or one of its children) must not stay referenced }
   for I := 0 to N.Count - 1 do NodeRemoved(N.Children[I]);
   if FFocus = N then FFocus := nil;
@@ -765,6 +774,12 @@ begin
     if Result = '' then Result := N.Caption else Result := N.Caption + #1 + Result;
     N := N.Parent;
   end;
+end;
+
+function TAuTreeView.NodeAtPath(const APath: string; LoadChildren: Boolean): TAuTreeNode;
+begin
+  Result := FindPath(APath, LoadChildren);
+  if (Result <> nil) and (NodePath(Result) <> APath) then Result := nil;
 end;
 
 function TAuTreeView.FindPath(const APath: string; LoadChildren: Boolean): TAuTreeNode;

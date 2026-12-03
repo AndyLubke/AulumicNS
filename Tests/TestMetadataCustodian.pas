@@ -25,12 +25,14 @@ unit TestMetadataCustodian;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, uMetadataPayloads;
+  Classes, SysUtils, fpcunit, testregistry, uMetadataPayloads, uLibraryManager;
 
 type
   TTestMetadataCustodian = class(TTestCase)
   private
     FDir: string;
+    // the library the custodian of RunJob works with (nil: none)
+    FLib: TLibraryManager;
     procedure WriteTags(const APath: string; const AOrig, ACur: TAudioTagValues);
     // AMayFail: a refused file is no failure of the test; True = written
     function RunJob(Job: PMetadataJob; AMayFail: Boolean = False): Boolean;
@@ -41,6 +43,11 @@ type
     procedure TearDown; override;
   published
     procedure WavChangedFieldsAreWritten;
+    procedure AVeryLongCommentIsStillShownAndReplaced;
+    procedure ARecordThatWasBehindTheFileIsReadAgainByTheNextScan;
+    procedure ReplayGainOfAFileChangedSinceItWasMeasuredIsNotWritten;
+    procedure ALongCommentIsWrittenAndShownInFull;
+    procedure ACommentTooLongForAnId3TagIsCutAndLogged;
     procedure WavUnchangedFieldsStay;
     procedure FlacTagsAreWrittenWithSeveralArtists;
     procedure DsfTagsAreWritten;
@@ -51,12 +58,20 @@ type
     procedure TrackOnlyReplayGainRemovesTheAlbumValues;
     procedure DamagedTagIsRepairedWithACopy;
     procedure RepairIsUndone;
+    procedure AFlacTagInFrontIsCopiedBeforeItIsDropped;
+    procedure ATypedTotalIsWritten;
+    procedure ANewCoverReplacesTheFirstPictureOnly;
+    procedure AnEditedCommentLeavesTheFramesOfOtherPrograms;
+    procedure ANewCommentIsAddedBesideTheFramesOfOtherPrograms;
+    procedure ADriveThatCannotReplaceNeverDeletesTheOriginal;
+    procedure ANewFileThatCannotTakeTheNameLeavesTheOriginal;
+    procedure WhenTheOriginalCannotComeBackBothFilesStay;
   end;
 
 implementation
 
 uses
-  Forms, ALMetadata, AuLog, uMetadataCustodian, uAppConsts, AudioTag, baseTag, tag_id3v2, file_dff, TestHelpers;
+  Forms, ALMetadata, AuLog, uLibraryTypes, uMetadataCustodian, uAppConsts, AudioTag, baseTag, tag_id3v2, file_dff, TestHelpers;
 
 { ---- the audio bytes of the test files ---- }
 
@@ -173,7 +188,508 @@ end;
 
 procedure TTestMetadataCustodian.TearDown;
 begin
+  TagExchangeHook := nil;
   RemoveTestDir(FDir);
+end;
+
+{ ---- a FLAC file with an ID3 tag in front ---- }
+
+{ an ID3v2.3 tag with one title frame }
+function LeadingTag(const ATitle: AnsiString): TBytes;
+var
+  S: AnsiString;
+  N: Integer;
+begin
+  N := 10 + 1 + Length(ATitle);
+  S := 'ID3'#3#0#0#0#0 + AnsiChar(N shr 7) + AnsiChar(N and $7F) +
+    'TIT2'#0#0#0 + AnsiChar(1 + Length(ATitle)) + #0#0 + #0 + ATitle;
+  Result := nil;
+  SetLength(Result, Length(S));
+  Move(S[1], Result[0], Length(S));
+end;
+
+{ a save writes the FLAC data without the tag in front: the tag is copied to
+  the folder of the tag copies first, and without the copy nothing is saved }
+procedure TTestMetadataCustodian.AFlacTagInFrontIsCopiedBeforeItIsDropped;
+var
+  P, OldDir, CopyName: string;
+  Lead, Flac, Before, B, Audio: TBytes;
+  Orig, Cur: TAudioTagValues;
+  Job: PMetadataJob;
+  SR: TSearchRec;
+  Copies: Integer;
+begin
+  P := FDir + 'lead.flac';
+  WritePatternFlac(P, 4096);
+  Flac := ReadAll(P);
+  Audio := FlacAudio(P);
+  Lead := LeadingTag('Only in the ID3 tag');
+  Before := nil;
+  SetLength(Before, Length(Lead) + Length(Flac));
+  Move(Lead[0], Before[0], Length(Lead));
+  Move(Flac[0], Before[Length(Lead)], Length(Flac));
+  WriteFileBytes(P, Before);
+
+  OldDir := AppTagBackupDir;
+  try
+    // no place for the copy: the file stays as it is
+    AppTagBackupDir := '';
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.Title := 'New Title';
+    New(Job);
+    Job^ := Default(TMetadataJob);
+    Job^.FilePath := P;
+    Job^.ActionType := matTagEditor;
+    Job^.TagEditor.Original := Orig;
+    Job^.TagEditor.Current := Cur;
+    Job^.TagEditor.IsModified := True;
+    AssertFalse('Without a copy the save is refused', RunJob(Job, True));
+    AssertTrue('The file is as it was', SameBytes(Before, ReadAll(P)));
+
+    AppTagBackupDir := FDir + 'TagBackups' + PathDelim;
+    WriteTags(P, Orig, Cur);
+    B := ReadAll(P);
+    AssertTrue('The file begins with the FLAC data', IdAt(B, 0) = 'fLaC');
+    AssertEquals('The new title', 'New Title', TagsOf(P).Title);
+    AssertTrue('The audio is unchanged', SameBytes(Audio, FlacAudio(P)));
+
+    Copies := 0;
+    CopyName := '';
+    if FindFirst(AppTagBackupDir + '*.id3', faAnyFile, SR) = 0 then
+    begin
+      repeat
+        Inc(Copies);
+        CopyName := SR.Name;
+      until FindNext(SR) <> 0;
+      FindClose(SR);
+    end;
+    AssertEquals('One copy', 1, Copies);
+    AssertTrue('Named after the file: ' + CopyName, Pos('lead.flac.', CopyName) = 1);
+    AssertTrue('The tag that stood in front, byte for byte',
+      SameBytes(Lead, ReadAll(AppTagBackupDir + CopyName)));
+  finally
+    AppTagBackupDir := OldDir;
+  end;
+end;
+
+{ ---- track and disc numbers with a total ---- }
+
+function RawField(const AFile, AID: string): string;
+var
+  R: TTagReader;
+begin
+  R := GetFileTagsObject(AFile);
+  try
+    Result := R.Tags.GetFrameValue(AID);
+  finally
+    R.Free;
+  end;
+end;
+
+{ a total typed behind the number is written; without one the total of the
+  file stays }
+procedure TTestMetadataCustodian.ATypedTotalIsWritten;
+var
+  Files: array[0..1] of string;
+  TrackID, DiscID: array[0..1] of string;
+  I: Integer;
+  P: string;
+  Orig, Cur: TAudioTagValues;
+begin
+  Files[0] := FDir + 'n.flac';  TrackID[0] := 'TRACKNUMBER';  DiscID[0] := 'DISCNUMBER';
+  Files[1] := FDir + 'n.wav';   TrackID[1] := 'TRCK';         DiscID[1] := 'TPOS';
+  WritePatternFlac(Files[0], 4096);
+  WriteTestWav(Files[1]);
+  AddWavId3Tag(Files[1], ['TIT2', 'Title']);
+  for I := 0 to High(Files) do
+  begin
+    P := Files[I];
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.Track := 5;
+    Cur.TrackTotal := 10;
+    Cur.Disc := 1;
+    WriteTags(P, Orig, Cur);
+    AssertEquals(P + ': number and total', '5/10', RawField(P, TrackID[I]));
+    AssertEquals(P + ': a number alone', '1', RawField(P, DiscID[I]));
+
+    { the same numbers, a total typed: written all the same }
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.TrackTotal := 12;
+    Cur.DiscTotal := 2;
+    WriteTags(P, Orig, Cur);
+    AssertEquals(P + ': the new total', '5/12', RawField(P, TrackID[I]));
+    AssertEquals(P + ': the disc total', '1/2', RawField(P, DiscID[I]));
+
+    { another number, no total typed: the file's total stays }
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.Track := 6;
+    WriteTags(P, Orig, Cur);
+    AssertEquals(P + ': the total stays', '6/12', RawField(P, TrackID[I]));
+  end;
+end;
+
+{ ---- several pictures in one file ---- }
+
+{ a made-up JPEG of ASize bytes, told apart by AMark }
+function Jpeg(AMark: AnsiChar; ASize: Integer = 600): TBytes;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, ASize);
+  for I := 0 to ASize - 1 do Result[I] := (I * 7) and $FF;
+  Result[0] := $FF; Result[1] := $D8; Result[2] := $FF; Result[3] := $E0;
+  Result[4] := Ord(AMark);
+end;
+
+{ a front cover 'A' and a back cover 'B' into the file's tag }
+procedure AddTwoPictures(const AFile: string);
+const
+  MARKS: array[0..1] of AnsiChar = ('A', 'B');
+  KINDS: array[0..1] of Integer = (3, 4);
+var
+  R: TTagReader;
+  I: Integer;
+  B: TBytes;
+  Img: TImageElement;
+  Fr: TID3Frame;
+  MS: TMemoryStream;
+begin
+  R := GetFileTagsObject(AFile);
+  try
+    for I := 0 to 1 do
+    begin
+      B := Jpeg(MARKS[I]);
+      if R.Tags is TID3Tags then
+      begin
+        MS := TMemoryStream.Create;
+        try
+          MS.WriteBuffer(B[0], Length(B));
+          Fr := TID3Frame.Create('APIC');
+          Fr.Tagger := R.Tags;
+          Fr.LoadFromImageStream(MS, 'image/jpeg', KINDS[I], False);
+          R.Tags.Add(Fr);
+        finally
+          MS.Free;
+        end;
+      end
+      else
+      begin
+        Img := TImageElement.Create;
+        Img.MIMEType := 'image/jpeg';
+        Img.PictureType := KINDS[I];
+        Img.Image.WriteBuffer(B[0], Length(B));
+        R.Tags.AddImage(Img);
+      end;
+    end;
+    if not R.UpdateFile then
+      raise Exception.Create('The pictures could not be written: ' + R.LastUpdateError);
+  finally
+    R.Free;
+  end;
+end;
+
+{ the pictures of the file in their order, each as its mark and its kind
+  ('A3 B4') }
+function PicturesOf(const AFile: string): string;
+var
+  R: TTagReader;
+  I: Integer;
+  S: TStream;
+  B: array[0..4] of Byte;
+begin
+  Result := '';
+  R := GetFileTagsObject(AFile);
+  try
+    for I := 0 to R.Tags.ImageCount - 1 do
+    begin
+      S := R.Tags.Images[I].Image;
+      S.Position := 0;
+      S.ReadBuffer(B, 5);
+      if Result <> '' then Result := Result + ' ';
+      Result := Result + Chr(B[4]) + IntToStr(R.Tags.Images[I].PictureType);
+    end;
+  finally
+    R.Free;
+  end;
+end;
+
+function CoverJob(const APath: string; const ACover: TBytes): PMetadataJob;
+begin
+  New(Result);
+  Result^ := Default(TMetadataJob);
+  Result^.FilePath := APath;
+  Result^.ActionType := matTagEditor;
+  Result^.TagEditor.CoverModified := True;
+  Result^.TagEditor.HasCover := Length(ACover) > 0;
+  Result^.TagEditor.CoverData := ACover;
+  Result^.TagEditor.CoverMimeType := 'image/jpeg';
+end;
+
+{ a front and a back cover in the file: a new cover takes the place of the
+  first picture, Remove takes the first picture out; the other one stays }
+procedure TTestMetadataCustodian.ANewCoverReplacesTheFirstPictureOnly;
+var
+  Files: array[0..1] of string;
+  I: Integer;
+  P: string;
+begin
+  Files[0] := FDir + 'p.flac';
+  Files[1] := FDir + 'p.wav';
+  WritePatternFlac(Files[0], 4096);
+  WriteTestWav(Files[1]);
+  AddWavId3Tag(Files[1], ['TIT2', 'Title']);
+  for I := 0 to High(Files) do
+  begin
+    P := Files[I];
+    AssertTrue(P + ': a cover into a file without pictures', RunJob(CoverJob(P, Jpeg('C'))));
+    AssertEquals(P + ': one front cover', 'C3', PicturesOf(P));
+    AssertTrue(P + ': removed again', RunJob(CoverJob(P, nil)));
+    AssertEquals(P + ': none', '', PicturesOf(P));
+
+    AddTwoPictures(P);
+    AssertEquals(P + ': both are read', 'A3 B4', PicturesOf(P));
+    AssertTrue(P + ': a new cover', RunJob(CoverJob(P, Jpeg('C'))));
+    AssertEquals(P + ': the first is replaced, the back cover stays', 'C3 B4', PicturesOf(P));
+    AssertEquals(P + ': the title stays', TagsOf(Files[1]).Title, 'Title');
+    AssertTrue(P + ': the cover removed', RunJob(CoverJob(P, nil)));
+    AssertEquals(P + ': the back cover stays', 'B4', PicturesOf(P));
+  end;
+end;
+
+{ ---- comment frames of an ID3 tag ---- }
+
+{ the content of a COMM frame for AddWavId3Tag: language, description, text }
+function Comm(const ALang, ADesc, AText: string): string;
+begin
+  Result := ALang + ADesc + #0 + AText;
+end;
+
+function HasBytes(const AFile: string; const ANeedle: AnsiString): Boolean;
+var
+  B: TBytes;
+  S: AnsiString;
+begin
+  B := ReadAll(AFile);
+  SetString(S, PAnsiChar(@B[0]), Length(B));
+  Result := Pos(ANeedle, S) > 0;
+end;
+
+{ the language of the comment frame without a description ('' = none) and
+  how many comment frames the tag has }
+function PlainCommentLanguage(const AFile: string; out AFrames: Integer): string;
+var
+  R: TTagReader;
+  I: Integer;
+begin
+  Result := '';
+  AFrames := 0;
+  R := GetFileTagsObject(AFile);
+  try
+    for I := 0 to R.Tags.Count - 1 do
+      if R.Tags.Frames[I] is TID3FrameComment then
+      begin
+        Inc(AFrames);
+        if TID3FrameComment(R.Tags.Frames[I]).Description = '' then
+          Result := TID3FrameComment(R.Tags.Frames[I]).Language;
+      end;
+  finally
+    R.Free;
+  end;
+end;
+
+{ a file as iTunes encodes it, with a comment of its owner in German: the
+  Comment field is that comment alone, and an edit replaces it alone }
+procedure TTestMetadataCustodian.AnEditedCommentLeavesTheFramesOfOtherPrograms;
+const
+  SMPB = ' 00000000 00000210 00000A2C 0000000000A1B2C3';
+  NORM = ' 000002D1 000002F4 00001A2B 00001C3D';
+var
+  P: string;
+  Orig, Cur: TAudioTagValues;
+  N: Integer;
+begin
+  P := FDir + 'track.wav';
+  WriteTestWav(P);
+  AddWavId3Tag(P, ['TIT2', 'Title', 'COMM', Comm('eng', 'iTunSMPB', SMPB), 'COMM', Comm('eng', 'iTunNORM', NORM),
+    'COMM', Comm('deu', '', 'Mein Kommentar')]);
+  Orig := TagsOf(P);
+  AssertEquals('The comment is the frame without a description', 'Mein Kommentar', Orig.Comment);
+
+  Cur := Orig;
+  Cur.Comment := 'A new comment';
+  WriteTags(P, Orig, Cur);
+  AssertEquals('A new comment', TagsOf(P).Comment);
+  AssertTrue('The gapless frame is there byte for byte', HasBytes(P, 'eng' + 'iTunSMPB' + #0 + SMPB));
+  AssertTrue('The volume frame too', HasBytes(P, 'eng' + 'iTunNORM' + #0 + NORM));
+  AssertEquals('The comment keeps its language', 'deu', PlainCommentLanguage(P, N));
+  AssertEquals('Three comment frames', 3, N);
+
+  { emptied: the comment goes, the others stay }
+  Orig := TagsOf(P);
+  Cur := Orig;
+  Cur.Comment := '';
+  WriteTags(P, Orig, Cur);
+  AssertEquals('', TagsOf(P).Comment);
+  AssertTrue('The gapless frame after that', HasBytes(P, 'eng' + 'iTunSMPB' + #0 + SMPB));
+  PlainCommentLanguage(P, N);
+  AssertEquals('Two comment frames', 2, N);
+end;
+
+{ no comment yet: the field is empty, and a typed comment becomes a frame of
+  its own with a language other programs show }
+procedure TTestMetadataCustodian.ANewCommentIsAddedBesideTheFramesOfOtherPrograms;
+const
+  SMPB = ' 00000000 00000210 00000A2C 0000000000A1B2C3';
+var
+  P: string;
+  Orig, Cur: TAudioTagValues;
+  N: Integer;
+begin
+  P := FDir + 'track.wav';
+  WriteTestWav(P);
+  AddWavId3Tag(P, ['TIT2', 'Title', 'COMM', Comm('eng', 'iTunSMPB', SMPB)]);
+  Orig := TagsOf(P);
+  AssertEquals('No comment of the owner', '', Orig.Comment);
+  Cur := Orig;
+  Cur.Comment := 'First comment';
+  WriteTags(P, Orig, Cur);
+  AssertEquals('First comment', TagsOf(P).Comment);
+  AssertTrue('The gapless frame is there byte for byte', HasBytes(P, 'eng' + 'iTunSMPB' + #0 + SMPB));
+  AssertEquals('English, as most programs expect', 'eng', PlainCommentLanguage(P, N));
+  AssertEquals('Two comment frames', 2, N);
+end;
+
+{ ---- a drive that cannot put a new file in the place of an old one ---- }
+
+var
+  // the file of the test, and what the drive refuses
+  XFile: string;
+  XNoReplace: Boolean;          // replacing is not supported (Windows error 50)
+  XNewFileGetsNoName: Boolean;  // the new file cannot be renamed to the file's name
+  XNothingGetsTheName: Boolean; // nor can anything else
+  XDeletePends: Boolean;        // a delete of the file answers True, the file stays
+  XDeleteAsked: Boolean;        // a delete of the file was asked for
+
+function RefusingDrive(AStep: TTagExchangeStep; const AFrom, ATo: string; out AOk: Boolean;
+  out AErr: Cardinal): Boolean;
+begin
+  Result := False;
+  AOk := False;
+  AErr := 0;
+  case AStep of
+    xsReplace:
+      if XNoReplace then
+      begin
+        AErr := 50;
+        Result := True;
+      end;
+    xsRename:
+      if SameText(ATo, XFile) and
+         (XNothingGetsTheName or (XNewFileGetsNoName and SameText(AFrom, TagTempName(XFile)))) then
+        Result := True;
+    xsDelete:
+      if SameText(AFrom, XFile) then
+      begin
+        XDeleteAsked := True;
+        if XDeletePends then
+        begin
+          AOk := True;
+          Result := True;
+        end;
+      end;
+  end;
+end;
+
+procedure UseRefusingDrive(const AFile: string; ANewFileGetsNoName, ANothingGetsTheName, ADeletePends: Boolean);
+begin
+  XFile := AFile;
+  XNoReplace := True;
+  XNewFileGetsNoName := ANewFileGetsNoName;
+  XNothingGetsTheName := ANothingGetsTheName;
+  XDeletePends := ADeletePends;
+  XDeleteAsked := False;
+  TagExchangeHook := @RefusingDrive;
+end;
+
+function TitleJob(const APath, ATitle: string): PMetadataJob;
+begin
+  New(Result);
+  Result^ := Default(TMetadataJob);
+  Result^.FilePath := APath;
+  Result^.ActionType := matTagEditor;
+  Result^.TagEditor.Current.Title := ATitle;
+  Result^.TagEditor.IsModified := True;
+end;
+
+{ the replace is refused, renaming works: the file is saved, and its old
+  version was moved aside and never deleted under its own name }
+procedure TTestMetadataCustodian.ADriveThatCannotReplaceNeverDeletesTheOriginal;
+var
+  P: string;
+  Audio: TBytes;
+begin
+  P := FDir + 'track.flac';
+  WritePatternFlac(P, 4096);
+  Audio := FlacAudio(P);
+  UseRefusingDrive(P, False, False, False);
+  AssertTrue('Saved', RunJob(TitleJob(P, 'New Title')));
+  AssertEquals('New Title', TagsOf(P).Title);
+  AssertTrue('The sound is the same', SameBytes(Audio, FlacAudio(P)));
+  AssertFalse('The file was not deleted on the way', XDeleteAsked);
+  AssertFalse('No new file left over', FileExists(TagTempName(P)));
+  AssertFalse('No old file left over', FileExists(TagAsideName(P)));
+end;
+
+{ the new file cannot take the name, and a delete of the old file would
+  answer "done" while another program still holds it: the old file is back
+  in its place, untouched }
+procedure TTestMetadataCustodian.ANewFileThatCannotTakeTheNameLeavesTheOriginal;
+var
+  P: string;
+  Before: TBytes;
+begin
+  P := FDir + 'track.flac';
+  WritePatternFlac(P, 4096);
+  Before := ReadAll(P);
+  UseRefusingDrive(P, True, False, True);
+  AssertFalse('Not saved', RunJob(TitleJob(P, 'New Title'), True));
+  AssertFalse('The file was never deleted', XDeleteAsked);
+  AssertTrue('It is in its place', FileExists(P));
+  AssertTrue('Byte for byte as before', SameBytes(Before, ReadAll(P)));
+  AssertFalse('No old file left over', FileExists(TagAsideName(P)));
+  AssertFalse('No new file left over', FileExists(TagTempName(P)));
+end;
+
+{ nothing can take the name any more, the old file neither: both files stay
+  under their other names, and the next save puts the old one back first }
+procedure TTestMetadataCustodian.WhenTheOriginalCannotComeBackBothFilesStay;
+var
+  P: string;
+  Before, Audio: TBytes;
+begin
+  P := FDir + 'track.flac';
+  WritePatternFlac(P, 4096);
+  Before := ReadAll(P);
+  Audio := FlacAudio(P);
+  UseRefusingDrive(P, True, True, False);
+  AssertFalse('Not saved', RunJob(TitleJob(P, 'New Title'), True));
+  AssertFalse('The name is free', FileExists(P));
+  AssertTrue('The old file is kept', FileExists(TagAsideName(P)));
+  AssertTrue('Byte for byte', SameBytes(Before, ReadAll(TagAsideName(P))));
+  AssertTrue('The new file is kept too', FileExists(TagTempName(P)));
+
+  { the drive works again }
+  TagExchangeHook := nil;
+  AssertTrue('Saved now', RunJob(TitleJob(P, 'Second Title')));
+  AssertEquals('Second Title', TagsOf(P).Title);
+  AssertTrue('The sound is the same', SameBytes(Audio, FlacAudio(P)));
+  AssertFalse('No old file left over', FileExists(TagAsideName(P)));
+  AssertFalse('No new file left over', FileExists(TagTempName(P)));
 end;
 
 function TTestMetadataCustodian.TagsOf(const APath: string): TAudioTagValues;
@@ -222,7 +738,7 @@ var
   Done, Failed: Boolean;
 begin
   LogStart := AppLog.Lines.Count;
-  C := TMetadataCustodian.Create(nil, nil);
+  C := TMetadataCustodian.Create(FLib, nil);
   try
     L := TList.Create;
     try
@@ -618,6 +1134,256 @@ begin
   AssertTrue('comment with both lines: ' + Got.Comment,
     (Pos('Line one', Got.Comment) > 0) and (Pos('Line two', Got.Comment) > 0));
   AssertTrue('audio unchanged', SameBytes(Audio, WavAudio(P)));
+end;
+
+{ A comment longer than a frame the editor shows: what is written must still
+  be shown, and a later comment must take its place }
+procedure TTestMetadataCustodian.AVeryLongCommentIsStillShownAndReplaced;
+var
+  P, Long: string;
+  Orig, Cur, Got: TAudioTagValues;
+  I: Integer;
+begin
+  P := FDir + 'track.wav';
+  WriteTestWav(P);
+  AddWavId3Tag(P, ['TIT2', 'Old Title']);
+  Orig := TagsOf(P);
+  Long := '';
+  for I := 1 to 1800 do
+    Long := Long + 'word ';
+  Cur := Orig;
+  Cur.Comment := Long;
+  WriteTags(P, Orig, Cur);
+  Got := TagsOf(P);
+  AssertTrue('The comment is shown', Pos('word word', Got.Comment) = 1);
+
+  Cur := Got;
+  Cur.Comment := 'Short';
+  WriteTags(P, Got, Cur);
+  Got := TagsOf(P);
+  AssertEquals('And replaced by the next one', 'Short', Got.Comment);
+end;
+
+function Words(ACount: Integer): string;
+var
+  I: Integer;
+  SB: TStringBuilder;
+begin
+  SB := TStringBuilder.Create;
+  try
+    for I := 1 to ACount do
+      SB.Append('word ');
+    Result := Trim(SB.ToString);
+  finally
+    SB.Free;
+  end;
+end;
+
+{ Lyrics or a long review as a comment: written and shown to the last letter,
+  in an ID3 tag and in a FLAC file }
+procedure TTestMetadataCustodian.ALongCommentIsWrittenAndShownInFull;
+var
+  P, Long: string;
+  Orig, Cur, Got: TAudioTagValues;
+  I: Integer;
+begin
+  for I := 0 to 1 do
+  begin
+    if I = 0 then
+    begin
+      P := FDir + 'long.wav';
+      WriteTestWav(P);
+      AddWavId3Tag(P, ['TIT2', 'Old Title']);
+      Long := Words(6000) + ' end';             // 30 003 characters
+    end
+    else
+    begin
+      P := FDir + 'long.flac';
+      WritePatternFlac(P, 4096);
+      Long := Words(10000) + ' end';            // more than an ID3 tag takes
+    end;
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.Comment := Long;
+    WriteTags(P, Orig, Cur);
+    Got := TagsOf(P);
+    AssertEquals(P + ': the length', Length(Long), Length(Got.Comment));
+    AssertTrue(P + ': the text', Got.Comment = Long);
+
+    Cur := Got;
+    Cur.Comment := 'Short';
+    WriteTags(P, Got, Cur);
+    AssertEquals(P + ': replaced by the next one', 'Short', TagsOf(P).Comment);
+  end;
+end;
+
+{ An ID3 comment has a longest length the editor shows again: a longer one is
+  cut there, never in the middle of a character, the log says so, and what
+  was written is still shown and replaced }
+procedure TTestMetadataCustodian.ACommentTooLongForAnId3TagIsCutAndLogged;
+var
+  P, Long: string;
+  Orig, Cur, Got: TAudioTagValues;
+  I, K, LogStart: Integer;
+  Said: Boolean;
+begin
+  for I := 0 to 1 do
+  begin
+    P := FDir + 'cut' + IntToStr(I) + '.wav';
+    WriteTestWav(P);
+    AddWavId3Tag(P, ['TIT2', 'Old Title']);
+    if I = 0 then
+      Long := Words(10000)                      // 49 999 characters
+    else
+    begin
+      Long := #$E8#$AA#$9E;
+      for K := 1 to 15 do
+        Long := Long + Long;                    // 32 768 characters of three bytes
+    end;
+    LogStart := AppLog.Lines.Count;
+    Orig := TagsOf(P);
+    Cur := Orig;
+    Cur.Comment := Long;
+    WriteTags(P, Orig, Cur);
+    Got := TagsOf(P);
+    AssertTrue(P + ': shown, ' + IntToStr(Length(Got.Comment)) + ' bytes', Length(Got.Comment) > 20000);
+    AssertTrue(P + ': shorter than typed', Length(Got.Comment) < Length(Long));
+    AssertTrue(P + ': the start of what was typed', Copy(Long, 1, Length(Got.Comment)) = Got.Comment);
+    AssertTrue(P + ': whole characters', UTF8Encode(UTF8Decode(Got.Comment)) = Got.Comment);
+    Said := False;
+    for K := LogStart to AppLog.Lines.Count - 1 do
+      if Pos('was shortened', AppLog.Lines[K]) > 0 then Said := True;
+    AssertTrue(P + ': the log says so', Said);
+
+    Cur := Got;
+    Cur.Comment := 'Short';
+    WriteTags(P, Got, Cur);
+    AssertEquals(P + ': replaced by the next one', 'Short', TagsOf(P).Comment);
+  end;
+end;
+
+{ The library record of a file is older than the file (another program wrote
+  to it): after a save the record must not get the file's new date, or a
+  refresh scan would never read what the other program changed }
+procedure TTestMetadataCustodian.ARecordThatWasBehindTheFileIsReadAgainByTheNextScan;
+var
+  PA, PB: string;
+  Tracks: TTrackInfoArray;
+  Folders, Links: TStringList;
+  Orig, Cur: TAudioTagValues;
+  T: TTrackInfo;
+begin
+  PA := FDir + 'behind.wav';
+  PB := FDir + 'unknown.wav';
+  WriteTestWav(PA);
+  AddWavId3Tag(PA, ['TIT2', 'Old Title']);
+  WriteTestWav(PB);
+  AddWavId3Tag(PB, ['TIT2', 'Old Title']);
+
+  Tracks := nil;
+  SetLength(Tracks, 2);
+  Tracks[0] := Default(TTrackInfo);
+  Tracks[0].FilePath := PA;
+  Tracks[0].Title := 'Old Title';
+  Tracks[0].LastModified := 12345;       // not the date of the file
+  Tracks[0].FileSize := 1;
+  Tracks[1] := Default(TTrackInfo);
+  Tracks[1].FilePath := PB;
+  Tracks[1].Title := 'Old Title';        // no date known
+  Folders := TStringList.Create;
+  Links := TStringList.Create;
+  FLib := TLibraryManager.Create(FDir + 'library.adb');
+  try
+    AssertEquals(2, FLib.ReplaceContent(Tracks, Folders, Links));
+
+    Orig := TagsOf(PA);
+    Cur := Orig;
+    Cur.Title := 'New Title';
+    WriteTags(PA, Orig, Cur);
+    AssertTrue(FLib.TryGetTrack(PA, T));
+    AssertEquals('The record has the new title', 'New Title', T.Title);
+    AssertEquals('And still its old date, so the next scan reads the file', 12345, T.LastModified);
+
+    Orig := TagsOf(PB);
+    Cur := Orig;
+    Cur.Title := 'New Title';
+    WriteTags(PB, Orig, Cur);
+    AssertTrue(FLib.TryGetTrack(PB, T));
+    AssertTrue('A record without a date gets the date of the saved file', T.LastModified > 12345);
+  finally
+    FreeAndNil(FLib);
+    Links.Free;
+    Folders.Free;
+  end;
+end;
+
+// The values of a scan belong to the file as it was measured: a file that
+// changed since then keeps its tags, and the library no longer counts it as
+// scanned, so the next scan of what is missing measures its album again
+procedure TTestMetadataCustodian.ReplayGainOfAFileChangedSinceItWasMeasuredIsNotWritten;
+var
+  P, Tags: string;
+  Tracks: TTrackInfoArray;
+  Folders, Links: TStringList;
+  T: TTrackInfo;
+  STime, SSize: Int64;
+
+  function GainJob: PMetadataJob;
+  begin
+    New(Result);
+    Result^ := Default(TMetadataJob);
+    Result^.FilePath := P;
+    Result^.ActionType := matReplayGain;
+    Result^.ReplayGain.TrackGain := -6.2;
+    Result^.ReplayGain.TrackPeak := 0.912345;
+    Result^.ReplayGain.AlbumGain := -7.15;
+    Result^.ReplayGain.AlbumPeak := 0.987654;
+  end;
+
+var
+  Job: PMetadataJob;
+begin
+  P := FDir + 'measured.wav';
+  WriteTestWav(P);
+  AddWavId3Tag(P, ['TIT2', 'Title']);
+  AssertTrue(GetScanStamp(P, STime, SSize));
+
+  Tracks := nil;
+  SetLength(Tracks, 1);
+  Tracks[0] := Default(TTrackInfo);
+  Tracks[0].FilePath := P;
+  Tracks[0].Title := 'Title';
+  Tracks[0].HasReplayGain := True;
+  Tracks[0].LastModified := STime;
+  Tracks[0].FileSize := SSize;
+  Folders := TStringList.Create;
+  Links := TStringList.Create;
+  FLib := TLibraryManager.Create(FDir + 'library.adb');
+  try
+    AssertEquals(1, FLib.ReplaceContent(Tracks, Folders, Links));
+
+    Job := GainJob;
+    Job^.ReplayGain.ExpectTime := STime;
+    Job^.ReplayGain.ExpectSize := SSize + 1;     // measured as another file
+    AssertFalse('Not saved', RunJob(Job, True));
+    Tags := UpperCase(ReadTrackMetadata(P, False, True).AllTags);
+    AssertTrue('No value in the file: ' + Tags, Pos('-6.20 DB', Tags) = 0);
+    AssertTrue(FLib.TryGetTrack(P, T));
+    AssertFalse('The library no longer counts it as scanned', T.HasReplayGain);
+
+    Job := GainJob;
+    Job^.ReplayGain.ExpectTime := STime;
+    Job^.ReplayGain.ExpectSize := SSize;
+    AssertTrue('The file as it was measured is saved', RunJob(Job));
+    Tags := UpperCase(ReadTrackMetadata(P, False, True).AllTags);
+    AssertTrue('The value is in the file: ' + Tags, Pos('-6.20 DB', Tags) > 0);
+    AssertTrue(FLib.TryGetTrack(P, T));
+    AssertTrue('And the library counts it as scanned', T.HasReplayGain);
+  finally
+    FreeAndNil(FLib);
+    Links.Free;
+    Folders.Free;
+  end;
 end;
 
 procedure TTestMetadataCustodian.WavUnchangedFieldsStay;

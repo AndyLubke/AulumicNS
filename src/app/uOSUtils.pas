@@ -55,16 +55,26 @@ function IsFileReplaceBlocked(const AFileName: string): boolean;
 // Returns '' when nothing is found or the information is unavailable.
 function DescribeFileUsers(const AFileName: string): string;
 
+// A system error as a save reports it: its number and the system's message
+function OSErrorText(ACode: Integer): string;
+
 // Centralized Atomic File Operations
 function CommitAtomicFile(const ATempFile, ATargetFile: string; out AErrorMsg: string; AWriteThrough: Boolean = True): boolean; overload;
 function CommitAtomicFile(const ATempFile, ATargetFile: string; AWriteThrough: Boolean = True): boolean; overload;
 function SaveStringsAtomic(ALines: TStrings; const ATargetFile: string; out AErrorMsg: string; AEncoding: TEncoding = nil): boolean; overload;
 function SaveStringsAtomic(ALines: TStrings; const ATargetFile: string; AEncoding: TEncoding = nil): boolean; overload;
-function SaveStreamAtomic(AStream: TStream; const ATargetFile: string; AWriteThrough: Boolean = True): boolean;
+// AErrorMsg: why the file could not be written or put in its place (the
+// system's own message, taken where the call failed)
+function SaveStreamAtomic(AStream: TStream; const ATargetFile: string; out AErrorMsg: string; AWriteThrough: Boolean = True): boolean; overload;
+function SaveStreamAtomic(AStream: TStream; const ATargetFile: string; AWriteThrough: Boolean = True): boolean; overload;
 
 // Copies AFileName to "<AFileName>.yyyymmdd-hhnnss.bak" (never overwrites an
 // existing backup). Returns True and the backup path on success.
 function BackupFileWithTimestamp(const AFileName: string; out ABackupPath: string): boolean;
+// The same, unless one of the backups of AFileName already has its bytes:
+// then that one is the backup (a damaged file that stays is copied once, not
+// at every start).
+function BackupFileOnce(const AFileName: string; out ABackupPath: string): boolean;
 
 function SafeFormat(const Fmt: string; const Args: array of const; const DefaultFmt: string = ''): string;
 
@@ -445,6 +455,11 @@ end;
 // Centralized Atomic File Replacement, Stream & TStrings Savers
 // =============================================================================
 
+function OSErrorText(ACode: Integer): string;
+begin
+  Result := SafeFormat(FMT_ERR_OS_ERROR, [ACode, SysErrorMessage(ACode)]);
+end;
+
 function CommitAtomicFile(const ATempFile, ATargetFile: string; out AErrorMsg: string; AWriteThrough: Boolean = True): boolean;
 {$IFDEF WINDOWS}
 var
@@ -518,12 +533,24 @@ end;
 // atomic rename when AWriteThrough is True
 function SaveStreamAtomic(AStream: TStream; const ATargetFile: string; AWriteThrough: Boolean = True): boolean;
 var
+  DummyErr: string;
+begin
+  Result := SaveStreamAtomic(AStream, ATargetFile, DummyErr, AWriteThrough);
+end;
+
+function SaveStreamAtomic(AStream: TStream; const ATargetFile: string; out AErrorMsg: string; AWriteThrough: Boolean = True): boolean;
+var
   TempFile, TargetDir: string;
   FS: TFileStream;
+  WriteErr: Integer;
 begin
-  Result := False;
+  Result    := False;
+  AErrorMsg := '';
   if (not Assigned(AStream)) or (Trim(ATargetFile) = '') then
+  begin
+    AErrorMsg := ERR_ATOMIC_SAVE_PARAMS;
     Exit;
+  end;
 
   TargetDir := ExtractFileDir(ATargetFile);
   if (TargetDir <> '') and (not DirectoryExists(LongPath(TargetDir))) then
@@ -535,8 +562,15 @@ begin
     try
       if AStream is TMemoryStream then
       begin
-        if TMemoryStream(AStream).Size > 0 then
-          FS.WriteBuffer(TMemoryStream(AStream).Memory^, TMemoryStream(AStream).Size);
+        // a short write says why itself ("There is not enough space on the
+        // disk"); WriteBuffer would only say that a write failed
+        if (TMemoryStream(AStream).Size > 0) and
+           (FS.Write(TMemoryStream(AStream).Memory^, TMemoryStream(AStream).Size) <>
+            TMemoryStream(AStream).Size) then
+        begin
+          WriteErr := GetLastOSError;
+          raise EWriteError.Create(OSErrorText(WriteErr));
+        end;
       end
       else if AStream.Size > 0 then
       begin
@@ -552,13 +586,19 @@ begin
       FS.Free;
     end;
 
-    Result := CommitAtomicFile(TempFile, ATargetFile, AWriteThrough);
+    Result := CommitAtomicFile(TempFile, ATargetFile, AErrorMsg, AWriteThrough);
   except
-    if SysUtils.FileExists(LongPath(TempFile)) then
+    on E: Exception do
     begin
-      try
-        SysUtils.DeleteFile(LongPath(TempFile));
-      except
+      // the message of the failed create or write (a full disk, a folder that
+      // cannot be written), before the clean-up changes the last error
+      AErrorMsg := E.Message;
+      if SysUtils.FileExists(LongPath(TempFile)) then
+      begin
+        try
+          SysUtils.DeleteFile(LongPath(TempFile));
+        except
+        end;
       end;
     end;
   end;
@@ -786,6 +826,64 @@ begin
 
   if not Result then
     ABackupPath := '';
+end;
+
+function SameFileBytes(const AFile, AOther: string): Boolean;
+var
+  A, B: TFileStream;
+  BufA, BufB: array[0..65535] of Byte;
+  N: Integer;
+begin
+  Result := False;
+  try
+    A := TFileStream.Create(LongPath(AFile), fmOpenRead or fmShareDenyWrite);
+    try
+      B := TFileStream.Create(LongPath(AOther), fmOpenRead or fmShareDenyWrite);
+      try
+        if A.Size <> B.Size then
+          Exit;
+        repeat
+          N := A.Read(BufA, SizeOf(BufA));
+          if (B.Read(BufB, SizeOf(BufB)) <> N) or
+             ((N > 0) and (not CompareMem(@BufA[0], @BufB[0], N))) then
+            Exit;
+        until N = 0;
+        Result := True;
+      finally
+        B.Free;
+      end;
+    finally
+      A.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+function BackupFileOnce(const AFileName: string; out ABackupPath: string): boolean;
+var
+  SR  : TSearchRec;
+  Dir : string;
+begin
+  ABackupPath := '';
+  if (AFileName = '') or (not FileExists(LongPath(AFileName))) then
+    Exit(False);
+
+  Dir := ExtractFilePath(AFileName);
+  if FindFirst(LongPath(AFileName + '.*.bak'), faAnyFile, SR) = 0 then
+  try
+    repeat
+      if ((SR.Attr and faDirectory) = 0) and SameFileBytes(AFileName, Dir + SR.Name) then
+      begin
+        ABackupPath := Dir + SR.Name;
+        Exit(True);
+      end;
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+
+  Result := BackupFileWithTimestamp(AFileName, ABackupPath);
 end;
 
 function SafeFormat(const Fmt: string; const Args: array of const; const DefaultFmt: string = ''): string;

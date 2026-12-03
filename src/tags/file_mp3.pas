@@ -48,6 +48,9 @@ type
     fDurationMs: int64;
     // the file was read and holds sound
     fLoaded: boolean;
+    // the tag could not be read: what it holds is not known, so nothing is
+    // written in its place
+    fTagUnread: boolean;
   protected
     function GetDuration: int64; override;
     function GetTags: TTags; override;
@@ -65,7 +68,7 @@ function SaveId3TagInFront(const ASourceFile, ADestFile: string; ATags: TID3Tags
 implementation
 
 uses
-  CommonFunctions, ALReaderMP3,
+  CommonFunctions, ALReaderMP3, ALDecMp3,
   AuAudioTypes;   // AuOpenFile (paths of 260 characters and more)
 
 { TMp3TagReader }
@@ -101,6 +104,7 @@ const
 function LeadingTagBytes(AStream: TStream): int64;
 var
   B: array[0..9] of Byte;
+  Foot: array[0..2] of AnsiChar;
 begin
   Result := 0;
   AStream.Position := 0;
@@ -112,10 +116,86 @@ begin
     Exit(-1);
   Result := (int64(B[6]) shl 21) or (int64(B[7]) shl 14) or (int64(B[8]) shl 7) or B[9];
   Inc(Result, 10);
-  if (B[5] and $10) <> 0 then
-    Inc(Result, 10);   // a footer
+  // A footer counts only when it is there: the flag alone would take ten
+  // bytes of the sound for it
+  if ((B[5] and $10) <> 0) and (Result + 10 <= AStream.Size) then
+  begin
+    AStream.Position := Result;
+    Foot := #0#0#0;
+    if (AStream.Read(Foot, 3) = 3) and (Foot = '3DI') then
+      Inc(Result, 10);
+  end;
   if Result >= AStream.Size then
     Result := -1;
+end;
+
+// Where the sound begins inside what the tag header claims as tag: the first
+// place from which MP3 or ADTS frames follow each other, at least three of
+// them, up to the claimed end and beyond. AOldTag when there is no such place.
+function SoundStartInside(AStream: TStream; AOldTag: int64): int64;
+const
+  LOOK_BEHIND = 16 * 1024;
+  MAX_LOOK    = 64 * 1024 * 1024;
+var
+  Buf: array of Byte;
+  Len, P: int64;
+
+  function Mp3Chain(AFrom: int64): boolean;
+  var
+    Q: int64;
+    N, FB: integer;
+  begin
+    Result := False;
+    Q := AFrom;
+    N := 0;
+    while Q + 4 <= Len do
+    begin
+      if not Mp3HdrValid(@Buf[Q]) then Exit;
+      if (N > 0) and (not Mp3HdrCompare(@Buf[AFrom], @Buf[Q])) then Exit;
+      FB := Mp3HdrFrameBytes(@Buf[Q], 0) + Mp3HdrPadding(@Buf[Q]);
+      if FB <= 4 then Exit;
+      Q := Q + FB;
+      Inc(N);
+      if (Q >= AOldTag) and (N >= 3) then Exit(True);
+    end;
+  end;
+
+  function AdtsChain(AFrom: int64): boolean;
+  var
+    Q: int64;
+    N, FB: integer;
+  begin
+    Result := False;
+    Q := AFrom;
+    N := 0;
+    while Q + 7 <= Len do
+    begin
+      if (Buf[Q] <> $FF) or ((Buf[Q + 1] and $F6) <> $F0) then Exit;
+      if (N > 0) and ((Buf[Q + 1] <> Buf[AFrom + 1]) or ((Buf[Q + 2] and $FC) <> (Buf[AFrom + 2] and $FC))) then Exit;
+      FB := ((Buf[Q + 3] and 3) shl 11) or (Buf[Q + 4] shl 3) or (Buf[Q + 5] shr 5);
+      if FB < 7 then Exit;
+      Q := Q + FB;
+      Inc(N);
+      if (Q >= AOldTag) and (N >= 3) then Exit(True);
+    end;
+  end;
+
+begin
+  Result := AOldTag;
+  Len := AOldTag + LOOK_BEHIND;
+  if Len > AStream.Size then Len := AStream.Size;
+  if (AOldTag <= 10) or (Len > MAX_LOOK) then Exit;
+  Buf := nil;
+  SetLength(Buf, Len);
+  AStream.Position := 0;
+  if AStream.Read(Buf[0], Len) <> Len then Exit;
+  P := 10;
+  while P < AOldTag do
+  begin
+    if (Buf[P] = $FF) and (Mp3Chain(P) or AdtsChain(P)) then
+      Exit(P);
+    Inc(P);
+  end;
 end;
 
 // ACount bytes of A from AFromA are the bytes of B from AFromB
@@ -157,6 +237,7 @@ begin
   fMediaProperty := Default(TMediaProperty);
   fDurationMs    := 0;
   fLoaded        := False;
+  fTagUnread     := False;
 
   if Assigned(fTags) then
     FreeAndNil(fTags);
@@ -166,6 +247,8 @@ begin
   try
     try
       fStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
 
       // A file without a tag, or with a damaged one, still shows what it is
       try
@@ -176,6 +259,7 @@ begin
         begin
           FreeAndNil(fTags);
           fTags := TID3Tags.Create;
+          fTagUnread := True;
         end;
       end;
 
@@ -188,8 +272,8 @@ begin
       fMediaProperty.BitRate     := Info.BitrateKbps;
       fMediaProperty.BitDepth    := 0;
       fDurationMs := Info.DurationMs;
-      fLoaded := True;
-      Result := True;
+      fLoaded := not TCheckedReadStream(fStream).ShortRead;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       on E: Exception do
         Result := False;
@@ -203,7 +287,7 @@ end;
 function TMp3TagReader.SaveToFile(const AFileName: Tfilename): boolean;
 begin
   // A file that was not read is never written back
-  Result := fLoaded and SaveId3TagInFront(FileName, AFileName, fTags);
+  Result := fLoaded and (not fTagUnread) and SaveId3TagInFront(FileName, AFileName, fTags);
 end;
 
 function SaveId3TagInFront(const ASourceFile, ADestFile: string; ATags: TID3Tags): boolean;
@@ -212,6 +296,8 @@ var
   TagData: TMemoryStream;
   OldTag, Rest, Need, Room: int64;
   fTags: TID3Tags;
+  V1Mark: array[0..2] of AnsiChar;
+  EmptyHead: AnsiString;
 begin
   Result  := False;
   Source  := nil;
@@ -229,6 +315,11 @@ begin
       OldTag := LeadingTagBytes(Source);
       if OldTag < 0 then
         Exit(False);
+      // A repair drops what could not be read up to the claimed end of the
+      // tag. A header that claims too much would take sound with it, so the
+      // tag ends where the sound begins.
+      if fTags.Recovered then
+        OldTag := SoundStartInside(Source, OldTag);
       Rest := Source.Size - OldTag;
       if Rest <= 0 then
         Exit(False);
@@ -248,6 +339,21 @@ begin
         fTags.WriteToStream(TagData);
         if fTags.LastWriteDroppedFrames then
           Exit(False);
+      end
+      else if (Source.Size - OldTag >= 128) then
+      begin
+        // No field is left. With an ID3v1 tag at the end of the file, a
+        // reader that finds no ID3v2 tag would show the values of that one
+        // again: an ID3v2 tag without fields stays in front.
+        Source.Position := Source.Size - 128;
+        V1Mark := #0#0#0;
+        if (Source.Read(V1Mark, 3) = 3) and (V1Mark = 'TAG') then
+        begin
+          EmptyHead := 'ID3'#3#0#0 + AnsiChar((NEW_TAG_PADDING shr 21) and $7F) +
+            AnsiChar((NEW_TAG_PADDING shr 14) and $7F) + AnsiChar((NEW_TAG_PADDING shr 7) and $7F) +
+            AnsiChar(NEW_TAG_PADDING and $7F) + StringOfChar(#0, NEW_TAG_PADDING);
+          TagData.WriteBuffer(EmptyHead[1], Length(EmptyHead));
+        end;
       end;
 
       Dest := AuOpenFile(ADestFile, fmCreate or fmOpenReadWrite);

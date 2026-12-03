@@ -114,12 +114,14 @@ type
     property StaleFileCount: Integer read FStaleFileCount;
   end;
 
+
 implementation
 
 uses
   AuAudioTypes, Windows, SysUtils, Math, uAppConsts, ALMetadata, ALReaderFLAC,
   ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaders,
-  uAudioUtils, uOSUtils, AuLog, uAppStrings;  // AuLog: AddLog
+  uAudioUtils, uOSUtils, AuLog, uAppStrings,  // AuLog: AddLog
+  uMetadataPayloads;                          // GetScanStamp
 
 const
   INV_PCM16_FLT = 1.0 / 32768.0;
@@ -462,7 +464,11 @@ var
   AlacReader         : TAlacReader;
   Mp3Reader          : TMp3Reader;
   AacReader          : TAacReader;
-  DsdSource          : TDsdToPcmSource;
+  { a DSD file as PCM, or the stereo mix of a file with more than two
+    channels: what is played, read through the engine's own sources }
+  ChainSource        : TAudioSource;
+  MixBits            : Integer;
+  MixScale, Makeup   : Double;
   BytesRead, FramesRead, I, Channels, SampleRate, BitsPerSample, SampleCount, FrameSize, ReqBytes, ReqSamples: Integer;
   TotalFramesDecoded : Int64;
   ExpectedFrames     : Int64;
@@ -474,6 +480,7 @@ var
   LastThermalTick,
   CurrentTick        : QWord;
   FileType           : Integer;
+  Damaged            : Integer;
   FilePath           : string;
   OutState           : TAuLoudnessMeter;
   OutPeak            : Double;
@@ -491,7 +498,7 @@ begin
   AlacReader := nil;
   Mp3Reader  := nil;
   AacReader  := nil;
-  DsdSource  := nil;
+  ChainSource  := nil;
   FileType   := 0;
 
   if not FileExists(LongPath(FilePath)) then
@@ -556,15 +563,43 @@ begin
         FileType      := 3;
         // More than two channels: the stereo mix that is played is measured
         if DsdFileChannels(FilePath) > 2 then
-          DsdSource   := TDsdMixSource.Create(FilePath, True)
+          ChainSource   := TDsdMixSource.Create(FilePath, True)
         else
-          DsdSource   := TDsdToPcmSource.Create(FilePath, 0, True);
-        Channels      := DsdSource.GetChannels;
-        SampleRate    := DsdSource.GetSampleRate;
-        BitsPerSample := DsdSource.GetBitsPerSample;
+          ChainSource   := TDsdToPcmSource.Create(FilePath, 0, True);
+        Channels      := ChainSource.GetChannels;
+        SampleRate    := ChainSource.GetSampleRate;
+        BitsPerSample := ChainSource.GetBitsPerSample;
       end
       else
         Exit;
+
+      // More than two channels: the stereo mix that is played is measured (as
+      // for a DSD file), not the channels one by one
+      if (FileType in [1, 2, 4, 5]) and (Channels > 2) then
+      begin
+        FreeAndNil(FlacReader);
+        FreeAndNil(WavReader);
+        FreeAndNil(AiffReader);
+        FreeAndNil(AlacReader);
+        case FileType of
+          1: ChainSource := TDownmixSource.Create(TFlacSource.Create(FilePath));
+          2: ChainSource := TDownmixSource.Create(TWavSource.Create(FilePath));
+          4: ChainSource := TDownmixSource.Create(TAiffSource.Create(FilePath));
+        else
+          ChainSource := TDownmixSource.Create(TAlacSource.Create(FilePath));
+        end;
+        FileType      := 3;
+        Channels      := ChainSource.GetChannels;
+        SampleRate    := ChainSource.GetSampleRate;
+        BitsPerSample := ChainSource.GetBitsPerSample;
+      end;
+
+      // A mix is handed out scaled down, so that it cannot clip; with the
+      // automatic headroom playback gives that back. The values are those of
+      // the mix at its own level
+      MixScale := 1.0;
+      if (ChainSource <> nil) and (DownmixOf(ChainSource, MixBits, Makeup) > 0) and (Makeup > 0) then
+        MixScale := Makeup;
 
       // 2. Validate format
       if (Channels <= 0) or (Channels > 8) or (SampleRate <= 0) or
@@ -589,7 +624,7 @@ begin
       else if FileType = 7 then
         ExpectedFrames := AacReader.DataSize div FrameSize
       else
-        ExpectedFrames := Round(DsdSource.GetDuration * SampleRate);
+        ExpectedFrames := Round(ChainSource.GetDuration * SampleRate);
 
       // The built-in meter (integrated loudness + sample peak)
       OutState := TAuLoudnessMeter.Create(SampleRate, Channels);
@@ -618,7 +653,7 @@ begin
         else if FileType = 7 then
           BytesRead := AacReader.ReadData(@FReadBuffer[0], ReqBytes)
         else
-          BytesRead := DsdSource.ReadData(@FReadBuffer[0], ReqBytes);
+          BytesRead := ChainSource.ReadData(@FReadBuffer[0], ReqBytes);
 
         if BytesRead < FrameSize then
           Break;
@@ -655,6 +690,10 @@ begin
           end;
         end;
 
+        if MixScale <> 1.0 then
+          for I := 0 to SampleCount - 1 do
+            FFloatBuffer[I] := FFloatBuffer[I] * MixScale;
+
         OutState.AddSingle(@FFloatBuffer[0], FramesRead);
 
         Inc(TotalFramesDecoded, FramesRead);
@@ -683,7 +722,7 @@ begin
         else if FileType = 7 then
           ProgressVal := AacReader.GetProgress
         else
-          ProgressVal := DsdSource.GetProgress;
+          ProgressVal := ChainSource.GetProgress;
         FWork.Pct[AIndex] := EnsureRange(Round(ProgressVal * 100.0), 0, 100);
       end;
       // Reject empty or failed decodes (0 frames decoded)
@@ -696,6 +735,17 @@ begin
       begin
         FWork.Logs[AIndex] := SafeFormat(FMT_LOG_RG_PARTIAL_DECODE,
                        [ExtractFileName(FilePath), TotalFramesDecoded, ExpectedFrames]);
+        Exit;
+      end;
+      // A damaged part of the file is decoded as silence of its length: a
+      // loudness measured over such gaps is not the track's
+      Damaged := 0;
+      if FileType = 1 then Damaged := FlacReader.DamagedFrames
+      else if FileType = 5 then Damaged := AlacReader.DamagedFrames
+      else if FileType = 3 then Damaged := DamagedFramesOf(ChainSource);
+      if (not FWork.Cancel) and (Damaged > 0) then
+      begin
+        FWork.Logs[AIndex] := SafeFormat(FMT_LOG_RG_DAMAGED, [ExtractFileName(FilePath), Damaged]);
         Exit;
       end;
 
@@ -741,8 +791,8 @@ begin
       Mp3Reader.Free;
     if Assigned(AacReader) then
       AacReader.Free;
-    if Assigned(DsdSource) then
-      DsdSource.Free;
+    if Assigned(ChainSource) then
+      ChainSource.Free;
   end;
 end;
 
@@ -755,6 +805,8 @@ var
   CleanStates    : TLoudnessBlockSets;  // the blocks of the album
   TrkLoud,
   TrkPeaks       : array of Double;
+  StampTimes     : array of Int64;
+  StampSizes     : array of Int64;
   AlbLoud,
   AlbPeak,
   AlbGainCalc,
@@ -905,6 +957,15 @@ begin
 
         SetLength(TrkLoud, AlbumFiles.Count);
         SetLength(TrkPeaks, AlbumFiles.Count);
+        // what each file is before it is measured: a save asks for the same
+        SetLength(StampTimes, AlbumFiles.Count);
+        SetLength(StampSizes, AlbumFiles.Count);
+        for J := 0 to AlbumFiles.Count - 1 do
+          if not GetScanStamp(AlbumFiles[J], StampTimes[J], StampSizes[J]) then
+          begin
+            StampTimes[J] := 0;
+            StampSizes[J] := 0;
+          end;
 
         AlbPeak    := 0.0;
         ValidCount := 0;
@@ -985,6 +1046,8 @@ begin
             PRes^.FilePath := AlbumFiles[J];
             PRes^.Album    := AlbumName;
             PRes^.Title    := ExtractFileName(AlbumFiles[J]);
+            PRes^.FileTime := StampTimes[J];
+            PRes^.FileSize := StampSizes[J];
 
             if (States[J] <> nil) and AlbumIncomplete then
             begin
@@ -1043,6 +1106,8 @@ begin
             PRes^.FilePath  := MissingInAlbum[J];
             PRes^.Album     := AlbumName;
             PRes^.Title     := ExtractFileName(MissingInAlbum[J]);
+            PRes^.FileTime  := 0;
+            PRes^.FileSize  := 0;
             PRes^.TrackGain := 0.0;
             PRes^.TrackPeak := 0.0;
             PRes^.AlbumGain := 0.0;

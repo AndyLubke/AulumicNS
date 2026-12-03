@@ -117,6 +117,7 @@ const
   OUT_BYTES    = 3;
   SEEK_PREROLL = 2;
   MAX_PACKET   = 64 * 1024;    // no frame of two channels is larger than 12 kB
+  ADTS_SCAN_BUFFER = 256 * 1024; // the piece of a raw file its frame headers are read from
 
 function AacRefusalText(const ACfg: TAacConfig): string;
 begin
@@ -230,7 +231,8 @@ begin
   // a zero, the delay, the padding, the samples of the music) ...
   Delay := -1;
   for I := 0 to High(AMp4.Tags) do
-    if AMp4.Tags[I].FreeForm and SameText(AMp4.Tags[I].Name, 'iTunSMPB') then
+    if AMp4.Tags[I].FreeForm and SameText(AMp4.Tags[I].Name, 'iTunSMPB') and
+       (Length(AMp4.Tags[I].Data) > 0) then
     begin
       SetString(S, PAnsiChar(@AMp4.Tags[I].Data[0]), Length(AMp4.Tags[I].Data));
       Parts := TStringList.Create;
@@ -484,7 +486,35 @@ var
   AudioStart, AudioEnd, Pos, First: int64;
   Hdr, H: TAdtsHeader;
   B: array[0..8] of byte;
+  Buf: array of byte;        // a piece of the file, from BufPos on
+  BufPos: int64;
+  BufLen: integer;
+
+  // Up to 9 bytes at APos into B, through the buffer: a seek and a read per
+  // frame would be two system calls each, 43 times per second of music
+  function HeaderAt(APos: int64): integer;
+  var
+    Off: int64;
+  begin
+    Off := APos - BufPos;
+    if (Off < 0) or (Off + 9 > BufLen) then
+    begin
+      FFile.Position := APos;
+      BufPos := APos;
+      BufLen := FFile.Read(Buf[0], Length(Buf));
+      if BufLen < 0 then BufLen := 0;
+      Off := 0;
+    end;
+    Result := BufLen - integer(Off);
+    if Result > 9 then Result := 9;
+    if Result > 0 then Move(Buf[Off], B[0], Result);
+  end;
+
 begin
+  Buf := nil;
+  SetLength(Buf, ADTS_SCAN_BUFFER);
+  BufPos := 0;
+  BufLen := 0;
   AdtsAudioRange(FFile, AudioStart, AudioEnd);
   First := FindAdtsFrame(FFile, AudioStart, AudioEnd, Hdr);
   if First < 0 then
@@ -501,8 +531,7 @@ begin
   FFrameCount := 0;
   while Pos + 7 <= AudioEnd do
   begin
-    FFile.Position := Pos;
-    if FFile.Read(B, 9) < 7 then
+    if HeaderAt(Pos) < 7 then
       Break;
     H := AacParseAdts(@B[0], 9);
     if (not H.Valid) or (H.Config.SrIndex <> Hdr.Config.SrIndex) or

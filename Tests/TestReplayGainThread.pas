@@ -62,6 +62,7 @@ type
     procedure NonAsciiNamesAreScanned;
     procedure AlbumGainGatesAllTracksTogether;
     procedure SeveralThreadsGiveTheSameResults;
+    procedure AFileWithMoreChannelsIsMeasuredAsItsStereoMix;
     procedure BrokenFileWithSeveralThreads;
     procedure StopWithSeveralThreadsEndsCleanly;
     procedure TracksWithoutAnAlbumTagGetTheirTrackGainOnly;
@@ -492,6 +493,55 @@ begin
   AssertEquals('Nothing handed over', 0, FResults.Count);
 end;
 
+function ToneAt(AFrame: Integer): Integer;
+begin
+  Result := Round(0.1 * 32767.0 * Sin(2 * Pi * 1000 * AFrame / 48000));
+end;
+
+{ 5.1 in the order of WAV and FLAC (L R C LFE Ls Rs): a tone in the LFE only }
+function LfeTone(AFrame, AChannel, ABits: Integer): Integer;
+begin
+  if AChannel = 3 then Result := ToneAt(AFrame) else Result := 0;
+end;
+
+{ ... and in the centre only }
+function CentreTone(AFrame, AChannel, ABits: Integer): Integer;
+begin
+  if AChannel = 2 then Result := ToneAt(AFrame) else Result := 0;
+end;
+
+{ A file with more than two channels is played as its stereo mix, so that mix
+  is what the scan measures: the LFE is not in it, the centre is in both
+  sides at -3 dB. A 1 kHz tone of -20 dBFS in the centre is a stereo tone of
+  -23 dBFS: -23 LUFS, a gain of +5 dB, and its peak is the mix's }
+procedure TTestReplayGainThread.AFileWithMoreChannelsIsMeasuredAsItsStereoMix;
+var
+  Groups: TRGAlbumGroups;
+  R: PRGScanResult;
+  I: Integer;
+begin
+  WriteChannelFlac(FDir + 'Lfe\01.flac', 144000, 6, @LfeTone, 48000);
+  WriteChannelFlac(FDir + 'Centre\01.flac', 144000, 6, @CentreTone, 48000);
+  Groups := TRGAlbumGroups.Create;
+  Groups.Add(Group(['Lfe\01.flac']));
+  Groups.Add(Group(['Centre\01.flac']));
+  AssertEquals('Nothing missing', 0, RunScan(Groups));
+  AssertEquals('Two results', 2, FResults.Count);
+  for I := 0 to 1 do
+  begin
+    R := PRGScanResult(FResults[I]);
+    if R^.Album = 'Lfe' then
+    begin
+      AssertEquals('The LFE is not in the mix: silence, 0 dB', 0.0, R^.TrackGain, GAIN_DELTA);
+      AssertEquals('and no peak', 0.0, R^.TrackPeak, 0.0005);
+    end
+    else
+    begin
+      AssertEquals('The centre in both sides at -3 dB: +5 dB', 5.0, R^.TrackGain, GAIN_DELTA);
+      AssertEquals('the peak of the mix', 0.0707, R^.TrackPeak, 0.001);
+    end;
+  end;
+end;
 initialization
   RegisterTest(TTestReplayGainThread);
 
