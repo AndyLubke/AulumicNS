@@ -130,8 +130,10 @@ function  RowFileState(const APath: string; AOfflineDrives: TStrings;
 // else artist, else 'Unknown Artist'; album, else 'Unknown Album' (as the
 // library builds its fingerprints)
 procedure RatingTags(const ARow: TTrackNodeData; out AArtist, AAlbum: string);
-// The play-statistics key of the row's rating ('' without UserStatsManager)
-function  RowRatingFingerprint(const ARow: TTrackNodeData): string;
+// The play-statistics keys of the row's rating, as the library makes them for
+// a track with these tags: APrimary with the album artist, AFallback with the
+// artist when that gives another key (both '' without UserStatsManager)
+procedure RowRatingKeys(const ARow: TTrackNodeData; out APrimary, AFallback: string);
 // The rounded average of ACount ratings that add up to ATotal (0 when none)
 function  AverageRating(ATotal, ACount: Integer): Integer;
 // The star (1..5) at AOffset when 5 stars of AStarWidth start at AStartX;
@@ -378,15 +380,22 @@ begin
   if AAlbum = '' then AAlbum := LBL_UNKNOWN_ALBUM;
 end;
 
-function RowRatingFingerprint(const ARow: TTrackNodeData): string;
+procedure RowRatingKeys(const ARow: TTrackNodeData; out APrimary, AFallback: string);
 var
   Artist, Album: string;
 begin
-  Result := '';
+  APrimary  := '';
+  AFallback := '';
   if not Assigned(UserStatsManager) then
     Exit;
   RatingTags(ARow, Artist, Album);
-  Result := UserStatsManager.GenerateFingerprint(Artist, Album, ARow.Title);
+  APrimary := UserStatsManager.GenerateFingerprint(Artist, Album, ARow.Title);
+  if (ARow.Artist <> '') and (ARow.Artist <> Artist) then
+  begin
+    AFallback := UserStatsManager.GenerateFingerprint(ARow.Artist, Album, ARow.Title);
+    if AFallback = APrimary then
+      AFallback := '';
+  end;
 end;
 
 function AverageRating(ATotal, ACount: Integer): Integer;

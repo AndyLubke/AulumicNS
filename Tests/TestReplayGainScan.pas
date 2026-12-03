@@ -47,6 +47,7 @@ type
     procedure TearDown; override;
   published
     procedure LibraryGroupsEveryAlbum;
+    procedure AnAlbumWithoutAnAlbumArtistIsOneAlbum;
     procedure SelectionIsCompletedWithTheWholeAlbum;
     procedure MissingOnlyDropsAlbumsWithReplayGain;
     procedure NothingToGroup;
@@ -114,8 +115,13 @@ begin
   B := MakeTrack(BETA_DIR + '01.flac', 'One', 'Artist', 'Alpha');
   AssertTrue('Another folder', RGAlbumKey(A) <> RGAlbumKey(B));
 
-  B := MakeTrack(ALPHA_DIR + '02.flac', 'Two', 'Other Artist', 'Alpha');
+  B := MakeTrack(ALPHA_DIR + '02.flac', 'Two', 'Artist', 'Alpha');
+  B.AlbumArtist := 'Other Artist';
   AssertTrue('Another album artist', RGAlbumKey(A) <> RGAlbumKey(B));
+
+  // an album artist that only repeats the artist says nothing about the album
+  B := MakeTrack(ALPHA_DIR + '02.flac', 'Two', 'A Guest', 'Alpha');
+  AssertEquals('No album artist of its own', RGAlbumKey(A), RGAlbumKey(B));
 
   B := MakeTrack(ALPHA_DIR + '02.flac', 'Two', 'Artist', 'Bonus');
   AssertTrue('Another album in the same folder', RGAlbumKey(A) <> RGAlbumKey(B));
@@ -192,6 +198,94 @@ begin
     AssertEquals('One album has a track without ReplayGain', 1, Missing);
   finally
     Groups.Free;
+  end;
+end;
+
+{ A record without an album artist tag carries its artist in that place. A
+  sampler of such files is one album, a tagged album keeps the track of a
+  guest, and two album artists in one folder stay two albums. }
+procedure TTestReplayGainAlbums.AnAlbumWithoutAnAlbumArtistIsOneAlbum;
+const
+  SAMPLER = 'D:\M\Sampler\';
+  TAGGED  = 'D:\M\Tagged\';
+  TWO     = 'D:\M\Two\';
+var
+  Dir: string;
+  Lib: TLibraryManager;
+  SL: TStringList;
+  Groups: TRGAlbumGroups;
+  Sel: TTrackList;
+  T: TTrackInfo;
+  Missing, Tracks: Integer;
+
+  procedure AddTrack(const APath, AArtist, AAlbumArtist, AAlbum: string);
+  var
+    R: TTrackInfo;
+  begin
+    R := MakeTrack(APath, ExtractFileName(APath), AArtist, AAlbum);
+    if AAlbumArtist <> '' then R.AlbumArtist := AAlbumArtist;
+    R.HasReplayGain := True;
+    SL.Add(FormatTrackLine(R));
+  end;
+
+begin
+  Dir := CreateTestDir;
+  Lib := nil;
+  SL := TStringList.Create;
+  try
+    AddTrack(SAMPLER + 'S1.flac', 'P', '', 'Hits');
+    AddTrack(SAMPLER + 'S2.flac', 'Q', '', 'Hits');
+    AddTrack(SAMPLER + 'S3.flac', 'R', '', 'Hits');
+    AddTrack(TAGGED + 'T1.flac', 'X', 'X', 'Songs');
+    AddTrack(TAGGED + 'T2.flac', 'X feat. Y', 'X', 'Songs');
+    AddTrack(TAGGED + 'T3.flac', 'X', 'X', 'Songs');
+    AddTrack(TWO + 'U1.flac', 'A', 'Left', 'Best');
+    AddTrack(TWO + 'U2.flac', 'B', 'Right', 'Best');
+    SL.SaveToFile(Dir + 'Library.db', TEncoding.UTF8);
+    Lib := TLibraryManager.Create(Dir + 'library.adb');
+    AssertEquals('imported', 8, ImportTextDatabase(Lib, Dir + 'Library.db'));
+
+    Groups := LibraryAlbumGroups(Lib, Missing);
+    try
+      AssertEquals('The sampler, the tagged album, two in the last folder', 4, Groups.Count);
+      AssertEquals('The sampler', 'S1.flac,S2.flac,S3.flac', Names(Groups[0]));
+      AssertEquals('The tagged album with its guest', 'T1.flac,T2.flac,T3.flac', Names(Groups[1]));
+      AssertEquals('One album artist', 'U1.flac', Names(Groups[2]));
+      AssertEquals('The other', 'U2.flac', Names(Groups[3]));
+    finally
+      Groups.Free;
+    end;
+
+    // one track selected: its whole album comes with it
+    Sel := TTrackList.Create;
+    try
+      T := MakeTrack(SAMPLER + 'S2.flac', 'S2.flac', 'Q', 'Hits');
+      Sel.Add(T);
+      Groups := SelectionAlbumGroups(Lib, Sel, Tracks, Missing);
+      try
+        AssertEquals('One album', 1, Groups.Count);
+        AssertEquals('All three tracks', 3, Tracks);
+      finally
+        Groups.Free;
+      end;
+
+      Sel.Clear;
+      T := MakeTrack(TAGGED + 'T1.flac', 'T1.flac', 'X', 'Songs');
+      Sel.Add(T);
+      Groups := SelectionAlbumGroups(Lib, Sel, Tracks, Missing);
+      try
+        AssertEquals('One album', 1, Groups.Count);
+        AssertEquals('The guest track too', 3, Tracks);
+      finally
+        Groups.Free;
+      end;
+    finally
+      Sel.Free;
+    end;
+  finally
+    SL.Free;
+    Lib.Free;
+    RemoveTestTree(Dir);
   end;
 end;
 

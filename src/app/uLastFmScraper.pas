@@ -105,6 +105,13 @@ function LastFmArtistUrl(const AArtist: string): string;
 // from: bsNone without one or for the user's own text. AUrl is the article's
 // address for bsWikipedia, else ''.
 function ArtistBioSource(const AArtistDir: string; out AUrl: string): TBioSource;
+// GetJSON for an answer from the web; an answer nested deeper than 64
+// levels (outside its texts) raises an exception like any broken answer -
+// the JSON reader calls itself once per level and would run out of stack
+function GetCheckedJSON(const AJson: string): TJSONData;
+// The address of a picture named in a web answer, to be fetched over https
+// only: an http address in its https form, any other scheme ''
+function SecurePictureUrl(const AUrl: string): string;
 
 implementation
 
@@ -448,7 +455,7 @@ begin
   Result    := '';
   AErrorMsg := '';
   try
-    Root := GetJSON(AJson);
+    Root := GetCheckedJSON(AJson);
     try
       if not Assigned(Root) then
       begin
@@ -512,7 +519,7 @@ begin
     Exit;
 
   try
-    Root := GetJSON(AJson);
+    Root := GetCheckedJSON(AJson);
     try
       if (Root = nil) or (Root.JSONType <> jtObject) then
         Exit;
@@ -583,6 +590,47 @@ begin
   if Cleaned = '' then
     Cleaned := First;
   Result := 'https://www.last.fm/music/' + SimpleURLEncode(Cleaned);
+end;
+
+function GetCheckedJSON(const AJson: string): TJSONData;
+const
+  MAX_DEPTH = 64;
+var
+  I, Depth: Integer;
+  InText, Escaped: Boolean;
+begin
+  Depth := 0;
+  InText := False;
+  Escaped := False;
+  for I := 1 to Length(AJson) do
+  begin
+    if InText then
+    begin
+      if Escaped then Escaped := False
+      else if AJson[I] = '\' then Escaped := True
+      else if AJson[I] = '"' then InText := False;
+      Continue;
+    end;
+    case AJson[I] of
+      '"': InText := True;
+      '[', '{':
+        begin
+          Inc(Depth);
+          if Depth > MAX_DEPTH then raise Exception.Create('The answer is nested too deep');
+        end;
+      ']', '}': Dec(Depth);
+    end;
+  end;
+  Result := GetJSON(AJson);
+end;
+function SecurePictureUrl(const AUrl: string): string;
+var
+  U: string;
+begin
+  U := Trim(AUrl);
+  if SameText(Copy(U, 1, 8), 'https://') then Result := U
+  else if SameText(Copy(U, 1, 7), 'http://') then Result := 'https://' + Copy(U, 8, MaxInt)
+  else Result := '';
 end;
 
 function ArtistBioSource(const AArtistDir: string; out AUrl: string): TBioSource;
@@ -1285,14 +1333,17 @@ var
     end;
   end;
 
-  function DownloadAndProcessImage(const AUrl: string): boolean;
+  function DownloadAndProcessImage(const AAddress: string): boolean;
   var
+    AUrl        : string;
     TempImgPath : string;
     FS          : TFileStream;
     Status      : Integer;
     Downloaded  : boolean;
   begin
     Result := False;
+    { the address comes from a web answer: https only }
+    AUrl := SecurePictureUrl(AAddress);
     if (AUrl = '') or Cancelled then
       Exit;
 
@@ -1355,7 +1406,7 @@ var
       Exit;
 
     try
-      WdJSON := GetJSON(JSONResp);
+      WdJSON := GetCheckedJSON(JSONResp);
       try
         if Assigned(WdJSON) and (WdJSON.JSONType = jtObject) and
            (WdJSON.FindPath('error') = nil) then
@@ -1464,7 +1515,7 @@ var
     ThumbUrl := '';
     ItemID   := '';
     try
-      WikiJSON := GetJSON(JSONResp);
+      WikiJSON := GetCheckedJSON(JSONResp);
       try
         if Assigned(WikiJSON) and (WikiJSON.JSONType = jtObject) then
         begin
@@ -1541,7 +1592,7 @@ var
 
     ImgUrl := '';
     try
-      AudioDbJSON := GetJSON(JSONResp);
+      AudioDbJSON := GetCheckedJSON(JSONResp);
       try
         if Assigned(AudioDbJSON) then
         begin

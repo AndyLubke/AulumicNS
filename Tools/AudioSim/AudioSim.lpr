@@ -1596,7 +1596,7 @@ begin
 end;
 
 { dsdtest <folder>: the channel check as DSF and as DFF - stereo at DSD64 ..
-  DSD512, the layouts with more channels at DSD64 (and 5.1 at DSD128) }
+  DSD512, mono and the layouts with more channels at DSD64 (and 5.1 at DSD128) }
 procedure MakeDsdTestFiles(const ADir: string);
 const
   F_L = 440.0; F_R = 554.37; F_C = 659.26; F_LFE = 80.0; F_SL = 880.0; F_SR = 1108.73;
@@ -1638,6 +1638,8 @@ begin
     Dsf('stereo', 2822400 shl I, 2, [F_L, F_R]);
     Dff('stereo', 2822400 shl I, ['SLFT', 'SRGT'], [F_L, F_R]);
   end;
+  Dsf('mono', 2822400, 1, [F_L]);
+  Dff('mono', 2822400, ['C   '], [F_L]);
   Dsf('3.0', 2822400, 3, [F_L, F_R, F_C]);
   Dsf('quadraphonic', 2822400, 4, [F_L, F_R, F_SL, F_SR]);
   Dsf('5.0', 2822400, 6, [F_L, F_R, F_C, F_SL, F_SR]);

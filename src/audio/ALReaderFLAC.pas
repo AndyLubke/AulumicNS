@@ -53,6 +53,8 @@ type
     property SampleRate: cardinal read FSampleRate;
     property Channels: word read FChannels;
     property BitsPerSample: word read FBitsPerSample;
+    { frames that were damaged and given as silence so far }
+    function DamagedFrames: Integer;
     property DataSize: int64 read FDataSize;
   end;
 
@@ -120,6 +122,11 @@ begin
   SetLength(FCarry, Integer(FChannels) * 4);
   FCarryLen := 0;
   FBytesReadTotal := 0;
+end;
+
+function TFlacReader.DamagedFrames: Integer;
+begin
+  if FDecoder <> nil then Result := FDecoder.DamagedFrames else Result := 0;
 end;
 
 destructor TFlacReader.Destroy;

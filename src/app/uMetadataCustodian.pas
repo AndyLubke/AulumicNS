@@ -227,30 +227,29 @@ begin
   end;
 end;
 
-const
-  MAX_CUSTODIAN_COVER_BYTES = 15 * BYTES_PER_MB; // 15 MB safety ceiling
-
-// Date and size of a file exactly as the library scanner reads
-// them (TSearchRec), so the library can store them after a save and the next
-// scan does not see the program's own write as a change.
-function GetScanStamp(const APath: string; out ATime, ASize: Int64): Boolean;
+{ The first ACount bytes of a file; nil when they cannot be read }
+function FirstBytesOf(const AFile: string; ACount: Int64): TBytes;
 var
-  SR: TSearchRec;
+  S: TStream;
 begin
-  ATime  := 0;
-  ASize  := 0;
-  Result := SysUtils.FindFirst(LongPath(APath), faAnyFile, SR) = 0;
-  if Result then
-  begin
+  Result := nil;
+  if (ACount <= 0) or (ACount > 300 * 1024 * 1024) then Exit;
+  try
+    S := AuOpenFile(AFile, fmOpenRead or fmShareDenyNone);
     try
-      ATime := SR.Time;
-      ASize := SR.Size;
+      if S.Size < ACount then Exit;
+      SetLength(Result, ACount);
+      S.ReadBuffer(Result[0], ACount);
     finally
-      SysUtils.FindClose(SR);
+      S.Free;
     end;
-    Result := ATime > 0;
+  except
+    Result := nil;
   end;
 end;
+
+const
+  MAX_CUSTODIAN_COVER_BYTES = 15 * BYTES_PER_MB; // 15 MB safety ceiling
 
 // Inspects the actual magic bytes of the cover buffer so the MIME string
 // written into FLAC (METADATA_BLOCK_PICTURE) or ID3v2 (APIC/PIC) always matches
@@ -799,10 +798,17 @@ end;
 
 procedure TMetadataCustodian.WriteTagEditorTags(ATagReader: TObject; const P: TTagEditorPayload);
 const
-  // Matches MAX_FRAME_RAW_LEN in ALMetadata: larger ID3 comment frames are not
-  // shown in the tag editor, so they are not removed when the comment changes.
-  MAX_SHOWN_FRAME_LEN = 16384;
+  // Larger ID3 comment frames are not shown in the tag editor, so they are
+  // not replaced when the comment changes.
+  MAX_SHOWN_FRAME_LEN = MAX_FRAME_RAW_LEN;
+  // The longest ID3 comment that is written, in UTF-16 units and in UTF-8
+  // bytes: whichever of the two the frame is stored in, it stays below
+  // MAX_SHOWN_FRAME_LEN, so the editor shows it again and a later comment
+  // replaces it.
+  MAX_ID3_COMMENT_UNITS = 32000;
+  MAX_ID3_COMMENT_BYTES = 65000;
 var
+  WideComment    : UnicodeString;
   ReaderObj      : TTagReader;
   K              : Integer;
   Frame          : TFrameElement;
@@ -812,11 +818,45 @@ var
   ArtistID, AlbumArtistID, CompID, PerfID, DiscID, TrackID,
   AltTitleID, AltAlbumID, AltGenreID,
   AltArtistID, AltAlbumArtistID, AltCompID, AltPerfID, AltDiscID, AltTrackID,
-  YearStr, CommentStr, MimeStr: string;
+  YearStr, CommentStr, CommLang, MimeStr: string;
   imgEl          : TImageElement;
   PicFrame       : TID3Frame;
   CommFrame      : TID3FrameComment;
   imgStream      : TMemoryStream;
+  PicKind        : Byte;
+
+  // The ID3 comment frame the tag editor shows as "the comment": one without
+  // a description (a frame with one belongs to the program that wrote it)
+  // that has a text. ReadTrackMetadata takes the first such frame.
+  function IsEditorComment(AFrame: TFrameElement): Boolean;
+  begin
+    Result := (AFrame is TID3FrameComment) and
+              (AFrame.Size <= MAX_SHOWN_FRAME_LEN) and
+              (TID3FrameComment(AFrame).Description = '') and
+              (Trim(TID3FrameComment(AFrame).Text) <> '') and
+              (Pos('ITUNNORM', UpperCase(AFrame.AsString)) = 0);
+  end;
+
+  // WideComment with at most ALength units, never half of a character that
+  // takes two
+  procedure CutComment(ALength: Integer);
+  begin
+    SetLength(WideComment, ALength);
+    if (ALength > 0) and (Ord(WideComment[ALength]) >= $D800) and (Ord(WideComment[ALength]) <= $DBFF) then
+      SetLength(WideComment, ALength - 1);
+  end;
+
+  // Three letters, as ISO 639-2 writes a language
+  function IsLanguageCode(const S: string): Boolean;
+  var
+    C: Integer;
+  begin
+    Result := Length(S) = 3;
+    if Result then
+      for C := 1 to 3 do
+        if not (S[C] in ['A'..'Z', 'a'..'z']) then
+          Result := False;
+  end;
 
   // Writes one field. Frames with the alternative ID and any
   // duplicate frames are removed; the first frame with the primary ID is kept
@@ -938,9 +978,9 @@ var
     end;
   end;
 
-  // A changed track or disc number keeps the total that was
-  // already in the file ('5/12' edited to 6 becomes '6/12').
-  function NumberWithTotal(const APrimaryID, AAltID: string; ANumber: Integer): string;
+  // A track or disc number with its total: the typed one (ATotal > 0), else
+  // the total that was already in the file ('5/12' edited to 6 becomes '6/12').
+  function NumberWithTotal(const APrimaryID, AAltID: string; ANumber, ATotal: Integer): string;
   var
     OldStr, TotalStr: string;
     SlashPos: Integer;
@@ -949,6 +989,11 @@ var
     if ANumber <= 0 then
       Exit;
     Result := IntToStr(ANumber);
+    if ATotal > 0 then
+    begin
+      Result := Result + '/' + IntToStr(ATotal);
+      Exit;
+    end;
 
     OldStr := ReaderObj.Tags.GetFrameValue(APrimaryID);
     if (OldStr = '') and (AAltID <> '') then
@@ -1069,10 +1114,12 @@ begin
       if P.Current.Work <> P.Original.Work then
         WriteWorkField(Trim(P.Current.Work));
 
-      if P.Current.Track <> P.Original.Track then
-        WriteField(TrackID, AltTrackID, NumberWithTotal(TrackID, AltTrackID, P.Current.Track));
-      if P.Current.Disc <> P.Original.Disc then
-        WriteField(DiscID, AltDiscID, NumberWithTotal(DiscID, AltDiscID, P.Current.Disc));
+      if (P.Current.Track <> P.Original.Track) or (P.Current.TrackTotal <> P.Original.TrackTotal) then
+        WriteField(TrackID, AltTrackID,
+          NumberWithTotal(TrackID, AltTrackID, P.Current.Track, P.Current.TrackTotal));
+      if (P.Current.Disc <> P.Original.Disc) or (P.Current.DiscTotal <> P.Original.DiscTotal) then
+        WriteField(DiscID, AltDiscID,
+          NumberWithTotal(DiscID, AltDiscID, P.Current.Disc, P.Current.DiscTotal));
 
       // Year: the frame that the reader prefers is replaced, the other removed
       if P.Current.DateStr <> P.Original.DateStr then
@@ -1094,6 +1141,21 @@ begin
       if P.Current.Comment <> P.Original.Comment then
       begin
         CommentStr := Trim(P.Current.Comment);
+        if (not IsVorbis) and (ReaderObj.Tags is TID3Tags) then
+        begin
+          WideComment := UTF8Decode(CommentStr);
+          if (Length(WideComment) > MAX_ID3_COMMENT_UNITS) or (Length(CommentStr) > MAX_ID3_COMMENT_BYTES) then
+          begin
+            if Length(WideComment) > MAX_ID3_COMMENT_UNITS then
+              CutComment(MAX_ID3_COMMENT_UNITS);
+            while Length(UTF8Encode(WideComment)) > MAX_ID3_COMMENT_BYTES do
+              CutComment(Length(WideComment) - Length(WideComment) div 16);
+            CommentStr := Trim(UTF8Encode(WideComment));
+            LogSafe(SafeFormat(FMT_LOG_META_COMMENT_CUT,
+              [ExtractFileName(ReaderObj.FileName), Length(UTF8Decode(CommentStr))]), True);
+          end;
+          WideComment := '';
+        end;
         if IsVorbis then
         begin
           HadComment := False;
@@ -1119,17 +1181,35 @@ begin
         end
         else
         begin
-          for K := ReaderObj.Tags.Count - 1 downto 0 do
-          begin
-            Frame := ReaderObj.Tags.Frames[K];
-            if Assigned(Frame) and
-               (SameText(Frame.ID, 'COMM') or SameText(Frame.ID, 'COM')) and
-               (Frame.Size <= MAX_SHOWN_FRAME_LEN) and
-               (Pos('ITUNNORM', UpperCase(Frame.AsString)) = 0) then
-              ReaderObj.Tags.Remove(Frame);
-          end;
+          // Only the frame the editor showed is replaced: the first comment
+          // frame without a description. Frames with a description (gapless
+          // and volume data of iTunes, fields of other programs) and further
+          // comments stay as they are.
+          CommFrame := nil;
+          for K := 0 to ReaderObj.Tags.Count - 1 do
+            if IsEditorComment(ReaderObj.Tags.Frames[K]) then
+            begin
+              CommFrame := TID3FrameComment(ReaderObj.Tags.Frames[K]);
+              Break;
+            end;
 
-          if CommentStr <> '' then
+          if Assigned(CommFrame) then
+          begin
+            // The frame keeps its place among the comment frames and its
+            // language; one without a valid language is marked English,
+            // which is what most programs show
+            if CommentStr = '' then
+              ReaderObj.Tags.Remove(CommFrame)
+            else
+            begin
+              CommLang := CommFrame.Language;
+              if not IsLanguageCode(CommLang) then
+                CommLang := 'eng';
+              CommFrame.Language := CommLang;
+              CommFrame.AsString := CommentStr;
+            end;
+          end
+          else if CommentStr <> '' then
           begin
             if IsV22 then
               CommFrame := TID3FrameComment.Create('COM')
@@ -1137,6 +1217,7 @@ begin
               CommFrame := TID3FrameComment.Create('COMM');
             try
               CommFrame.Tagger   := ReaderObj.Tags;
+              CommFrame.Language := 'eng';
               CommFrame.AsString := CommentStr;
               ReaderObj.Tags.Add(CommFrame);
             except
@@ -1159,44 +1240,29 @@ begin
   end
   else if P.CoverModified then
   begin
-    ReaderObj.Tags.ClearImages;
-    for K := ReaderObj.Tags.Count - 1 downto 0 do
-    begin
-      Frame := ReaderObj.Tags.Frames[K];
-      if Assigned(Frame) and
-         ((Frame is TImageElement) or
-          SameText(Frame.ID, 'APIC') or
-          SameText(Frame.ID, 'PIC') or
-          SameText(Frame.ID, 'METADATA_BLOCK_PICTURE') or
-          SameText(Frame.ID, 'COVERART') or
-          SameText(Frame.ID, 'COVERARTMIME')) then
-      begin
-        ReaderObj.Tags.Remove(Frame);
-      end;
-    end;
+    // Only the picture the editor shows - the first one - is replaced or
+    // removed. Further pictures of the file (a back cover, booklet pages)
+    // stay as they are, in their order.
+    if ReaderObj.Tags.ImageCount > 0 then
+      imgEl := ReaderObj.Tags.Images[0]
+    else
+      imgEl := nil;
 
-    // Enforce 15 MB cover size limit in the custodian
-    if P.HasCover and (Length(P.CoverData) > 0) and
-       (Length(P.CoverData) <= MAX_CUSTODIAN_COVER_BYTES) then
+    if not (P.HasCover and (Length(P.CoverData) > 0)) then
+    begin
+      // Remove
+      if Assigned(imgEl) then
+      begin
+        if (ReaderObj.Tags is TID3Tags) and Assigned(imgEl.FrameRef) then
+          ReaderObj.Tags.Remove(imgEl.FrameRef);
+        ReaderObj.Tags.RemoveImage(imgEl);
+      end;
+    end
+    else
     begin
       MimeStr := ResolveCoverMimeType(P.CoverData, P.CoverMimeType);
 
-      if IsFLAC or (ReaderObj.Tags is TVorbisTags) then
-      begin
-        imgEl := TImageElement.Create;
-        try
-          imgEl.MIMEType    := MimeStr;
-          imgEl.PictureType := 3; // Front Cover
-          imgEl.Description := '';
-          imgEl.Image.WriteBuffer(P.CoverData[0], Length(P.CoverData));
-          imgEl.Image.Position := 0;
-          ReaderObj.Tags.AddImage(imgEl);
-        except
-          imgEl.Free;
-          raise;
-        end;
-      end
-      else if ReaderObj.Tags is TID3Tags then
+      if ReaderObj.Tags is TID3Tags then
       begin
         imgStream := TMemoryStream.Create;
         try
@@ -1215,23 +1281,58 @@ begin
             PicFrame := TID3Frame.Create('APIC');
 
           try
+            // the kind of the picture that is replaced; a first picture is
+            // a front cover
+            if Assigned(imgEl) then
+              PicKind := Byte(imgEl.PictureType)
+            else
+              PicKind := 3;
             PicFrame.Tagger := ReaderObj.Tags;
             PicFrame.LoadFromImageStream(
               imgStream,
               MimeStr,
-              3, // Front Cover
+              PicKind,
               TID3Tags(ReaderObj.Tags).Version = 2
             );
-            if PicFrame.Size > 0 then
-              ReaderObj.Tags.Add(PicFrame)
+            // A picture too large for a frame is not written: the old one stays
+            if PicFrame.Size = 0 then
+              FreeAndNil(PicFrame)
+            else if Assigned(imgEl) and Assigned(imgEl.FrameRef) then
+            begin
+              ReaderObj.Tags.ReplaceFrame(imgEl.FrameRef, PicFrame);
+              imgEl.FrameRef := PicFrame;
+            end
             else
-              PicFrame.Free;
+              ReaderObj.Tags.Add(PicFrame);
           except
             PicFrame.Free;
             raise;
           end;
         finally
           imgStream.Free;
+        end;
+      end
+      else if Assigned(imgEl) then
+      begin
+        // its place, kind and description stay
+        imgEl.MIMEType   := MimeStr;
+        imgEl.Image.Size := 0;
+        imgEl.Image.WriteBuffer(P.CoverData[0], Length(P.CoverData));
+        imgEl.Image.Position := 0;
+      end
+      else
+      begin
+        imgEl := TImageElement.Create;
+        try
+          imgEl.MIMEType    := MimeStr;
+          imgEl.PictureType := 3; // Front Cover
+          imgEl.Description := '';
+          imgEl.Image.WriteBuffer(P.CoverData[0], Length(P.CoverData));
+          imgEl.Image.Position := 0;
+          ReaderObj.Tags.AddImage(imgEl);
+        except
+          imgEl.Free;
+          raise;
         end;
       end;
     end;
@@ -1308,7 +1409,6 @@ var
   EffAlbum       : string;
   EffFolder      : string;
   ThumbHash      : string;
-  TempSavePath   : string;
   TempMeta       : TAudioMetadata;
   FailReason     : string;
   LockUsers      : string;
@@ -1318,8 +1418,13 @@ var
   RepairRescued  : Integer;
   RepairBytes    : Int64;
   BackupFile     : string;
+  LeadingCopy    : string;
   Restored       : Boolean;
   StampTime      : Int64;
+  // the file's date and size before the save, and whether the library record
+  // was behind them (another program wrote to the file since the last scan)
+  OldTime, OldSize: Int64;
+  RecordBehind   : Boolean;
   StampSize      : Int64;
 
   procedure QuarantineCurrentRelease;
@@ -1350,6 +1455,10 @@ var
     FJobFailed     := True;
     FJobFailReason := AReason;
     LogSafe(SafeFormat(FMT_LOG_META_NOT_UPDATED, [ExtractFileName(Job^.FilePath), AReason]), True);
+    // A file that did not get its values is not scanned: a scan of what is
+    // missing then measures its album again
+    if (Job^.ActionType = matReplayGain) and Assigned(FLibraryManager) then
+      FLibraryManager.SetReplayGainFlag(Job^.FilePath, False);
   end;
 
 begin
@@ -1368,6 +1477,7 @@ begin
   RepairRescued        := 0;
   RepairBytes          := 0;
   BackupFile           := '';
+  LeadingCopy          := '';
   Restored             := False;
 
   // Acquire FileLockRegistry BEFORE pausing audio so no
@@ -1378,6 +1488,12 @@ begin
     // JIT STEP 1: If THIS file is active or preloaded in the player, step it aside.
     Synchronize(@SyncPauseAudioForFile);
     try
+      // An earlier save on a drive that cannot replace files may have left
+      // the file under its aside name: it gets its name back first
+      if (not FileExists(LongPath(Job^.FilePath))) and
+         FileExists(LongPath(TagAsideName(Job^.FilePath))) then
+        TagExchangeRename(LongPath(TagAsideName(Job^.FilePath)), LongPath(Job^.FilePath));
+
       if not FileExists(LongPath(Job^.FilePath)) then
       begin
         ReportSkip(LOG_SKIP_FILE_MISSING);
@@ -1413,6 +1529,16 @@ begin
         Exit;
       end;
 
+      // The values of a scan belong to the file as it was measured
+      if (Job^.ActionType = matReplayGain) and (Job^.ReplayGain.ExpectTime > 0) and
+         GetScanStamp(Job^.FilePath, OldTime, OldSize) and
+         ((OldTime <> Job^.ReplayGain.ExpectTime) or (OldSize <> Job^.ReplayGain.ExpectSize)) then
+      begin
+        ReportSkip(LOG_SKIP_CHANGED_SINCE_SCAN);
+        QuarantineCurrentRelease;
+        Exit;
+      end;
+
       WriteOK      := False;
       TagsPrepared := False;
       TagObj       := nil;
@@ -1433,6 +1559,13 @@ begin
           QuarantineCurrentRelease;
           Exit;
         end;
+
+        RecordBehind := False;
+        if Assigned(FLibraryManager) and GetScanStamp(Job^.FilePath, OldTime, OldSize) and
+           FLibraryManager.TryGetTrack(Job^.FilePath, UpdatedTrk) then
+          RecordBehind := (UpdatedTrk.LastModified > 0) and
+                          not SameFileStamp(OldTime, OldSize, UpdatedTrk.LastModified, UpdatedTrk.FileSize);
+        UpdatedTrk := Default(TTrackInfo);
 
         case Job^.ActionType of
           matReplayGain:
@@ -1463,9 +1596,18 @@ begin
             end;
         end;
 
-        // A save writes the FLAC data without what stood in front of it
-        if TagObj is TFlacReader then
-          LeadingData := TFlacReader(TagObj).HasLeadingData;
+        // A save writes the FLAC data without what stood in front of it, so
+        // that is copied first. Without the copy the file is left as it is.
+        if TagsPrepared and (TagObj is TFlacReader) and TFlacReader(TagObj).HasLeadingData then
+        begin
+          LeadingData := SaveTagBackup(Job^.FilePath,
+            FirstBytesOf(Job^.FilePath, TFlacReader(TagObj).LeadingSize), AppTagBackupDir, LeadingCopy);
+          if not LeadingData then
+          begin
+            TagsPrepared := False;
+            FailReason   := LOG_SKIP_NO_LEADING_BACKUP;
+          end;
+        end;
 
         // A repair: the tag as it stands in the file is copied first. Without
         // the copy the file is left as it is.
@@ -1500,24 +1642,11 @@ begin
           // Silent swallow
         end;
 
-        // Match the exact '.~.' temporary file name used by
-        // TTagReader.UpdateFile in basetag.pas, and never delete unrelated user files!
-        try
-          TempSavePath := ChangeFileExt(Job^.FilePath, '.~.' + ExtractFileExt(Job^.FilePath));
-          if not FileExists(LongPath(Job^.FilePath)) then
-          begin
-            if FileExists(LongPath(TempSavePath)) then
-              WriteOK := SysUtils.RenameFile(LongPath(TempSavePath), LongPath(Job^.FilePath))
-            else
-              WriteOK := False;
-          end
-          else if FileExists(LongPath(TempSavePath)) then
-          begin
-            SysUtils.DeleteFile(LongPath(TempSavePath));
-          end;
-        except
-          // Swallow recovery errors so we don't mask the original exception
-        end;
+        // Nothing is cleaned up here: UpdateFile removes its temporary file
+        // whenever the original is in its place, and keeps both files when
+        // it is not. "The original exists" cannot be asked from outside - a
+        // file that is deleted but still held open by another program
+        // answers yes.
       end;
 
       if not WriteOK then
@@ -1530,7 +1659,8 @@ begin
       end;
 
       if LeadingData then
-        LogSafe(SafeFormat(FMT_LOG_META_LEADING_REMOVED, [ExtractFileName(Job^.FilePath)]));
+        LogSafe(SafeFormat(FMT_LOG_META_LEADING_REMOVED, [ExtractFileName(Job^.FilePath),
+          ExtractFileName(LeadingCopy)]));
       if Repaired then
         LogSafe(SafeFormat(FMT_LOG_META_REPAIRED, [ExtractFileName(Job^.FilePath), RepairKept,
           RepairRescued, RepairBytes, ExtractFileName(BackupFile)]));
@@ -1558,6 +1688,13 @@ begin
 
       // New date and size of the saved file for the library record
       if not GetScanStamp(Job^.FilePath, StampTime, StampSize) then
+      begin
+        StampTime := 0;
+        StampSize := 0;
+      end;
+      // A record that was behind the file keeps its old date: the next scan
+      // then reads the file and takes over what the other program changed
+      if RecordBehind then
       begin
         StampTime := 0;
         StampSize := 0;

@@ -24,9 +24,17 @@ interface
 
 uses
   Windows, Classes, SysUtils, Math, Controls, Forms, LCLType,
-  AuGfx, AuTheme, AuIcons, AuControls, AuLists, AuForms, AuCrumbBar;
+  AuGfx, AuTheme, AuIcons, AuControls, AuLists, AuForms, AuCrumbBar,
+  AuAudioTypes;   // LongPath (folders whose path has 260 characters and more)
 
 function AuPickFolder(const Title: string; var Path: string): Boolean;
+
+var
+  { called before a folder is read (APath: the folder): the program wakes its
+    drive there, behind its wait window. False (stopped, not reachable): the
+    folder is shown without sub folders. nil: folders are read at once }
+  FolderPickerWake: function(const APath: string): Boolean = nil;
+
 { the picker, not shown, in a made-up folder with made-up sub folders (the
   screenshots: no drive or folder of this PC) }
 function CreateFolderPickerDemo(const ATitle: string): TAuForm;
@@ -181,7 +189,8 @@ begin
   Layout;
   if ADemo then Exit;
   St := ExcludeTrailingPathDelimiter(AStart);
-  if (AStart = '') or not DirectoryExists(AStart) then Navigate('')
+  if (AStart <> '') and Assigned(FolderPickerWake) and not FolderPickerWake(AStart) then Navigate('')
+  else if (AStart = '') or not DirectoryExists(LongPath(AStart)) then Navigate('')
   else if Length(St) <= 2 then Navigate('', IncludeTrailingPathDelimiter(St))     // a drive root
   else Navigate(ExtractFileDir(St), ExtractFileName(St));
 end;
@@ -253,7 +262,8 @@ begin
     FCurrent := IncludeTrailingPathDelimiter(APath);
     L := TStringList.Create;
     try
-      if FindFirst(FCurrent + '*', faDirectory or faHidden or faSysFile, SR) = 0 then
+      if ((not Assigned(FolderPickerWake)) or FolderPickerWake(FCurrent)) and
+         (FindFirst(LongPath(FCurrent + '*'), faDirectory or faHidden or faSysFile, SR) = 0) then
       try
         repeat
           if (SR.Attr and faDirectory <> 0) and (SR.Name <> '.') and (SR.Name <> '..') and
@@ -473,7 +483,7 @@ var
   P: string;
 begin
   P := Trim(FPathEdit.Text);
-  if (P <> '') and DirectoryExists(P) then
+  if (P <> '') and DirectoryExists(LongPath(P)) then
   begin
     ModalResult := mrOK;
     Exit;

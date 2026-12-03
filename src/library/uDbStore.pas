@@ -19,6 +19,19 @@ unit uDbStore;
                  journal of another generation is ignored (it was already
                  merged into a newer snapshot when the snapshot was written).
 
+  A file another program holds open is not a damaged file. A snapshot that
+  cannot be opened gives dlInUse: its owner then holds the journal
+  (TDbJournal.Held) and saves nothing, so both files stay as they are. A
+  journal that cannot be opened is "unread": its owner reads it again before
+  its next write (Replay); when that fails too, the file is renamed to
+  <name>.jnl.unread-<time> before a new journal is begun, and the next start
+  reads it with the journal (ReplayAside).
+
+  A write that fails is not a held file either. SaveSnapshot hands out the
+  system's reason; a journal that could not take a record says so (Failed,
+  LastError) until its owner has written the next snapshot, which holds
+  every change. The owners remember both and say them (SaveFailed).
+
   TDbWriter / TDbReader read and write little-endian fields; the reader
   checks every length and raises EDbFormat on a damaged body. TDbStrPool
   interns the strings of a snapshot (folders, artists, albums repeat), so a
@@ -113,20 +126,58 @@ type
     FGeneration: QWord;
     FValidEnd: Int64;            // end of the last good record (from Replay)
     FKnown: Boolean;             // FGeneration / FValidEnd describe the file
+    FUnread: Boolean;            // the file is there but could not be opened by Replay
+    FBadHeader: Boolean;         // the file is there, its header is not a journal's
+    FHeld: Boolean;
+    FFailed: Boolean;
+    FLastError: string;
+    FBatch: Integer;            // BeginBatch calls that are still open
+    FBatchPending: Boolean;      // records of the batch are not flushed yet
+    function KeepUnreadAside: Boolean;
     function OpenForAppend: Boolean;
   public
     constructor Create(const AFile: string; const AMagic: AnsiString);
     destructor Destroy; override;
     { the payloads of the journal of snapshot AGeneration (none when the
-      journal is missing, damaged in its header or of another generation) }
-    function Replay(AGeneration: QWord; APayloads: TList): Integer;
+      journal is missing, damaged in its header or of another generation).
+      The open is tried ATries times, 50 ms apart; a file that still cannot
+      be opened leaves Unread set. A damaged record with good ones behind it
+      is passed over. }
+    function Replay(AGeneration: QWord; APayloads: TList; ATries: Integer = 10): Integer;
+    { the payloads of the journals kept aside (<name>.unread-<time>) that
+      belong to snapshot AGeneration, oldest first: call it before Replay.
+      They stay until a newer snapshot is loaded: those of an older snapshot
+      are deleted here. }
+    function ReplayAside(AGeneration: QWord; APayloads: TList): Integer;
     { a new, empty journal for snapshot AGeneration }
     function Reset(AGeneration: QWord): Boolean;
+    { after snapshot AGeneration was written: the journal is no longer held,
+      nothing counts as failed (the snapshot has every change) and a new,
+      empty journal is begun. False when that could not be begun: the next
+      Append tries again. }
+    function StartAfterSnapshot(AGeneration: QWord): Boolean;
     { appends one record and flushes it to the disk }
     function Append(const APayload: TBytes): Boolean;
+    { many records in a row: they are flushed together at EndBatch (a flush
+      per record is about half a millisecond on a fast disk, so some thousand
+      records would be seconds). The calls nest. }
+    procedure BeginBatch;
+    procedure EndBatch;
     procedure Close;
     function Size: Int64;
     property FileName: string read FFile;
+    { the journal file is there, but Replay could not open it }
+    property Unread: Boolean read FUnread;
+    { nothing is written while set: Append and Reset fail and leave the file
+      as it is (the snapshot of this journal could not be read) }
+    property Held: Boolean read FHeld write FHeld;
+    { a record could not be written since the last snapshot (the disk is
+      full or gone, the file cannot be made): that change is in memory only.
+      Never set by a held journal - that one is not written on purpose. }
+    property Failed: Boolean read FFailed;
+    { why the latest write that failed did so ('' since the last snapshot
+      when none has) }
+    property LastError: string read FLastError;
   end;
 
   { a payload of TDbJournal.Replay (owned by the list: FreePayloads) }
@@ -135,8 +186,19 @@ type
     Data: TBytes;
   end;
 
+  { what LoadSnapshotEx found }
+  TDbLoad = (
+    dlLoaded,
+    dlMissing,     // no such file
+    dlInUse,       // the file is there and cannot be opened or read now
+    dlDamaged);    // read, and not a whole file of this kind
+
 const
   DB_FORMAT_VERSION = 1;
+  { a snapshot that could not be written is not tried again for the size of
+    the journal before this time has passed (a save that is asked for is
+    always tried) }
+  SNAPSHOT_RETRY_MS = 5 * 60 * 1000;
 
 function Crc32Of(P: PByte; Len: Integer; Crc: Cardinal = 0): Cardinal;
 
@@ -144,9 +206,13 @@ function Crc32Of(P: PByte; Len: Integer; Crc: Cardinal = 0): Cardinal;
 function SaveSnapshot(const AFile: string; const AMagic: AnsiString; AGeneration: QWord;
   const ABody: TBytes; out AError: string): Boolean;
 { reads a snapshot: False with AError when it is missing (AError = ''),
-  of another kind or damaged }
+  of another kind, damaged or in use }
 function LoadSnapshot(const AFile: string; const AMagic: AnsiString; out AGeneration: QWord;
   out ABody: TBytes; out AError: string): Boolean;
+{ the same, telling a file that cannot be opened (another program holds it;
+  tried ATries times, 50 ms apart) from a damaged one }
+function LoadSnapshotEx(const AFile: string; const AMagic: AnsiString; out AGeneration: QWord;
+  out ABody: TBytes; out AError: string; ATries: Integer = 10): TDbLoad;
 
 procedure FreePayloads(AList: TList);
 
@@ -159,6 +225,9 @@ const
   SNAP_HEADER = 8 + 4 + 8 + 8;          // magic, version, generation, body length
   JNL_HEADER  = 8 + 4 + 8 + 4;          // magic, version, generation, CRC of the header
   MAX_RECORD  = 64 * 1024 * 1024;
+  SNAP_SAVE_TRIES = 3;
+
+  ERR_JOURNAL_NOT_ASIDE = 'the journal is in use by another program and could not be put aside';
 
 var
   CrcTable: array[0..255] of Cardinal;
@@ -429,6 +498,7 @@ var
   All: TBytes;
   Crc: Cardinal;
   MS: TBytesStream;
+  Tries: Integer;
 begin
   Result := False;
   AError := '';
@@ -449,13 +519,20 @@ begin
   try
     MS.WriteBuffer(All[0], Length(All));
     MS.WriteBuffer(Crc, 4);
-    MS.Position := 0;
-    try
-      Result := SaveStreamAtomic(MS, AFile, True);
-      if not Result then AError := SysErrorMessage(GetLastError);
-    except
-      on E: Exception do AError := E.Message;
+    { the file may be held for a moment (a virus scanner, a backup): tried
+      again shortly before the save counts as failed }
+    for Tries := 1 to SNAP_SAVE_TRIES do
+    begin
+      if Tries > 1 then Sleep(100);
+      MS.Position := 0;
+      try
+        Result := SaveStreamAtomic(MS, AFile, AError, True);
+      except
+        on E: Exception do AError := E.Message;
+      end;
+      if Result then Break;
     end;
+    if Result then AError := '';
   finally
     MS.Free;
   end;
@@ -463,6 +540,12 @@ end;
 
 function LoadSnapshot(const AFile: string; const AMagic: AnsiString; out AGeneration: QWord;
   out ABody: TBytes; out AError: string): Boolean;
+begin
+  Result := LoadSnapshotEx(AFile, AMagic, AGeneration, ABody, AError) = dlLoaded;
+end;
+
+function LoadSnapshotEx(const AFile: string; const AMagic: AnsiString; out AGeneration: QWord;
+  out ABody: TBytes; out AError: string; ATries: Integer): TDbLoad;
 var
   FS: TFileStream;
   All: TBytes;
@@ -470,31 +553,42 @@ var
   Ver: Cardinal;
   BodyLen: QWord;
   Crc, Stored: Cardinal;
+  Tries: Integer;
 begin
-  Result := False;
+  Result := dlMissing;
   AGeneration := 0;
   ABody := nil;
   AError := '';
+  All := nil;
   if not FileExists(AFile) then Exit;
-  try
-    FS := TFileStream.Create(AFile, fmOpenRead or fmShareDenyWrite);
+  { another program may hold the file for a moment (a virus scanner, a backup
+    at the start). A file that cannot be opened or read is in use, never
+    damaged: what is damaged is decided from its bytes alone }
+  Result := dlInUse;
+  for Tries := 1 to ATries do
+  begin
+    if Tries > 1 then Sleep(50);
+    FS := nil;
     try
-      if FS.Size < SNAP_HEADER + 4 then
-      begin
-        AError := 'the file is too short';
-        Exit;
+      FS := TFileStream.Create(AFile, fmOpenRead or fmShareDenyWrite);
+      try
+        SetLength(All, FS.Size);
+        if Length(All) > 0 then FS.ReadBuffer(All[0], Length(All));
+        Result := dlDamaged;
+      finally
+        FS.Free;
       end;
-      SetLength(All, FS.Size);
-      FS.ReadBuffer(All[0], Length(All));
-    finally
-      FS.Free;
+    except
+      on E: Exception do AError := E.Message;
     end;
-  except
-    on E: Exception do
-    begin
-      AError := E.Message;
-      Exit;
-    end;
+    if Result <> dlInUse then Break;
+  end;
+  if Result = dlInUse then Exit;
+  AError := '';
+  if Length(All) < SNAP_HEADER + 4 then
+  begin
+    AError := 'the file is too short';
+    Exit;
   end;
   SetString(Magic, PAnsiChar(@All[0]), 8);
   if Magic <> AMagic then
@@ -527,7 +621,7 @@ begin
     Exit;
   end;
   ABody := Copy(All, SNAP_HEADER, BodyLen);
-  Result := True;
+  Result := dlLoaded;
 end;
 
 procedure FreePayloads(AList: TList);
@@ -567,65 +661,181 @@ begin
   else Result := 0;
 end;
 
-function TDbJournal.Replay(AGeneration: QWord; APayloads: TList): Integer;
+type
+  TJournalRead = (
+    jrNone,              // no file, or one that ends before its header does
+    jrInUse,             // there, and cannot be opened or read now
+    jrBadHeader,         // not the header of a journal of this kind
+    jrOtherGeneration,   // of another snapshot
+    jrRead);
+
+{ Reads the journal file AFile whole and adds the payloads of its good records
+  to APayloads when it belongs to snapshot AWanted. AValidEnd: the end of the
+  last good record. A record whose checksum is wrong is passed over when a
+  good one follows it (its length still leads to the next record); at the end
+  of the file it is a torn write and lies behind AValidEnd. }
+function ReadJournalFile(const AFile: string; const AMagic: AnsiString; AWanted: QWord;
+  ATries: Integer; APayloads: TList; out AGeneration: QWord; out AValidEnd: Int64): TJournalRead;
 var
   FS: TFileStream;
-  Head: array[0..JNL_HEADER - 1] of Byte;
+  All: TBytes;
   Magic: AnsiString;
   Ver, HCrc, Len, Crc: Cardinal;
-  Gen: QWord;
   P: PDbPayload;
   Pos, Total: Int64;
+  Tries: Integer;
+  Opened: Boolean;
+begin
+  Result := jrNone;
+  AGeneration := 0;
+  AValidEnd := 0;
+  All := nil;
+  if not FileExists(AFile) then Exit;
+  Opened := False;
+  for Tries := 1 to ATries do
+  begin
+    if Tries > 1 then Sleep(50);
+    try
+      FS := TFileStream.Create(AFile, fmOpenRead or fmShareDenyWrite);
+      try
+        SetLength(All, FS.Size);
+        if Length(All) > 0 then FS.ReadBuffer(All[0], Length(All));
+        Opened := True;
+      finally
+        FS.Free;
+      end;
+    except
+      Opened := False;
+    end;
+    if Opened then Break;
+  end;
+  if not Opened then Exit(jrInUse);
+  Total := Length(All);
+  if Total < JNL_HEADER then Exit;
+  SetString(Magic, PAnsiChar(@All[0]), 8);
+  Move(All[8], Ver, 4);
+  Move(All[12], AGeneration, 8);
+  Move(All[20], HCrc, 4);
+  Ver := LEtoN(Ver);
+  AGeneration := LEtoN(AGeneration);
+  HCrc := LEtoN(HCrc);
+  if (Magic <> AMagic) or (Ver > DB_FORMAT_VERSION) or (HCrc <> Crc32Of(@All[0], 20)) then
+    Exit(jrBadHeader);
+  if AGeneration <> AWanted then Exit(jrOtherGeneration);
+  Result := jrRead;
+  Pos := JNL_HEADER;
+  AValidEnd := Pos;
+  while Pos + 8 <= Total do
+  begin
+    Move(All[Pos], Len, 4);
+    Move(All[Pos + 4], Crc, 4);
+    Len := LEtoN(Len);
+    Crc := LEtoN(Crc);
+    if (Len = 0) or (Len > MAX_RECORD) or (Pos + 8 + Len > Total) then Break;
+    if Crc32Of(@All[Pos + 8], Len) = Crc then
+    begin
+      New(P);
+      SetLength(P^.Data, Len);
+      Move(All[Pos + 8], P^.Data[0], Len);
+      APayloads.Add(P);
+      AValidEnd := Pos + 8 + Len;
+    end;
+    Pos := Pos + 8 + Len;
+  end;
+end;
+
+function TDbJournal.Replay(AGeneration: QWord; APayloads: TList; ATries: Integer): Integer;
+var
+  Gen: QWord;
+  ValidEnd: Int64;
+  Before: Integer;
 begin
   Result := 0;
   Close;
   FKnown := False;
   FGeneration := AGeneration;
   FValidEnd := 0;
-  if not FileExists(FFile) then Exit;
+  FUnread := False;
+  FBadHeader := False;
+  Before := APayloads.Count;
+  { a journal that cannot be opened holds changes nobody read: its owner
+    tries again before its next write, and it is kept aside before a new one
+    is begun. One with a damaged header is kept aside too (as .damaged). }
+  case ReadJournalFile(FFile, FMagic, AGeneration, ATries, APayloads, Gen, ValidEnd) of
+    jrInUse:     FUnread := True;
+    jrBadHeader: FBadHeader := True;
+    jrRead:
+      begin
+        FValidEnd := ValidEnd;
+        FKnown := True;
+        Result := APayloads.Count - Before;
+      end;
+  end;
+end;
+
+function TDbJournal.ReplayAside(AGeneration: QWord; APayloads: TList): Integer;
+var
+  Names: TStringList;
+  SR: TSearchRec;
+  Dir: string;
+  Gen: QWord;
+  ValidEnd: Int64;
+  I, Before: Integer;
+begin
+  Before := APayloads.Count;
+  Dir := ExtractFilePath(FFile);
+  Names := TStringList.Create;
   try
-    FS := TFileStream.Create(FFile, fmOpenRead or fmShareDenyWrite);
-  except
+    if FindFirst(FFile + '.unread-*', faAnyFile, SR) = 0 then
+    begin
+      repeat
+        if (SR.Attr and faDirectory) = 0 then Names.Add(SR.Name);
+      until FindNext(SR) <> 0;
+      SysUtils.FindClose(SR);
+    end;
+    Names.Sort;                    // the time is in the name: oldest first
+    for I := 0 to Names.Count - 1 do
+      if (ReadJournalFile(Dir + Names[I], FMagic, AGeneration, 2, APayloads, Gen, ValidEnd) =
+          jrOtherGeneration) and (Gen < AGeneration) then
+        SysUtils.DeleteFile(Dir + Names[I]);  // merged into a snapshot since, or given up
+  finally
+    Names.Free;
+  end;
+  Result := APayloads.Count - Before;
+end;
+
+{ False: the file is still there under its name and must not be overwritten }
+function TDbJournal.KeepUnreadAside: Boolean;
+var
+  Base, Aside: string;
+  N: Integer;
+begin
+  Result := True;
+  if not FileExists(FFile) then
+  begin
+    FUnread := False;
+    FBadHeader := False;
     Exit;
   end;
-  try
-    Total := FS.Size;
-    if Total < JNL_HEADER then Exit;
-    FS.ReadBuffer(Head, JNL_HEADER);
-    SetString(Magic, PAnsiChar(@Head[0]), 8);
-    Move(Head[8], Ver, 4);
-    Move(Head[12], Gen, 8);
-    Move(Head[20], HCrc, 4);
-    Ver := LEtoN(Ver);
-    Gen := LEtoN(Gen);
-    HCrc := LEtoN(HCrc);
-    if (Magic <> FMagic) or (Ver > DB_FORMAT_VERSION) or (HCrc <> Crc32Of(@Head[0], 20)) then Exit;
-    if Gen <> AGeneration then Exit;           // already merged into a newer snapshot
-    Pos := JNL_HEADER;
-    while Pos + 8 <= Total do
+  if FBadHeader then
+  begin
+    { one such file is kept, the latest }
+    SysUtils.DeleteFile(FFile + '.damaged');
+    Result := RenameFile(FFile, FFile + '.damaged');
+    if Result then FBadHeader := False;
+  end
+  else if FUnread then
+  begin
+    Base := FFile + '.unread-' + FormatDateTime('yyyymmdd-hhnnss', Now);
+    Aside := Base;
+    N := 1;
+    while FileExists(Aside) do
     begin
-      FS.Position := Pos;
-      FS.ReadBuffer(Len, 4);
-      FS.ReadBuffer(Crc, 4);
-      Len := LEtoN(Len);
-      Crc := LEtoN(Crc);
-      if (Len = 0) or (Len > MAX_RECORD) or (Pos + 8 + Len > Total) then Break;
-      New(P);
-      SetLength(P^.Data, Len);
-      FS.ReadBuffer(P^.Data[0], Len);
-      if Crc32Of(@P^.Data[0], Len) <> Crc then
-      begin
-        Dispose(P);
-        Break;                                 // torn or damaged: the rest is not trusted
-      end;
-      APayloads.Add(P);
-      Inc(Result);
-      Pos := Pos + 8 + Len;
+      Inc(N);
+      Aside := Base + '-' + IntToStr(N);
     end;
-    FValidEnd := Pos;
-    FKnown := True;
-  finally
-    FS.Free;
+    Result := RenameFile(FFile, Aside);
+    if Result then FUnread := False;
   end;
 end;
 
@@ -636,9 +846,17 @@ var
   V64: QWord;
 begin
   Result := False;
+  if FHeld then Exit;
   Close;
+  { set before anything can fail: a later try must begin the journal of this
+    snapshot, not of the one before }
   FGeneration := AGeneration;
   FKnown := False;
+  if not KeepUnreadAside then
+  begin
+    FLastError := ERR_JOURNAL_NOT_ASIDE;
+    Exit;
+  end;
   Move(FMagic[1], Head[0], 8);
   V32 := NtoLE(Cardinal(DB_FORMAT_VERSION));
   Move(V32, Head[8], 4);
@@ -655,8 +873,20 @@ begin
     FKnown := True;
     Result := True;
   except
-    FreeAndNil(FStream);
+    on E: Exception do
+    begin
+      FLastError := E.Message;
+      FreeAndNil(FStream);
+    end;
   end;
+end;
+
+function TDbJournal.StartAfterSnapshot(AGeneration: QWord): Boolean;
+begin
+  FHeld := False;
+  FFailed := False;
+  FLastError := '';
+  Result := Reset(AGeneration);
 end;
 
 function TDbJournal.OpenForAppend: Boolean;
@@ -673,8 +903,25 @@ begin
     Result := True;
   except
     { not reachable now: the good records stay, the next append tries again }
-    FreeAndNil(FStream);
-    Result := False;
+    on E: Exception do
+    begin
+      FLastError := E.Message;
+      FreeAndNil(FStream);
+      Result := False;
+    end;
+  end;
+end;
+
+{ a short write names its reason (a full disk); WriteBuffer would only say
+  that a write failed }
+procedure WriteAll(AStream: TStream; const ABuf; ACount: Integer);
+var
+  Code: Integer;
+begin
+  if AStream.Write(ABuf, ACount) <> ACount then
+  begin
+    Code := GetLastOSError;
+    raise EWriteError.Create(OSErrorText(Code));
   end;
 end;
 
@@ -683,22 +930,51 @@ var
   Len, Crc: Cardinal;
 begin
   Result := False;
-  if Length(APayload) = 0 then Exit;
-  if not OpenForAppend then Exit;
+  if FHeld or (Length(APayload) = 0) then Exit;
+  if not OpenForAppend then
+  begin
+    FFailed := True;
+    Exit;
+  end;
   Len := NtoLE(Cardinal(Length(APayload)));
   Crc := NtoLE(Crc32Of(@APayload[0], Length(APayload)));
   try
     FStream.Position := FStream.Size;
-    FStream.WriteBuffer(Len, 4);
-    FStream.WriteBuffer(Crc, 4);
-    FStream.WriteBuffer(APayload[0], Length(APayload));
-    FlushFileBuffers(FStream.Handle);
+    WriteAll(FStream, Len, 4);
+    WriteAll(FStream, Crc, 4);
+    WriteAll(FStream, APayload[0], Length(APayload));
+    if FBatch > 0 then
+      FBatchPending := True
+    else
+      FlushFileBuffers(FStream.Handle);
     FValidEnd := FStream.Size;
     Result := True;
   except
-    { the disk is full or gone: the change stays in memory (dirty); a partial
-      record is cut off at the next append (FValidEnd is the last good one) }
-    FreeAndNil(FStream);
+    { the disk is full or gone: the change stays in memory (dirty), and the
+      owner is told (Failed); a partial record is cut off at the next append
+      (FValidEnd is the last good one) }
+    on E: Exception do
+    begin
+      FFailed := True;
+      FLastError := E.Message;
+      FreeAndNil(FStream);
+    end;
+  end;
+end;
+
+procedure TDbJournal.BeginBatch;
+begin
+  Inc(FBatch);
+end;
+
+procedure TDbJournal.EndBatch;
+begin
+  if FBatch > 0 then Dec(FBatch);
+  if (FBatch = 0) and FBatchPending then
+  begin
+    FBatchPending := False;
+    if FStream <> nil then
+      FlushFileBuffers(FStream.Handle);
   end;
 end;
 

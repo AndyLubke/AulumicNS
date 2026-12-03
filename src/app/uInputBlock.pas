@@ -23,6 +23,10 @@ unit uInputBlock;
   - BeginInputBlock / EndInputBlock: in pairs, on the same thread; they nest.
   - InputBlockAllow: one window (with its child windows) that takes input all
     the same - the "Waiting for drive..." window with its Cancel button.
+  - A window that opens while the block lasts takes input too: a message box
+    that a timer or a queued call opens during the wait runs its own modal
+    loop inside the wait, so the block could not end before it is answered.
+    Only the windows that existed when the block began are blocked.
   - InputBlockEscaped: Escape was pressed (in a window that is blocked) since
     the block began: the caller's "stop waiting".
   Messages that are SENT to a window never pass the hook (a close from the
@@ -88,6 +92,9 @@ var
   BlockThread: DWORD = 0;
   AllowWnd   : HWND = 0;
   Escaped    : Boolean = False;
+  { the thread's top-level windows when the block began }
+  Before     : array of HWND = nil;
+  BeforeCount: Integer = 0;
 
 const
   KEEP_ALIVE_MS = 250;
@@ -117,10 +124,31 @@ begin
             ((AMsg >= WM_POINTER_FIRST) and (AMsg <= WM_POINTER_LAST));
 end;
 
+function NoteWindow(AWnd: HWND; AParam: LPARAM): BOOL; stdcall;
+begin
+  if BeforeCount >= Length(Before) then SetLength(Before, BeforeCount * 2 + 16);
+  Before[BeforeCount] := AWnd;
+  Inc(BeforeCount);
+  Result := True;
+end;
+
+function OpenedSinceTheStart(AWnd: HWND): Boolean;
+var
+  Root: HWND;
+  I: Integer;
+begin
+  Root := GetAncestor(AWnd, GA_ROOT);
+  if Root = 0 then Exit(False);
+  for I := 0 to BeforeCount - 1 do
+    if Before[I] = Root then Exit(False);
+  Result := True;
+end;
+
 function Allowed(AWnd: HWND): Boolean;
 begin
-  Result := (AllowWnd <> 0) and (AWnd <> 0) and
-            ((AWnd = AllowWnd) or IsChild(AllowWnd, AWnd));
+  Result := (AWnd <> 0) and
+            (((AllowWnd <> 0) and ((AWnd = AllowWnd) or IsChild(AllowWnd, AWnd))) or
+             OpenedSinceTheStart(AWnd));
 end;
 
 // Called by Windows on the blocked thread for every message GetMessage /
@@ -151,6 +179,8 @@ begin
     Escaped     := False;
     AllowWnd    := 0;
     BlockThread := GetCurrentThreadId;
+    BeforeCount := 0;
+    EnumThreadWindows(BlockThread, @NoteWindow, 0);
     BlockHook   := SetWindowsHookExW(WH_GETMESSAGE, @GetMsgHook, 0, BlockThread);
     // (no hook: the block does nothing, the wait itself goes on as before)
   end;

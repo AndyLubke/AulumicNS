@@ -42,6 +42,8 @@ type
     FHave: integer;          // decoded samples per channel waiting in FChans
     FHavePos: integer;       // the first of them not handed out yet
     FSkip: integer;          // samples to drop after a seek
+    FDamaged: integer;       // packets given as silence so far
+    FDamagedRun: integer;    // of them, those in a row up to now
     function DecodeNext: boolean;
   public
     constructor Create(const FileName: string);
@@ -53,6 +55,8 @@ type
     // What each channel is (nil for one or two channels)
     function Roles: TChannelRoles;
     function DataSize: int64;
+    { packets that could not be decoded and were given as silence so far }
+    property DamagedFrames: integer read FDamaged;
 
     property SampleRate: cardinal read FSampleRate;
     property Channels: word read FChannels;
@@ -67,6 +71,10 @@ implementation
 uses
   Math, uAppStrings,
   AuAudioTypes;  // LongPath (paths of 260 characters and more)
+
+const
+  MAX_DAMAGED_RUN = 16;   // damaged packets in a row that are given as silence
+  MAX_PACKET_BYTES = 16 * 1024 * 1024;
 
 function AlacChannelRoles(AChannels: integer): TChannelRoles;
 const
@@ -177,6 +185,7 @@ end;
 // packet cannot be read or decoded (the track ends there).
 function TAlacReader.DecodeNext: boolean;
 var
+  C: integer;
   Size: cardinal;
   Offset: int64;
 begin
@@ -188,7 +197,9 @@ begin
   Size   := FMp4.PacketSize(FPacket);
   Offset := FMp4.PacketOffset(FPacket);
   Inc(FPacket);
-  if (Size = 0) or (Offset < 0) then
+  { a packet of 65536 samples of eight channels is 2 MB stored unpacked: a
+    size far beyond that comes from a damaged table }
+  if (Size = 0) or (Size > MAX_PACKET_BYTES) or (Offset < 0) then
     Exit;
   if cardinal(Length(FPacketBuf)) < Size then
     SetLength(FPacketBuf, Size);
@@ -197,11 +208,24 @@ begin
     Exit;
   try
     FHave := FDecoder.Decode(@FPacketBuf[0], Size, FChans);
+    FDamagedRun := 0;
   except
     on E: EAlacError do
     begin
-      FHave := 0;
-      Exit;
+      { a damaged packet (a bad sector, a broken download) is silence of a
+        packet's length, as in AAC; the next packet plays as it is. Too many
+        in a row end the track: a file whose packets all fail (a kind the
+        decoder does not know) is not played as silence from end to end }
+      Inc(FDamagedRun);
+      if FDamagedRun > MAX_DAMAGED_RUN then
+      begin
+        FHave := 0;
+        Exit;
+      end;
+      Inc(FDamaged);
+      FHave := integer(Min(Int64(FDecoder.FrameLength), Max(Int64(0), FTotalFrames - FFramesRead)));
+      for C := 0 to High(FChans) do
+        if FHave > 0 then FillChar(FChans[C][0], FHave * SizeOf(FChans[C][0]), 0);
     end;
   end;
   Result := FHave > 0;

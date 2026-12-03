@@ -20,6 +20,10 @@ uses
 type
   TALMsgKind = (mkAuto, mkNone, mkInfo, mkQuestion, mkWarning, mkError);
 
+  { raised while the main window is built when the person chose to quit (a
+    file of the program's data is in use): the start ends without a message }
+  EQuitAtStart = class(Exception);
+
 procedure ALMessageDlg(const ATitle, AMsg: string; AKind: TALMsgKind = mkAuto); overload;
 function ALMessageDlg(const ATitle, AMsg: string; Buttons: TMsgDlgButtons;
   DefaultButton: TMsgDlgBtn = mbOK; AKind: TALMsgKind = mkAuto): TModalResult; overload;
@@ -27,6 +31,10 @@ function ALMessageDlg(const ATitle, AMsg: string; Buttons: TMsgDlgButtons;
 function ALMessageDlg(const ATitle, AMsg: string; const CustomYesCaption,
   CustomNoCaption: string; ShowCancel: Boolean = False;
   DefaultButton: TMsgDlgBtn = mbYes; AKind: TALMsgKind = mkAuto): TModalResult; overload;
+{ the window of such a message with two own captions, built and not shown
+  (screenshots); the caller frees it }
+function CreateTwoButtonMessage(const ATitle, AMsg, AYesCaption, ANoCaption: string;
+  AKind: TALMsgKind): TAuForm;
 
 { An error that nothing caught, in the themed message window - also before
   the main window exists and after it is gone. One at a time: an error raised
@@ -54,6 +62,7 @@ type
     Result: TModalResult;
     Btn: TMsgDlgBtn;
   end;
+  TBtnDefs = array of TBtnDef;
 
   TMsgIcon = class(TAuControl)
   public
@@ -79,8 +88,9 @@ begin
   DrawIcon(G, Ic, Width / 2, Height / 2, Width * 0.55, C);
 end;
 
-function ShowDlg(const ATitle, AMsg: string; const Btns: array of TBtnDef;
-  DefaultButton: TMsgDlgBtn; AKind: TALMsgKind): TModalResult;
+{ the message window, built and not shown }
+function BuildDlg(const ATitle, AMsg: string; const Btns: array of TBtnDef;
+  DefaultButton: TMsgDlgBtn; AKind: TALMsgKind): TAuForm;
 var
   F: TAuForm;
   L: TAuLabel;
@@ -126,10 +136,51 @@ begin
     end;
     { the buttons were made from the right: Tab goes from the left }
     F.TabOrderLeftToRight(F.Body);
+  except
+    F.Free;
+    raise;
+  end;
+  Result := F;
+end;
+
+function ShowDlg(const ATitle, AMsg: string; const Btns: array of TBtnDef;
+  DefaultButton: TMsgDlgBtn; AKind: TALMsgKind): TModalResult;
+var
+  F: TAuForm;
+begin
+  F := BuildDlg(ATitle, AMsg, Btns, DefaultButton, AKind);
+  try
     Result := F.ShowModal;
   finally
     F.Free;
   end;
+end;
+
+procedure TwoButtons(out ADefs: TBtnDefs; const AYes, ANo: string; AShowCancel: Boolean);
+begin
+  ADefs := nil;
+  if AShowCancel then SetLength(ADefs, 3) else SetLength(ADefs, 2);
+  ADefs[0].Caption := AYes;
+  ADefs[0].Result := mrYes;
+  ADefs[0].Btn := mbYes;
+  ADefs[1].Caption := ANo;
+  ADefs[1].Result := mrNo;
+  ADefs[1].Btn := mbNo;
+  if AShowCancel then
+  begin
+    ADefs[2].Caption := 'Cancel';
+    ADefs[2].Result := mrCancel;
+    ADefs[2].Btn := mbCancel;
+  end;
+end;
+
+function CreateTwoButtonMessage(const ATitle, AMsg, AYesCaption, ANoCaption: string;
+  AKind: TALMsgKind): TAuForm;
+var
+  Defs: TBtnDefs;
+begin
+  TwoButtons(Defs, AYesCaption, ANoCaption, False);
+  Result := BuildDlg(ATitle, AMsg, Defs, mbYes, AKind);
 end;
 
 const
@@ -186,7 +237,7 @@ end;
 function ALMessageDlg(const ATitle, AMsg: string; Buttons: TMsgDlgButtons;
   DefaultButton: TMsgDlgBtn; AKind: TALMsgKind): TModalResult;
 var
-  Defs: array of TBtnDef;
+  Defs: TBtnDefs;
 
   procedure AddB(B: TMsgDlgBtn; const C: string; R: TModalResult);
   begin
@@ -231,22 +282,10 @@ function ALMessageDlg(const ATitle, AMsg: string; const CustomYesCaption,
   CustomNoCaption: string; ShowCancel: Boolean; DefaultButton: TMsgDlgBtn;
   AKind: TALMsgKind): TModalResult;
 var
-  Defs: array of TBtnDef;
+  Defs: TBtnDefs;
 begin
   if AKind = mkAuto then AKind := mkQuestion;
-  if ShowCancel then SetLength(Defs, 3) else SetLength(Defs, 2);
-  Defs[0].Caption := CustomYesCaption;
-  Defs[0].Result := mrYes;
-  Defs[0].Btn := mbYes;
-  Defs[1].Caption := CustomNoCaption;
-  Defs[1].Result := mrNo;
-  Defs[1].Btn := mbNo;
-  if ShowCancel then
-  begin
-    Defs[2].Caption := 'Cancel';
-    Defs[2].Result := mrCancel;
-    Defs[2].Btn := mbCancel;
-  end;
+  TwoButtons(Defs, CustomYesCaption, CustomNoCaption, ShowCancel);
   Result := ShowDlg(ATitle, AMsg, Defs, DefaultButton, AKind);
   if (Result = mrCancel) and not ShowCancel then Result := mrNo;
 end;

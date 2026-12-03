@@ -67,9 +67,13 @@ type
     procedure FftStagesAreUsed;
     procedure FftFormMatchesTheDirectForm;
     procedure FftChunkedProcessingGivesTheSameOutput;
+    procedure NoShortReadBeforeTheEnd;
   end;
 
 implementation
+
+uses
+  ALReaders, TestHelpers;
 
 const
   QUALITY    = 2;            // 24 bits: 144.5 dB
@@ -578,6 +582,55 @@ begin
     for J := 0 to 2 * N1 - 1 do
       if Whole[J] <> Chunked[J] then
         Fail(Format('%d -> %d: differs at sample %d', [RATES[I][0], RATES[I][1], J]));
+  end;
+end;
+
+{ The resampler source in front of the play thread: a read shorter than asked
+  is taken as the end of the track. Its FFT stages give a block only when it
+  is full, so a short read may only come when nothing follows - not while the
+  last block still waits to be flushed }
+procedure TTestResamplerSignals.NoShortReadBeforeTheEnd;
+const
+  RATES: array[0..2] of array[0..1] of Cardinal = ((44100, 88200), (88200, 44100), (44100, 705600));
+  CHUNKS: array[0..2] of Integer = (3, 997, 4096);
+var
+  Dir, F: string;
+  RI, L, CI, Got, Want, Total: Integer;
+  Src: TResamplerSource;
+  Buf: array of Byte;
+  Short: Boolean;
+begin
+  Dir := CreateTestDir;
+  try
+    for RI := 0 to High(RATES) do
+      for L := 0 to 12 do
+      begin
+        F := Dir + Format('p%d_%d.wav', [RI, L]);
+        WritePatternWav(F, 6000 + L * 37, RATES[RI][0]);
+        for CI := 0 to High(CHUNKS) do
+        begin
+          Src := TResamplerSource.Create(TWavSource.Create(F), RATES[RI][1], Config(1, QUALITY));
+          try
+            Want := CHUNKS[CI] * 2 * 2;
+            SetLength(Buf, Want);
+            Short := False;
+            Total := 0;
+            repeat
+              Got := Src.ReadData(@Buf[0], Want);
+              if Short and (Got > 0) then
+                Fail(Format('%d -> %d, %d frames, reads of %d: sound after a short read (at %d bytes)',
+                  [RATES[RI][0], RATES[RI][1], 6000 + L * 37, CHUNKS[CI], Total]));
+              if Got < Want then Short := True;
+              Inc(Total, Got);
+            until Got = 0;
+            AssertTrue('sound came out', Total > 0);
+          finally
+            Src.Free;
+          end;
+        end;
+      end;
+  finally
+    RemoveTestTree(Dir);
   end;
 end;
 

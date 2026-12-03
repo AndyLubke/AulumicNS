@@ -406,7 +406,9 @@ var
   end;
 
 begin
-  WidePath := UnicodeString(APath);
+  { the path as a file call takes it: a track of a cue sheet is its music
+    file, a path of 260 characters and more gets its long form }
+  WidePath := UnicodeString(LongPath(APath));
   Result   := TryRead(FILE_FLAG_NO_BUFFERING, OpenedUncached);
   if not Result then
     Result := TryRead(FILE_ATTRIBUTE_NORMAL, OpenedCached)
@@ -1217,6 +1219,8 @@ procedure TTextFileSaver.Execute;
 var
   Stream: TFileStream;
   Began : QWord;
+  Temp  : string;
+  Code  : DWORD;
 begin
   Began := GetTickCount64;
   try
@@ -1226,12 +1230,24 @@ begin
       Exit;
     if FFile <> '' then
     begin
-      Stream := TFileStream.Create(LongPath(FFile), fmCreate);
+      { written beside the file and put in its place in one step: a write
+        that is cut off (the disk full, the drive gone) leaves the file as
+        it was, not empty or half }
+      Temp := FFile + '.new';
+      Stream := TFileStream.Create(LongPath(Temp), fmCreate);
       try
         if FText <> '' then
           Stream.WriteBuffer(FText[1], Length(FText));
+        FlushFileBuffers(Stream.Handle);
       finally
         Stream.Free;
+      end;
+      if not MoveFileExW(PWideChar(UTF8Decode(LongPath(Temp))), PWideChar(UTF8Decode(LongPath(FFile))),
+        MOVEFILE_REPLACE_EXISTING or $8 { MOVEFILE_WRITE_THROUGH }) then
+      begin
+        Code := GetLastError;
+        SysUtils.DeleteFile(LongPath(Temp));
+        raise Exception.Create(SysErrorMessage(Code));
       end;
       FSaved := True;
       NoteDriveAnswered(FFile);

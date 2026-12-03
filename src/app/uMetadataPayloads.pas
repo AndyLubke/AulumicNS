@@ -28,6 +28,10 @@ type
     // A track without an album tag: only the track gain and
     // peak are written (album gain and peak fields are removed)
     TrackOnly : Boolean;
+    // Date and size of the file when it was measured (GetScanStamp); a file
+    // that has others by the time of the save is not written. 0 = not checked
+    ExpectTime: Int64;
+    ExpectSize: Int64;
   end;
 
   TAudioTagValues = record
@@ -41,6 +45,10 @@ type
     Genre       : string;
     Track       : Integer;
     Disc        : Integer;
+    // A total typed behind the number ('5/12'); 0 = none typed, the total
+    // the file has stays
+    TrackTotal  : Integer;
+    DiscTotal   : Integer;
     DateStr     : string;
     Comment     : string;
     CustomTags  : string;
@@ -75,6 +83,33 @@ type
     TagEditor  : TTagEditorPayload;
   end;
 
+{ Date and size of a file exactly as the library scanner reads them
+  (TSearchRec), so the library can store them after a save and the next scan
+  does not see the program's own write as a change. }
+function GetScanStamp(const APath: string; out ATime, ASize: Int64): Boolean;
+
 implementation
+
+uses
+  AuAudioTypes;
+
+function GetScanStamp(const APath: string; out ATime, ASize: Int64): Boolean;
+var
+  SR: TSearchRec;
+begin
+  ATime  := 0;
+  ASize  := 0;
+  Result := SysUtils.FindFirst(LongPath(APath), faAnyFile, SR) = 0;
+  if Result then
+  begin
+    try
+      ATime := SR.Time;
+      ASize := SR.Size;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+    Result := ATime > 0;
+  end;
+end;
 
 end.

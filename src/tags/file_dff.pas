@@ -121,7 +121,7 @@ var
   var
     MemStream: TMemoryStream;
   begin
-    if (ASize < 10) or (APos + ASize > fStream.Size) then Exit;
+    if (ASize < 1) or (APos + ASize > fStream.Size) then Exit;
     if ASize > MAX_DFF_ID3_SIZE then
     begin
       FTagTruncated := True;
@@ -132,7 +132,7 @@ var
     try
       MemStream.CopyFrom(fStream, ASize);
       MemStream.Position := 0;
-      fTags.ReadFromStream(MemStream);
+      fTags.ReadFromChunk(MemStream);
     finally
       MemStream.Free;
     end;
@@ -158,6 +158,8 @@ begin
   try
     try
       fStream := AuOpenFile(AFileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
       if (not ReadId(fStream, Id)) or (Id <> 'FRM8') then Exit(False);
       if not ReadU64BE(fStream, FormSize) then Exit(False);
       if (not ReadId(fStream, Id)) or (Id <> 'DSD ') then Exit(False);
@@ -225,7 +227,7 @@ begin
       fMediaProperty.ChannelMode := DecodeChannelNumber(FChannels);
       fMediaProperty.BitDepth    := 1;
       fMediaProperty.Channels    := FChannels;
-      Result := True;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       Result := False;
     end;
@@ -265,6 +267,7 @@ var
   Id: string;
   FormSize, ChunkSize, Pos, FormEnd, Copied: int64;
   Pad: byte;
+  HasProp, HasSound, TagSeen: Boolean;
 begin
   Result := False;
   if FTagTruncated or (Assigned(fTags) and (fTags.HasSkippedFrames or fTags.HasUnreadableData)) then Exit(False);
@@ -273,12 +276,38 @@ begin
   Tag := nil;
   try
     try
-      Src := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // other programs may read the file while it is copied, not write to it
+      Src := AuOpenFile(FileName, fmOpenRead or fmShareDenyWrite);
       if (not ReadId(Src, Id)) or (Id <> 'FRM8') then Exit(False);
       if not ReadU64BE(Src, FormSize) then Exit(False);
       if (not ReadId(Src, Id)) or (Id <> 'DSD ') then Exit(False);
       FormEnd := 12 + FormSize;
       if FormEnd > Src.Size then FormEnd := Src.Size;
+      { the chunks must fill the container exactly and hold the properties and
+        the sound, or the file is not rewritten. Compressed sound carries an
+        index of positions in the file: a tag chunk in front of it cannot be
+        taken out without moving them. }
+      HasProp := False;
+      HasSound := False;
+      TagSeen := False;
+      Pos := 16;
+      while Pos + 12 <= FormEnd do
+      begin
+        Src.Position := Pos;
+        if not (ReadId(Src, Id) and ReadU64BE(Src, ChunkSize)) then Exit(False);
+        if (ChunkSize < 0) or (Pos + 12 + ChunkSize > Src.Size) then Exit(False);
+        if Id = 'ID3 ' then TagSeen := True
+        else if Id = 'PROP' then HasProp := True
+        else if Id = 'DSD ' then HasSound := True
+        else if Id = 'DST ' then
+        begin
+          if TagSeen then Exit(False);
+          HasSound := True;
+        end;
+        Pos := Pos + 12 + ChunkSize + (ChunkSize and 1);
+      end;
+      if (Pos <> FormEnd) and (Pos <> FormEnd + 1) then Exit(False);
+      if not (HasProp and HasSound) then Exit(False);
       { the new tag first: a frame that cannot be written stops the save }
       Tag := TMemoryStream.Create;
       if Assigned(fTags) and ((fTags.Count > 0) or fTags.HasRawForWrite) then

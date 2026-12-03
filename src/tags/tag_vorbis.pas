@@ -61,6 +61,10 @@ type
     // damaged vendor field). Savers refuse to rewrite the file in that case,
     // because the comments that were not read would be lost.
     fReadIncomplete: boolean;
+    // The vendor text as its bytes were read, and what Vendor was set to
+    // from them: while Vendor is unchanged, those bytes are written back
+    fVendorRaw: RawByteString;
+    fVendorRead: string;
   public
     Vendor: string;
     property ReadIncomplete: boolean read fReadIncomplete;
@@ -290,7 +294,10 @@ var
   // Explicit UTF8String guarantees byte-accurate length and WriteBuffer
   VendorUTF8: UTF8String;
 begin
-  VendorUTF8 := UTF8Encode(Vendor);
+  if (fVendorRaw <> '') and (Vendor = fVendorRead) then
+    VendorUTF8 := fVendorRaw
+  else
+    VendorUTF8 := UTF8Encode(Vendor);
   fSize      := Length(VendorUTF8);
   AStream.WriteDWord(NtoLE(fSize));
   if fSize > 0 then
@@ -312,9 +319,14 @@ var
   Frame: TVorbisFrame;
   ReadOk: Boolean;
 begin
-  Clear;
+  // Only the comments are replaced: a picture block may stand in front of
+  // the comment block, and its picture is already in the list
+  while Count > 0 do
+    Remove(Frames[0]);
   Result          := False;
   fReadIncomplete := False;
+  fVendorRaw      := '';
+  fVendorRead     := '';
   if (not Assigned(AStream)) or ((AStream.Size - AStream.Position) < 8) then
   begin
     // A block too small for vendor + count is damaged (an absent block is
@@ -335,6 +347,8 @@ begin
     SetLength(Data, fSize);
     AStream.ReadBuffer(Data[1], fSize);
     Vendor := Trim(StringReplace(string(Data), #0, '', [rfReplaceAll]));
+    fVendorRaw  := Data;
+    fVendorRead := Vendor;
   end
   else
     Vendor := '';

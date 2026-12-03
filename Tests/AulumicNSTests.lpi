@@ -191,6 +191,11 @@
         <UnitName Value="TestSettings"/>
       </Unit>
       <Unit>
+        <Filename Value="TestDataFolder.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestDataFolder"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestMetaNames.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestMetaNames"/>
@@ -279,6 +284,11 @@
         <Filename Value="TestCueCodePage.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestCueCodePage"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestShutdownBlock.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestShutdownBlock"/>
       </Unit>
       <Unit>
         <Filename Value="TestLibraryPane.pas"/>

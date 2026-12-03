@@ -65,6 +65,13 @@ function ReadTagRecord(const APath: string; ARepair: Boolean = False): PTagEditN
   AUnreachable gets the network drives that do not answer. }
 function WakeDrivesWithWindow(AOwner: TComponent; APaths: TStrings; const ACaption: string;
   AUnreachable: TStrings = nil): Boolean;
+{ WakeDrivesWithWindow for one path: True when its drive answers (False:
+  stopped, or a network drive that does not answer). A drive that answered in
+  the last seconds is not woken again, so it may be called before every read }
+function WakePathWithWindow(AOwner: TComponent; const APath: string): Boolean;
+{ AuFolderPicker.FolderPickerWake: WakePathWithWindow over the window in
+  front (the folder dialog) }
+function WakeFolderForPicker(const APath: string): Boolean;
 { The same window while the drives of APaths are checked on a
   worker thread (uDriveKeepAlive.FindOfflineDrives): AOffline gets the drives
   and shares that cannot be reached ('E:', '\\NAS\Music'). False = cancelled
@@ -218,6 +225,31 @@ begin
   end;
   RevealFileInExplorer(APath);
   Result := True;
+end;
+
+function WakePathWithWindow(AOwner: TComponent; const APath: string): Boolean;
+var
+  Paths, Unreachable: TStringList;
+begin
+  Result := False;
+  if Trim(APath) = '' then Exit;
+  Paths := TStringList.Create;
+  Unreachable := TStringList.Create;
+  try
+    Paths.Add(APath);
+    Result := WakeDrivesWithWindow(AOwner, Paths, APP_TITLE, Unreachable) and (Unreachable.Count = 0);
+  finally
+    Unreachable.Free;
+    Paths.Free;
+  end;
+end;
+
+function WakeFolderForPicker(const APath: string): Boolean;
+begin
+  if Screen.ActiveCustomForm <> nil then
+    Result := WakePathWithWindow(Screen.ActiveCustomForm, APath)
+  else
+    Result := WakePathWithWindow(Application.MainForm, APath);
 end;
 
 function DriveWaitShowing: Boolean;

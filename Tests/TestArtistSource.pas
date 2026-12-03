@@ -37,6 +37,8 @@ type
     procedure ATextWithAnArticleAddressIsWikipedia;
     procedure TheOwnTextHasNoSource;
     procedure OnlyAnArticleAddressIsOpened;
+    procedure APictureIsOnlyFetchedOverHttps;
+    procedure ADeeplyNestedAnswerGivesNothing;
   end;
 
 implementation
@@ -197,6 +199,38 @@ begin
   WriteText(FILE_ARTIST_BIO_USER, '');
   AssertTrue(ArtistBioSource(FDir, Url) = bsNone);
   AssertEquals('', Url);
+end;
+
+{ The address of an artist picture comes out of a web answer: it is fetched
+  over https only - an http address is asked for over https, anything else
+  not at all }
+procedure TTestArtistSource.APictureIsOnlyFetchedOverHttps;
+begin
+  AssertEquals('https as it is', 'https://upload.wikimedia.org/a.jpg',
+    SecurePictureUrl('https://upload.wikimedia.org/a.jpg'));
+  AssertEquals('http becomes https', 'https://www.theaudiodb.com/images/a.jpg',
+    SecurePictureUrl('http://www.theaudiodb.com/images/a.jpg'));
+  AssertEquals('HTTP in capitals too', 'https://www.theaudiodb.com/a.jpg',
+    SecurePictureUrl('HTTP://www.theaudiodb.com/a.jpg'));
+  AssertEquals('no other scheme', '', SecurePictureUrl('ftp://host/a.jpg'));
+  AssertEquals('no file', '', SecurePictureUrl('file:///C:/Windows/a.jpg'));
+  AssertEquals('no address without a scheme', '', SecurePictureUrl('//host/a.jpg'));
+end;
+
+{ An answer of hundreds of thousands of opening brackets (a broken server, a
+  proxy in between) would make the JSON reader call itself that deep and run
+  out of stack: it is refused like any broken answer }
+procedure TTestArtistSource.ADeeplyNestedAnswerGivesNothing;
+var
+  Deep, Err, Txt, Ttl, Item: string;
+  Dis: Boolean;
+begin
+  Deep := StringOfChar('[', 200000);
+  AssertEquals('Last.fm: no text', '', ParseLastFmBio(Deep, Err));
+  AssertTrue('and an error', Err <> '');
+  AssertFalse('Wikipedia: nothing', ParseWikipediaIntro(Deep, Txt, Ttl, Item, Dis));
+  AssertTrue('Brackets inside a text count for nothing: the text comes back',
+    '' <> ParseLastFmBio('{"artist":{"bio":{"content":"' + StringOfChar('[', 1000) + '"}}}', Err));
 end;
 
 procedure TTestArtistSource.OnlyAnArticleAddressIsOpened;

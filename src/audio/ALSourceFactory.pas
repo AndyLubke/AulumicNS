@@ -123,6 +123,7 @@ type
   // with FreePreparedNext.
   TPreparedNext = record
     Source    : TAudioSource;
+    FileName  : string;    // the file it plays
     StreamId  : Integer;
     InRate    : Integer;
     OutRate   : Integer;
@@ -593,6 +594,7 @@ var
   TempPeak  : double;
 begin
   APrep           := Default(TPreparedNext);
+  APrep.FileName  := AFileName;
   APrep.StreamId  := AParams.StreamId;
   APrep.DsdGainDB := AParams.DsdGainDB;
   Result          := False;

@@ -116,6 +116,10 @@ begin
       FBusyDepth := 0;
       Screen.Cursor := crDefault;
     end;
+    { the reason given to Windows at a shutdown ends with the tag writes }
+    if ShutdownBlockActive and
+       not ((AppStateManager <> nil) and AppStateManager.HasState(esBackgroundIOBusy)) then
+      ClearShutdownBlock;
     FPlayback.Update;
     LogCueCodePages;
     { the library: the scan at start (once the window is up), the watcher }
@@ -143,6 +147,7 @@ begin
     end;
     if FUpdateCheck <> nil then CheckUpdateAtStart;    CheckWatcher;
     CheckPlaylistSave;
+    CheckSaves;
     { play counting, about once a second (also while minimized) }
     if GetTickCount64 - FPlayCountTick >= 1000 then
     begin
@@ -359,9 +364,10 @@ begin
   end;
 end;
 
-{ the right end of the status line during playback: the processor load, and
-  for a while a note when the sound was interrupted. What the stream is and
-  what is done to it stands in the banner and the Signal Path. }
+{ the right end of the status line: during playback the processor load, and
+  for a while a note when the sound was interrupted or - playing or not - when
+  a save has failed. What the stream is and what is done to it is in the
+  banner and the Signal Path. }
 procedure TMainForm.UpdateEngineStatus;
 const
   DROPOUT_NOTE_MS = 10000;
@@ -373,7 +379,7 @@ begin
   begin
     { paused as stopped: a load that no longer moves would only mislead }
     FStatus.EngineText := '';
-    FStatus.WarnText := '';
+    FStatus.WarnText := SaveNote;
     Exit;
   end;
   if (FCpuTick = 0) or (GetTickCount64 - FCpuTick >= 1000) then
@@ -395,7 +401,9 @@ begin
     FDsdCapSeen := Si.PcmToDsdCap;
     if FDsdCapSeen > 0 then FDsdCapTick := GetTickCount64;
   end;
-  if (Drops > 0) and (FDropTick <> 0) and (GetTickCount64 - FDropTick < DROPOUT_NOTE_MS) then
+  if SaveNote <> '' then
+    FStatus.WarnText := SaveNote
+  else if (Drops > 0) and (FDropTick <> 0) and (GetTickCount64 - FDropTick < DROPOUT_NOTE_MS) then
   begin
     if Drops = 1 then FStatus.WarnText := 'Sound interrupted'
     else FStatus.WarnText := Format('Sound interrupted (%d times)', [Drops]);

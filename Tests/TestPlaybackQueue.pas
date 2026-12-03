@@ -46,6 +46,9 @@ type
     // The list was built again (SyncQueue): the playing track ...
     procedure APlayingTrackThatIsStillInTheListPlaysOn;
     procedure APlayingTrackTheUserRemovedStops;
+    procedure AShuffledOrderSurvivesTheListBuiltAgain;
+    procedure AnItemTwiceInTheNewListIsKeptOnce;
+    procedure AnItemHandedOverAgainStays;
     procedure APlayingTrackThatLeftAnAutoPlaylistPlaysOn;
     // "Stop after current track"
     procedure NothingFollowsWhileStopAfterIsOn;
@@ -521,6 +524,90 @@ begin
   AssertTrue('still playing', FManager.State <> psStopped);
   AssertEquals('the same track', TrackFileName(2, 1), ExtractFileName(FManager.GetCurrentItem^.FilePath));
   AssertEquals('6 tracks', 6, FManager.QueueCount);
+end;
+
+{ The playing playlist shown again, or its tags read again: the same tracks
+  as new queue items. A shuffled order goes on as it was - the tracks already
+  played do not come back, and the playing track keeps its place }
+procedure TTestPlaybackQueue.AShuffledOrderSurvivesTheListBuiltAgain;
+var
+  L: TList;
+  Before, After: TStringList;
+  Cur: string;
+begin
+  FillQueue(2, 3);
+  SetShuffle(smTrack);
+  FManager.AssumePaused(3);
+  Before := PlayOrder;
+  try
+    Cur := ExtractFileName(FManager.GetCurrentItem^.FilePath);
+    AssertEquals('the fourth of the shuffled order plays', Before[3], Cur);
+    L := NewList(0);
+    try
+      FManager.SyncQueue(L);
+    finally
+      L.Free;
+    end;
+    After := PlayOrder;
+    try
+      AssertEquals('the same order', Before.Text, After.Text);
+    finally
+      After.Free;
+    end;
+    AssertEquals('the same track plays', Cur, ExtractFileName(FManager.GetCurrentItem^.FilePath));
+    AssertTrue('still playing', FManager.State <> psStopped);
+  finally
+    Before.Free;
+  end;
+end;
+
+procedure TTestPlaybackQueue.AnItemTwiceInTheNewListIsKeptOnce;
+var
+  L: TList;
+begin
+  FillQueue(2, 3);
+  L := NewList(0);
+  try
+    L.Add(L[2]);
+    L.Insert(0, L[4]);
+    FManager.SyncQueue(L);
+  finally
+    L.Free;
+  end;
+  AssertEquals('6 tracks', 6, FManager.QueueCount);
+end;
+
+{ An item of the queue that comes back in the new list is the same item
+  afterwards; the ones that did not come back are gone (the heap check at
+  the end of the run counts them) }
+procedure TTestPlaybackQueue.AnItemHandedOverAgainStays;
+var
+  L, L2: TList;
+  I: Integer;
+  Q: PQueueItem;
+begin
+  FillQueue(2, 3);
+  L := NewList(0);
+  L2 := NewList(0);
+  try
+    FManager.SyncQueue(L);
+    { the second list: the first three items of the queue as they are, then
+      three new ones }
+    for I := 0 to 2 do
+    begin
+      Q := PQueueItem(L2[I]);
+      Dispose(Q);
+      L2[I] := L[I];
+    end;
+    FManager.SyncQueue(L2);
+    AssertEquals('6 tracks', 6, FManager.QueueCount);
+    for I := 0 to 5 do
+      AssertEquals('track ' + IntToStr(I), PQueueItem(L2[I])^.FilePath,
+        FManager.QueueItemAt(I)^.FilePath);
+  finally
+    L.Free;
+    L2.Free;
+  end;
 end;
 
 procedure TTestPlaybackQueue.APlayingTrackTheUserRemovedStops;

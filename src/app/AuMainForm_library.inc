@@ -5,7 +5,7 @@
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   AuMainForm_library.inc - TMainForm: the library:
-    InitLibrary, FreeLibrary, LibLookup, RequestLibraryScan,
+    InitLibrary, AskFileInUse, FreeLibrary, LibLookup, RequestLibraryScan,
     LibraryScanProgress, LibraryScanDone, StateStatus, StateClearThumbs,
     RestartWatcher, CheckWatcher, LibPlay, LibAdd, TreeActivate,
     TreeContext and its menu items, MnLibraryFolders, MnRefresh, MnRescan,
@@ -17,6 +17,32 @@ const
     writes for this long (CheckWatcher) }
   OWN_WRITES_GRACE_MS = 3000;
 
+{ A file of the program's data is held by another program at the start. It is
+  not damaged, so nothing is started on an empty copy of it: True = read it
+  again; Quit ends the start (EQuitAtStart). The tool modes show no window
+  and go on - a store that could not read its file writes nothing.
+  The debug build's --test-in-use=quit / retry answers without the window. }
+function TMainForm.AskFileInUse(const AWhat, AFile: string): Boolean;
+begin
+  Result := False;
+  {$IFDEF DEBUG}
+  if Application.HasOption('test-in-use') then
+  begin
+    if Application.GetOptionValue('test-in-use') = 'retry' then
+    begin
+      Sleep(200);
+      Exit(True);
+    end;
+    raise EQuitAtStart.Create('');
+  end;
+  {$ENDIF}
+  if ErrorBoxesOff then Exit;
+  if ALMessageDlg(TITLE_FILE_IN_USE, SafeFormat(FMT_MSG_FILE_IN_USE, [AWhat, AFile]),
+       BTN_TRY_AGAIN, BTN_QUIT, False, mbYes, mkWarning) <> mrYes then
+    raise EQuitAtStart.Create('');
+  Result := True;
+end;
+
 procedure TMainForm.InitLibrary;
 var
   StartTick: QWord;
@@ -25,6 +51,8 @@ begin
   ForceDirectories(AppLibraryDir);
   UserStatsManager := TUserStatsManager.Create(AppLibraryDir + FILE_USER_STATS);
   UserStatsManager.LoadFromFile;
+  while UserStatsManager.FileInUse and AskFileInUse(FILE_IN_USE_STATS, UserStatsManager.FilePath) do
+    UserStatsManager.LoadFromFile;
   { the peaks the automatic headroom has learned (a damaged
     file: they are learned again) }
   HeadroomBook := THeadroomBook.Create(AppLibraryDir + HEADROOM_FILE);
@@ -33,6 +61,11 @@ begin
   FLibrary := TLibraryManager.Create(AppLibraryDir + FILE_DB);
   StartTick := GetTickCount64;
   FLibrary.LoadDatabase;
+  while FLibrary.DatabaseInUse and AskFileInUse(FILE_IN_USE_LIBRARY, FLibrary.DatabaseFile) do
+  begin
+    StartTick := GetTickCount64;
+    FLibrary.LoadDatabase;
+  end;
   AddLog(FLibrary.GetLoadSummary, StartTick);
   FLibrary.OnScanProgress := @LibraryScanProgress;
   FLibrary.OnScanDone := @LibraryScanDone;
@@ -365,6 +398,17 @@ begin
   LibPlay(A);
 end;
 
+function TMainForm.CtxNode: TAuTreeNode;
+begin
+  if FCtxPath = '' then Exit(nil);
+  { the node that was clicked while no node left the tree since (two entries
+    of one name under one parent are told apart only this way); after a
+    rebuild the node of its path }
+  if (FCtxNode <> nil) and (FLib.Tree.Removals = FCtxRemovals) then Exit(FCtxNode);
+  FCtxNode := nil;
+  Result := FLib.Tree.NodeAtPath(FCtxPath, True);
+end;
+
 procedure TMainForm.TreeContext(Sender: TObject; Node: TAuTreeNode; ScreenPt: TPoint);
 var
   It: TAuMenuItem;
@@ -373,7 +417,9 @@ var
 begin
   { the right-clicked node becomes the selection (unless it is in it) }
   if (Node <> nil) and not Node.Selected then FLib.Tree.SelectNode(Node);
+  if Node <> nil then FCtxPath := FLib.Tree.NodePath(Node) else FCtxPath := '';
   FCtxNode := Node;
+  FCtxRemovals := FLib.Tree.Removals;
   IsRoot := (Node <> nil) and (Node.Level = 0);
   IsTrack := (Node <> nil) and (FLib.NodeType(Node) = lntTrack);
   OneNode := FLib.Tree.SelCount <= 1;
@@ -519,8 +565,11 @@ begin
 end;
 
 procedure TMainForm.MnLibToggle(Sender: TObject);
+var
+  N: TAuTreeNode;
 begin
-  if FCtxNode <> nil then FLib.Tree.Toggle(FCtxNode);
+  N := CtxNode;
+  if N <> nil then FLib.Tree.Toggle(N);
 end;
 
 procedure TMainForm.MnLibAccordion(Sender: TObject);
@@ -540,13 +589,16 @@ begin
     2: AppSettings.Data.ShowLibAlbum := not AppSettings.Data.ShowLibAlbum;
     3: AppSettings.Data.ShowLibGenre := not AppSettings.Data.ShowLibGenre;
   end;
-  FCtxNode := nil;
+  FCtxPath := '';
   FLib.RefreshLibrary;
 end;
 
 procedure TMainForm.MnLibExpandAll(Sender: TObject);
+var
+  N: TAuTreeNode;
 begin
-  if FCtxNode = nil then Exit;
+  N := CtxNode;
+  if N = nil then Exit;
   { a whole branch of a large library: every node asks the library for its
     children, which takes a while. Busy meanwhile (the hourglass; what is
     clicked in that time is dropped), and the window stays alive
@@ -558,7 +610,7 @@ begin
       one before it) }
     FLib.Tree.Accordion := False;
     try
-      FLib.ExpandAll(FCtxNode);
+      FLib.ExpandAll(N);
     finally
       FLib.Tree.Accordion := AppSettings.Data.AccordionEnabled;
       FLib.Tree.EndUpdate;
@@ -574,10 +626,13 @@ begin
 end;
 
 procedure TMainForm.MnLibOpenFolder(Sender: TObject);
+var
+  N: TAuTreeNode;
 begin
-  if FCtxNode = nil then Exit;
-  if FLib.NodeType(FCtxNode) = lntTrack then RevealPath(FCtxNode.Path)
-  else RevealPath(IncludeTrailingPathDelimiter(FCtxNode.Path));
+  N := CtxNode;
+  if N = nil then Exit;
+  if FLib.NodeType(N) = lntTrack then RevealPath(N.Path)
+  else RevealPath(IncludeTrailingPathDelimiter(N.Path));
 end;
 
 { Create / Edit Virtual Folder: a
@@ -590,7 +645,7 @@ var
   Saved: TFileSaveResult;
   SL: TStringList;
 begin
-  Node := FCtxNode;
+  Node := CtxNode;
   if (Node = nil) or (FLibrary = nil) or (FLib.NodeType(Node) <> lntFolder) then Exit;
   SL := TStringList.Create;
   try
@@ -601,13 +656,14 @@ begin
       BaseDir := ExtractFilePath(Node.Path);
       LinkName := ChangeFileExt(ExtractFileName(Node.Path), '');
       OldLink := Node.Path;
-      { the link file is read here: its drive is woken first }
+      { the link file is read here: its drive is woken first. A link that is
+        there but cannot be read is not edited: OK would save an empty list
+        over it }
       if not DriveAwakeFor(OldLink) then Exit;
-      if FileExists(OldLink) then
-      try
-        SL.LoadFromFile(OldLink, TEncoding.UTF8);
-      except
-        SL.Clear;
+      if AuFileExists(OldLink) and not ReadAulLinkLines(OldLink, SL) then
+      begin
+        AuMessage(SafeFormat(FMT_ERR_LINK_UNREADABLE, [OldLink]), amError, abOK, TITLE_ERROR);
+        Exit;
       end;
     end
     else
@@ -620,9 +676,10 @@ begin
     LinkPath := IncludeTrailingPathDelimiter(BaseDir) + Trim(LinkName) + EXT_AULLINK;
     Replaces := '';
     if IsEdit and (OldLink <> '') and not SameText(OldLink, LinkPath) then Replaces := OldLink;
-    { the node is not used after the wait below: the tree may be built again
-      while it runs }
-    if (not IsEdit) and not Node.Expanded then Node.Expanded := True;
+    { the tree may have been built again during the dialog: the node is
+      looked up again, and not used after the wait below }
+    Node := CtxNode;
+    if (Node <> nil) and (not IsEdit) and not Node.Expanded then Node.Expanded := True;
     { written on a worker thread: a disk that has to spin up holds the write
       for many seconds }
     Inc(FOwnWrites);        // (the watcher is checked while the write waits for the disk)
@@ -668,15 +725,16 @@ var
   Link: string;
   Gone: TFileSaveResult;
 begin
-  Node := FCtxNode;
+  Node := CtxNode;
   if (Node = nil) or (FLibrary = nil) or not FLib.IsVirtualLink(Node) then Exit;
   Link := Node.Path;
   if ALMessageDlg(TITLE_CONFIRM_DELETE, SafeFormat(FMT_CONFIRM_DELETE_VIRTUAL_FOLDER,
     [ChangeFileExt(ExtractFileName(Link), '')]), [mbYes, mbNo], mbNo, mkWarning) <> mrYes then Exit;
-  { the node is not used after the wait below: the tree may be built again
-    while it runs }
-  if (Node.Parent <> nil) and (Node.Parent.Level > 0) then FLib.Tree.SelectNode(Node.Parent);
-  FCtxNode := nil;
+  { the tree may have been built again during the question: the node is
+    looked up again, and not used after the wait below }
+  Node := CtxNode;
+  if (Node <> nil) and (Node.Parent <> nil) and (Node.Parent.Level > 0) then FLib.Tree.SelectNode(Node.Parent);
+  FCtxPath := '';
   { deleted on a worker thread, as the link is saved }
   Inc(FOwnWrites);
   try
@@ -857,12 +915,16 @@ end;
 { the track that played counts once (journaled at once, uUserStatsManager) }
 procedure TMainForm.CommitPlay;
 var
-  Fp: string;
+  Primary, Fallback: string;
 begin
   if FIsScrobbled and (FScrobblePath <> '') and (UserStatsManager <> nil) then
   begin
-    Fp := TrackStatsFingerprint(FScrobblePath, FScrobbleMeta);
-    UserStatsManager.LogPlay(Fp);
+    { the library's keys of the track, else the key of the file's tags }
+    if (FLibrary <> nil) and FLibrary.TrackStatsKeys(FScrobblePath, Primary, Fallback) then
+      UserStatsManager.LogPlayOf(Primary, Fallback)
+    else
+      UserStatsManager.LogPlay(UserStatsManager.GenerateFingerprint(FScrobbleMeta.AlbumArtist,
+        FScrobbleMeta.Album, FScrobbleMeta.Title));
   end;
   FIsScrobbled := False;
   FActivePlaySeconds := 0;
@@ -870,19 +932,6 @@ begin
   FScrobbleMeta := Default(TAudioMetadata);
   { a track is over: what the automatic headroom learned }
   SaveHeadroom;
-end;
-
-{ the key of a track's statistics: the library's identity of the track, else
-  the file's tag values }
-function TMainForm.TrackStatsFingerprint(const APath: string; const AMeta: TAudioMetadata): string;
-var
-  T: TTrackInfo;
-begin
-  Result := '';
-  if UserStatsManager = nil then Exit;
-  if LibLookup(APath, T) then Result := T.PrimaryFingerprint;
-  if Result = '' then
-    Result := UserStatsManager.GenerateFingerprint(AMeta.AlbumArtist, AMeta.Album, AMeta.Title);
 end;
 
 { a track's statistics: primary, fallback, then the tag values }
@@ -903,7 +952,8 @@ begin
       UserStatsManager.GenerateFingerprint(AMeta.AlbumArtist, AMeta.Album, AMeta.Title));
 end;
 
-{ the heart: the playing album as a favourite (all its tracks 5 stars) }
+{ the heart: the playing album as a favourite (5 stars for the playing track
+  and for its tracks without a rating) }
 procedure TMainForm.BannerHeart(Sender: TObject);
 begin
   if (FPlayingPath = '') or (FLibrary = nil) then Exit;

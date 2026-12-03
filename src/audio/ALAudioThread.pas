@@ -159,6 +159,7 @@ type
       the last and FNextHeadKey (under FLock) are the play thread's. }
     FHeadKey            : string;
     FNextHeadKey        : string;
+    FNextFileName       : string;   // the file of FNextSource (FFileName after the switch)
     FHeadPeak           : double;
     { the peak the cap works with: FHeadPeak, or with the tone control
       active the highest peak behind it (of this album and tone setting;
@@ -358,6 +359,7 @@ implementation
 uses uAppStrings, uMetaUtils, uOSUtils,
   ALHeadroom,      // the automatic headroom's ceiling and book
   ALOutputWasapi,  // the WASAPI output
+  ALWasapiApi,     // its error codes
   ALOutputAsio;    // the ASIO output
 
 // =========================================================================
@@ -972,6 +974,7 @@ begin
       FNextReplayGainHasTag := APrep.HasGain;
       FNextRGFactor       := APrep.RGFactor;
       FNextHeadKey        := APrep.HeadKey;
+      FNextFileName       := APrep.FileName;
     end;
   finally
     LeaveCriticalSection(FLock);
@@ -2584,6 +2587,7 @@ end;
 
 function TPlayThread.LowerPcmToDsd: Boolean;
 var
+  NextName: string;
   Old, NewSource: TAudioSource;
   Conv: TPcmToDsdSource;
   Lower, InR, OutR: Integer;
@@ -2610,7 +2614,12 @@ begin
   end;
   if NewSource = nil then Exit;
   if NewSource.GetChannels = 1 then NewSource := TMonoToStereoSource.Create(NewSource);
-  if Pos > 0 then NewSource.Seek(Pos);
+  try
+    if Pos > 0 then NewSource.Seek(Pos);
+  except
+    NewSource.Free;
+    Exit;
+  end;
   EnterCriticalSection(FLock);
   try
     Old := FSource;
@@ -2624,6 +2633,21 @@ begin
   InterlockedExchange(FPcmToDsdLowered, Lower + 1);
   LogEvent(ord(alPcmToDsdLowered), HRESULT(Lower));
   Result := True;
+
+  { a next track that was made for the refused rate is made again at the
+    lower one: its reopen would be refused as well }
+  NextName := '';
+  EnterCriticalSection(FLock);
+  try
+    if FNextSource <> nil then
+    begin
+      Conv := TPcmToDsdSource(FNextSource.FindLayer(TPcmToDsdSource));
+      if (Conv <> nil) and (Conv.Multiple > Lower) then NextName := FNextFileName;
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if NextName <> '' then SetNextFile(NextName);
 end;
 
 // The body is CreateSourceFor (shared with PrepareNextSource)
@@ -3128,6 +3152,9 @@ var
   NeedsRecovery     : boolean;
   NeedsRateSwitch   : boolean;
   TimeoutCount      : integer;
+  { the device was started and not stopped since: a Resume between two
+    looks at FPaused must not leave it stopped }
+  Started           : Boolean;
   WaitResult        : TOutputWait;
   LockRetries       : Integer;
   RecoveryStartTick : QWord;   // 0 = not recovering
@@ -3146,6 +3173,9 @@ var
   // The diagnostics of this stream for the log (dropouts,
   // the longest time a buffer took to fill: read, resample, DSP)
   LastDropouts      : Integer;
+  { the damaged frames of the playing file that the log knows of }
+  LastDamaged       : Integer;
+  LastDamagedSource : TAudioSource;
   WorkStartUs       : Int64;
   MaxWorkUs         : Int64;
   BuffersOut        : Int64;
@@ -3203,6 +3233,8 @@ var
 
     FSource     := FNextSource;
     FNextSource := nil;
+    { what is played now: a source made again (a lower DSD rate) is made of it }
+    FFileName   := FNextFileName;
 
     FInputSampleRate  := FNextInputRate;
     FOutputSampleRate := FNextOutputRate;
@@ -3227,6 +3259,7 @@ var
     RetiredSource := FSource;
     FSource       := FNextSource;
     FNextSource   := nil;
+    FFileName     := FNextFileName;
 
     FWasClipped          := False;
     FTrackSwapped        := True;
@@ -3307,6 +3340,20 @@ var
       if OutputNowUs - WorkStartUs > MaxWorkUs then
         MaxWorkUs := OutputNowUs - WorkStartUs;
       WorkStartUs := 0;
+    end;
+    { a damaged part of the file that was just played as silence }
+    if FSource <> LastDamagedSource then
+    begin
+      LastDamagedSource := FSource;
+      LastDamaged := 0;
+    end;
+    N := DamagedFramesOf(FSource);
+    if N < LastDamaged then LastDamaged := 0;     // (another source at the same address)
+    if N > LastDamaged then
+    begin
+      LastDamaged := N;
+      Secs := Round(EnsureRange(FProgressCache, 0.0, 1.0) * FDurationCache);
+      LogEvent64(ord(alDamagedAudio), Int64(Min(N, $FFFFF)) or (Min(Secs, $FFFFF) shl 20));
     end;
     N := Output.DropoutCount;
     if N > LastDropouts then
@@ -3565,6 +3612,8 @@ begin
       NeedsRateSwitch  := False;
       DrainBeforeClose := False;
       LastDropouts     := 0;
+      LastDamaged      := 0;
+      LastDamagedSource := nil;
       InterlockedExchange(FVolatileDropouts, 0);
       WorkStartUs      := 0;
       MaxWorkUs        := 0;
@@ -3688,9 +3737,11 @@ begin
           end;
         else
           begin
-            // oorFailed: a format the device refused when starting, or
-            // anything else (the text names the format that was attempted)
-            // Asked again as a refused format (see there)
+            // oorFailed: anything else than a refused format (exclusive mode
+            // not allowed, access denied, a driver error; the text says what
+            // and names the format that was attempted). Asked again as a
+            // refused format, then reported with that text - the sample rate
+            // question would change the resampler setting for nothing
             if (FormatRetries < FORMAT_RETRIES) and ((not FirstOpen) or InSettle) then
             begin
               Inc(FormatRetries);
@@ -3706,8 +3757,12 @@ begin
               Continue;
             end;
             LogEvent(ord(alWasapiInitFailed), HR);
-            raise EAudioEngineError.CreateTyped(aeSampleRateUnsupported, OpenErrorText,
-              FOutputSampleRate);
+            if HR = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED then
+              raise EAudioEngineError.CreateTyped(aeExclusiveDisabled, OpenErrorText)
+            else if HR = E_ACCESSDENIED then
+              raise EAudioEngineError.CreateTyped(aeAccessDenied, OpenErrorText)
+            else
+              raise EAudioEngineError.CreateTyped(aeAudioFail, OpenErrorText);
           end;
         end;
       end;
@@ -3833,8 +3888,12 @@ begin
 
         // Do not start the device when Pause arrived before the
         // stream started; the pause loop below starts it on Resume.
+        Started := False;
         if (not NeedsRecovery) and (not FPaused) then
+        begin
           Output.Start;
+          Started := True;
+        end;
         TimeoutCount := 0;
         // The driver's tied windows now and 3 s later (a
         // driver may make its windows when the stream runs)
@@ -3846,6 +3905,7 @@ begin
           if FPaused then
           begin
             Output.Stop;
+            Started := False;
             while FPaused and (WaitForSingleObject(FStopEvent, 50) = WAIT_TIMEOUT) do
             begin
               if FSeekRequested then
@@ -3864,7 +3924,10 @@ begin
               Break;
 
             if not FSeekRequested then
+            begin
               Output.Start;
+              Started := True;
+            end;
           end;
 
           if FSeekRequested then
@@ -3881,6 +3944,7 @@ begin
             if DoSeekNow then
             begin
               Output.Stop;
+              Started := False;
               Output.Reset;
               FSource.Seek(LocalSeekPos);
 
@@ -3925,8 +3989,19 @@ begin
 
               // Do not un-pause the device when seeking while paused!
               if not FPaused then
+              begin
                 Output.Start;
+                Started := True;
+              end;
             end;
+          end;
+
+          { paused and resumed again before the device was started (a pause
+            right before the stream began, a Resume during a seek) }
+          if (not Started) and (not FPaused) then
+          begin
+            Output.Start;
+            Started := True;
           end;
 
           // Output.WaitForBuffer (the

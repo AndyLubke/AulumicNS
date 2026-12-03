@@ -60,6 +60,7 @@ type
     FBufSize: Integer;                      // ASIO buffer size (samples; DSD: bits)
     FSampleType: Integer;
     FPostOutput: Boolean;
+    FOutLatencyMs: Cardinal;   // the driver's output latency (0 = not told)
     FChanBufs: array[0..1, 0..1] of Pointer;
     FPeriodBytes: Integer;                  // one period in the play thread's format
     FStage: array of Byte;                  // GetBuffer's buffer
@@ -270,7 +271,12 @@ end;
 
 procedure SampleRateChanged(sRate: ASIOSampleRate); cdecl;
 begin
-  if Active <> nil then Active.FLost := True;
+  if Active = nil then Exit;
+  { a driver may only confirm the rate that was just set: no reason to open
+    the stream again (PCM; in DSD mode the rate is reported in more than one
+    way, so every report counts there) }
+  if (not Active.FNativeDsd) and (sRate > 0) and (Abs(sRate - Active.FReqRate) < 0.5) then Exit;
+  Active.FLost := True;
 end;
 
 function AsioMessage(Selector, Value: LongInt; Msg: Pointer; Opt: PDouble): LongInt; cdecl;
@@ -584,12 +590,13 @@ var
   Unk: IUnknown;
   D: IASIO;
   Fmt: TASIOIoFormat;
-  NIn, NOut, MinS, MaxS, Pref, Gran: LongInt;
+  NIn, NOut, MinS, MaxS, Pref, Gran, InLat, OutLat: LongInt;
   Infos: array[0..1] of TASIOBufferInfo;
   CI: TASIOChannelInfo;
   Name: array[0..127] of AnsiChar;
   C, Periods: Integer;
-  DsdRate: Double;
+  DsdRate, Want, Got: Double;
+  SetFailed: Boolean;
   Parent: Pointer;
 begin
   FResult := oorFailed;
@@ -649,6 +656,7 @@ begin
       end;
     end;
   end;
+  SetFailed := False;
   if FNativeDsd then
   begin
     D.setSampleRate(FReqRate * 16.0);
@@ -661,7 +669,21 @@ begin
       FResultText := SysUtils.Format('The ASIO driver does not support %d Hz.', [FReqRate]);
       Exit;
     end;
-    D.setSampleRate(FReqRate);
+    SetFailed := D.setSampleRate(FReqRate) <> ASE_OK;
+  end;
+  { a driver may refuse the change (its clock locked to an external source,
+    the device held at another rate): the stream would play at the wrong
+    speed. Only when the driver says so itself AND reports another rate: a
+    driver that takes the change may report the new rate a moment later, so
+    its report alone decides nothing. (PCM only: in DSD mode drivers report
+    the rate in more than one way) }
+  Want := FReqRate;
+  Got := 0;
+  if SetFailed and (D.getSampleRate(Got) = ASE_OK) and (Got > 0) and (Abs(Got - Want) > 0.5) then
+  begin
+    FResult := oorFormatUnsupported;
+    FResultText := SysUtils.Format('The ASIO driver runs at %.0f Hz, not at the %.0f Hz asked for.', [Got, Want]);
+    Exit;
   end;
   if D.getBufferSize(MinS, MaxS, Pref, Gran) <> ASE_OK then Pref := 2048;
   FBufSize := Pref;
@@ -702,6 +724,14 @@ begin
   D.getChannelInfo(@CI);
   FSampleType := CI.sampleType;
   FPostOutput := D.outputReady = ASE_OK;
+  { how long a period takes from the driver to the output, for Drain }
+  FOutLatencyMs := 0;
+  if (D.getLatencies(InLat, OutLat) = ASE_OK) and (OutLat > 0) and (FReqRate > 0) then
+  begin
+    if FNativeDsd then FOutLatencyMs := Cardinal((Int64(OutLat) * 1000) div (Int64(FReqRate) * 16))
+    else FOutLatencyMs := Cardinal((Int64(OutLat) * 1000) div FReqRate);
+    if FOutLatencyMs > 200 then FOutLatencyMs := 200;
+  end;
   { the format the play thread delivers: a left aligned 32 bit container }
   FFormat.SampleRate := FReqRate;
   FFormat.Channels := FReqChannels;
@@ -754,8 +784,38 @@ begin
 end;
 
 procedure TAsioOutput.HostStart;
+var
+  C, H, I, K, Frames: Integer;
+  D: PByte;
 begin
   if FDriver = nil then Exit;
+  { both halves silent before the start: a driver that plays a half before
+    its first bufferSwitch would repeat the sound from before a pause or a
+    seek (native DSD: the idle pattern, PCM: zeros) }
+  if FNativeDsd then Frames := FBufSize div 16 else Frames := FBufSize;
+  for C := 0 to FFormat.Channels - 1 do
+    for H := 0 to 1 do
+    begin
+      D := FChanBufs[C, H];
+      if D = nil then Continue;
+      if FNativeDsd then
+        case FSampleType of
+          ASIOSTDSDInt8LSB1: FillChar(D^, Frames * 2, BitRev[$69]);
+          ASIOSTDSDInt8NER8:
+            for I := 0 to Frames * 2 - 1 do
+              for K := 0 to 7 do D[8 * I + K] := ($69 shr (7 - K)) and 1;
+        else
+          FillChar(D^, Frames * 2, $69);
+        end
+      else
+        case FSampleType of
+          ASIOSTInt16LSB: FillChar(D^, Frames * 2, 0);
+          ASIOSTInt24LSB: FillChar(D^, Frames * 3, 0);
+          ASIOSTFloat64LSB: FillChar(D^, Frames * 8, 0);
+        else
+          FillChar(D^, Frames * 4, 0);
+        end;
+    end;
   FStarted := True;
   if Drv(Self).start <> ASE_OK then FLost := True;
 end;
@@ -871,7 +931,11 @@ begin
   StartTick := GetTickCount64;
   while (FRing.Fill > 0) and (GetTickCount64 - StartTick < LimitMs) do
     if WaitForSingleObject(AStopEvent, 2) = WAIT_OBJECT_0 then Exit;
-  WaitForSingleObject(AStopEvent, PeriodMs);
+  { the last period was handed to the driver just now: a driver plays the
+    half it was given one period later, and what it holds takes its output
+    latency to be heard - the stream is closed after that, or the end of the
+    track would be cut }
+  WaitForSingleObject(AStopEvent, 2 * PeriodMs + FOutLatencyMs);
 end;
 
 { The driver thread fades the periods it takes from now on

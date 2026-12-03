@@ -72,6 +72,7 @@ type
     procedure TheTagTakesTheRoomOfTheOldOne;
     procedure AFileWithoutATagGetsOne;
     procedure AnId3v1TagStaysWhereItIs;
+    procedure TheTextOfAnId3v1TagIsCopiedAsItsBytes;
     procedure ASaveWithoutAChangeKeepsEveryByteOfTheSound;
     procedure FilesThatAreNotRewritten;
     procedure ADamagedTagIsRepairedAndPutBack;
@@ -670,6 +671,63 @@ begin
   AssertTrue('The old tag is still the end of the file',
     SameBytes(Before, After, Length(Before) - 128, Length(After) - 128, 128));
   AssertTrue('The sound decodes the same', FnvOf(Decoded(FDir + 'b.mp3')) = MP3_FIXB_HASH);
+end;
+
+// True when the ID3v2 tag at the start of AData holds the bytes of S
+function TagHas(const AData: TBytes; const S: AnsiString): Boolean;
+var
+  I, N: Integer;
+begin
+  Result := False;
+  N := TagBytes(AData);
+  for I := 0 to N - Length(S) do
+    if CompareMem(@AData[I], @S[1], Length(S)) then Exit(True);
+end;
+
+{ A file with only an ID3v1 tag gets an ID3v2 tag at the first save. The
+  fields that were not edited go into it with the bytes they had: text in
+  another code page stays readable for the programs that read it before, a
+  field ends at its first zero byte, and the edited field is written anew. }
+procedure TTestMp3Tags.TheTextOfAnId3v1TagIsCopiedAsItsBytes;
+var
+  After: TBytes;
+  S: AnsiString;
+  R: TTagReader;
+begin
+  S := 'TAG' +
+       #$CA#$E8#$ED#$EE + StringOfChar(#0, 26) +                  // a title in Windows-1251
+       'Abc'#0'stale bytes' + StringOfChar(#0, 15) +             // an artist with bytes behind its end
+       #$93'Quoted'#$94 + StringOfChar(' ', 22) +                 // an album with curly quotes, padded with spaces
+       '1999' + StringOfChar(#0, 30) + #12;
+  AssertEquals(128, Length(S));
+  WriteFileBytes(FDir + 'c.mp3', Joined(FixB, BytesOf(S)));
+
+  R := GetFileTagsObject(FDir + 'c.mp3');
+  try
+    AssertEquals('The artist ends at its zero byte', 'Abc', R.Tags.GetFrameValue('TPE1'));
+    R.Tags.SetFrameValue('TCOM', 'A composer', TID3Frame);
+    AssertTrue('Saved', R.UpdateFile);
+  finally
+    R.Free;
+  end;
+
+  After := ReadFileBytes(FDir + 'c.mp3');
+  AssertTrue('A tag at the start', TagBytes(After) > 10);
+  AssertTrue('The title has its four bytes', TagHas(After, 'TIT2'#0#0#0#5#0#0#0#$CA#$E8#$ED#$EE));
+  AssertFalse('And is not written as other letters', TagHas(After, #$CA#0#$E8#0));
+  AssertTrue('The artist up to its zero byte', TagHas(After, 'TPE1'#0#0#0#4#0#0#0'Abc'));
+  AssertFalse('Nothing from behind it', TagHas(After, 'stale'));
+  AssertTrue('The album with its quotes', TagHas(After, 'TALB'#0#0#0#9#0#0#0#$93'Quoted'#$94));
+  AssertTrue('The year', TagHas(After, 'TYER'#0#0#0#5#0#0#0'1999'));
+
+  R := GetFileTagsObject(FDir + 'c.mp3');
+  try
+    AssertEquals('The edited field', 'A composer', R.Tags.GetFrameValue('TCOM'));
+    AssertEquals('The artist', 'Abc', R.Tags.GetFrameValue('TPE1'));
+    AssertEquals('The year', '1999', R.Tags.GetFrameValue('TYER'));
+  finally
+    R.Free;
+  end;
 end;
 
 procedure TTestMp3Tags.ASaveWithoutAChangeKeepsEveryByteOfTheSound;

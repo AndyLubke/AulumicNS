@@ -84,6 +84,15 @@ type
   end;
   TIntArray = array of Integer;
 
+  { a header text that was split into two lines, for the width and the font
+    (known by its line height) it was split for }
+  TSplitHeader = record
+    Text: string;
+    Width: Integer;
+    LineHeight: Single;
+    L1, L2: string;
+  end;
+
   TPlHeader = record
     First, Count, TotalSec: Integer;   // the entries of the group
     Rating: Integer;                   // the average of its tracks
@@ -120,6 +129,8 @@ type
     FHeaders: array of TPlHeader;
     FHeaderCount: Integer;
     FHeaderOf: array of Integer;       // entry -> header (-1 flat)
+    FSplits: array[0..63] of TSplitHeader;  // the last header texts split in two
+    FSplitNext: Integer;
     FAddsNames: array of Integer;      // per header: tracks whose artist only adds names (-1: not counted; BuildTexts)
     FPlaying: Integer;
     FDemo: Boolean;
@@ -175,6 +186,7 @@ type
     function TrackOf(const E: TPlEntry): TTrackInfo;
     function RatingOf(const E: TPlEntry): Integer;
     function HeaderTextWidth(const S: string): Integer;
+    procedure SplitHeader(const AText: string; AWidth: Integer; ALineHeight: Single; out L1, L2: string);
     function StarsLeft(IsHeader: Boolean): Single;
     function DisplayNumber(E: Integer): string;
     procedure Changed;
@@ -266,6 +278,9 @@ type
     procedure GroupInfo(E: Integer; out Index, Count, TotalSec: Integer);
     function IndexOfFile(const APath: string; Near: Integer = -1): Integer;
     function IndexOfId(AId: Integer): Integer;
+    { removes the entries of these ids (ids that are gone are passed over):
+      the entries a question was about, whatever order they have now }
+    procedure RemoveEntriesById(const AIds: TIntArray);
     { selects the entry; in a collapsed group AOpenGroup opens it, otherwise
       the header is selected }
     procedure SelectEntry(E: Integer; AOpenGroup: Boolean = True; ACenter: Boolean = False);
@@ -1164,20 +1179,29 @@ begin
   Result.Work := E.Work;
 end;
 
-{ the rating of a track by its tags (RowRatingFingerprint) }
-function TPlaylistPane.RatingOf(const E: TPlEntry): Integer;
+{ the statistics keys of an entry, from its tags (RowRatingKeys) }
+procedure EntryRatingKeys(const E: TPlEntry; out APrimary, AFallback: string);
 var
   Row: TTrackNodeData;
-  P: PUserTrackStats;
 begin
-  Result := 0;
-  if UserStatsManager = nil then Exit;
   Row := Default(TTrackNodeData);
   Row.Title := E.Title;
   Row.Artist := E.Artist;
   Row.AlbumArtist := E.AlbumArtist;
   Row.Album := E.Album;
-  P := UserStatsManager.PeekStats(RowRatingFingerprint(Row));
+  RowRatingKeys(Row, APrimary, AFallback);
+end;
+
+{ the rating of a track by its tags }
+function TPlaylistPane.RatingOf(const E: TPlEntry): Integer;
+var
+  Primary, Fallback: string;
+  P: PUserTrackStats;
+begin
+  Result := 0;
+  if UserStatsManager = nil then Exit;
+  EntryRatingKeys(E, Primary, Fallback);
+  P := UserStatsManager.PeekStatsOf(Primary, Fallback);
   if P <> nil then Result := EnsureRange(P^.Rating, 0, 5);
 end;
 
@@ -1439,7 +1463,10 @@ begin
   if PlayingId <> 0 then FPlaying := IndexOfId(PlayingId);
   RenumberSeq;
   Rebuild;
-  for I := 0 to NM - 1 do List.Selected[RowOfEntry(At + I)] := True;
+  { the moved entries are At .. At + NM - 1: one walk over the rows }
+  for I := 0 to List.RowCount - 1 do
+    if (List.Kind[I] = rkItem) and (List.Data[I] >= At) and (List.Data[I] < At + NM) then
+      List.Selected[I] := True;
   Changed;
 end;
 
@@ -1584,10 +1611,21 @@ begin
   else Result := 0;
 end;
 
+{ the fields of an entry that come from the library's record }
+function SameTrackTags(const A, B: TPlEntry): Boolean;
+begin
+  Result := (A.FilePath = B.FilePath) and (A.Title = B.Title) and (A.Artist = B.Artist) and
+    (A.AlbumArtist = B.AlbumArtist) and (A.Album = B.Album) and (A.Genre = B.Genre) and
+    (A.Work = B.Work) and (A.Year = B.Year) and (A.TrackNum = B.TrackNum) and
+    (A.DiscNum = B.DiscNum) and (A.DurationStr = B.DurationStr) and (A.DateStr = B.DateStr) and
+    (A.SampleRate = B.SampleRate) and (A.BitDepth = B.BitDepth);
+end;
+
 procedure TPlaylistPane.SyncWithLibrary;
 var
   I, Id, Sq: Integer;
   T: TTrackInfo;
+  E: TPlEntry;
   Changes: Boolean;
 begin
   if not Assigned(FOnLookup) or FDemo then Exit;
@@ -1598,11 +1636,14 @@ begin
       KeepWindowAlive;
       Id := FEntries[I].Id;
       Sq := FEntries[I].Seq;
-      FEntries[I] := EntryFromTrack(T);
+      E := EntryFromTrack(T);
+      { only a tag that is not as it was makes the playlist changed (saved,
+        its play queue built again) }
+      if not SameTrackTags(E, FEntries[I]) then Changes := True;
+      FEntries[I] := E;
       FEntries[I].WorkKnown := True;
       FEntries[I].Id := Id;
       FEntries[I].Seq := Sq;
-      Changes := True;
     end;
   { the tags a sort goes by may have changed }
   RebuildKeepingSelection(True);
@@ -1712,20 +1753,14 @@ end;
 procedure TPlaylistPane.RateEntries(const Idx: TIntArray; ARating: Integer);
 var
   I: Integer;
-  Rw: TTrackNodeData;
-  Fp: string;
+  Fp, Fallback: string;
 begin
   if (UserStatsManager = nil) or FDemo then Exit;
   for I := 0 to High(Idx) do
   begin
     if (Idx[I] < 0) or (Idx[I] >= FCount) then Continue;
-    Rw := Default(TTrackNodeData);
-    Rw.Title := FEntries[Idx[I]].Title;
-    Rw.Artist := FEntries[Idx[I]].Artist;
-    Rw.AlbumArtist := FEntries[Idx[I]].AlbumArtist;
-    Rw.Album := FEntries[Idx[I]].Album;
-    Fp := RowRatingFingerprint(Rw);
-    if Fp <> '' then UserStatsManager.SetRating(Fp, EnsureRange(ARating, 0, 5));
+    EntryRatingKeys(FEntries[Idx[I]], Fp, Fallback);
+    if Fp <> '' then UserStatsManager.SetRatingOf(Fp, Fallback, EnsureRange(ARating, 0, 5));
   end;
   RefreshRatings;
 end;
@@ -2096,6 +2131,31 @@ end;
 function TPlaylistPane.HeaderTextWidth(const S: string): Integer;
 begin
   Result := Round(TextWidth(S, UIFont(List.TextSize + 1, True)));
+end;
+
+{ The two lines of a header that does not fit one. Finding them measures the
+  text many times (at every separator, and once per letter cut off), and a
+  header is painted again at every scroll step: the result is kept. }
+procedure TPlaylistPane.SplitHeader(const AText: string; AWidth: Integer; ALineHeight: Single;
+  out L1, L2: string);
+var
+  I: Integer;
+begin
+  for I := 0 to High(FSplits) do
+    if (FSplits[I].Width = AWidth) and (FSplits[I].LineHeight = ALineHeight) and
+       (FSplits[I].Text = AText) then
+    begin
+      L1 := FSplits[I].L1;
+      L2 := FSplits[I].L2;
+      Exit;
+    end;
+  SplitHeaderIntoTwoLines(AText, AWidth, @HeaderTextWidth, L1, L2);
+  FSplits[FSplitNext].Text       := AText;
+  FSplits[FSplitNext].Width      := AWidth;
+  FSplits[FSplitNext].LineHeight := ALineHeight;
+  FSplits[FSplitNext].L1         := L1;
+  FSplits[FSplitNext].L2         := L2;
+  FSplitNext := (FSplitNext + 1) mod Length(FSplits);
 end;
 
 { the texts of the headers and the tracks (the formats with the library's
@@ -2625,12 +2685,17 @@ end;
   for the same size, so a new size is noticed by the first one - before any
   kept picture was drawn in that paint - and the kept ones are let go. }
 function TPlaylistPane.ThumbOf(const H: TPlHeader; APixels: Integer): TGfxBitmap;
+const
+  { thumbnails kept at most; scrolling through thousands of albums would
+    otherwise keep each one (64 KB and more, and its copy on the graphics
+    card). A screen shows a few dozen headers, which are read again }
+  MAX_KEPT_THUMBS = 400;
 var
   Hash, F: string;
   Idx, Px: Integer;
 begin
   Px := EnsureRange(((APixels + 63) div 64) * 64, 64, CACHE_THUMB_SIZE);
-  if Px <> FThumbPx then
+  if (Px <> FThumbPx) or (FThumbs.Count >= MAX_KEPT_THUMBS) then
   begin
     for Idx := 0 to FThumbs.Count - 1 do
       if FThumbs.Objects[Idx] <> nil then DisposeBitmap(TGfxBitmap(FThumbs.Objects[Idx]));
@@ -2736,7 +2801,7 @@ begin
       Exit;
     end;
     HF := UIFont(List.TextSize + 1, True);
-    SplitHeaderIntoTwoLines(Hdr.Text, Round(TW), @HeaderTextWidth, L1, L2);
+    SplitHeader(Hdr.Text, Round(TW), HF.LineHeight, L1, L2);
     if L2 = '' then
       G.Text(L1, TX, Y, TW, H, HF, clAccentText, 0, 1)
     else
@@ -2822,8 +2887,7 @@ var
   IsHeader: Boolean;
   StarW, Clicked, Cur, I, Hd, E: Integer;
   Rr: Integer;
-  Fp: string;
-  Rw: TTrackNodeData;
+  Fp, Fallback: string;
   RowR: TRect;
 begin
   IsHeader := List.Kind[Row] = rkHeader;
@@ -2863,13 +2927,8 @@ begin
     end
     else if I <> List.Data[Row] then Continue;
     E := I;
-    Rw := Default(TTrackNodeData);
-    Rw.Title := FEntries[E].Title;
-    Rw.Artist := FEntries[E].Artist;
-    Rw.AlbumArtist := FEntries[E].AlbumArtist;
-    Rw.Album := FEntries[E].Album;
-    Fp := RowRatingFingerprint(Rw);
-    if Fp <> '' then UserStatsManager.SetRating(Fp, Rr);
+    EntryRatingKeys(FEntries[E], Fp, Fallback);
+    if Fp <> '' then UserStatsManager.SetRatingOf(Fp, Fallback, Rr);
   end;
   RefreshRatings;
 end;
@@ -2978,6 +3037,49 @@ begin
   for I := 0 to FCount - 1 do
     if SameText(FEntries[I].FilePath, APath) then Exit(I);
   Result := -1;
+end;
+
+procedure TPlaylistPane.RemoveEntriesById(const AIds: TIntArray);
+var
+  Sorted, Idx: TIntArray;
+  I, N, Lo, Hi, M: Integer;
+begin
+  if Length(AIds) = 0 then Exit;
+  Sorted := Copy(AIds);
+  { insertion sort: a handful of ids as a rule }
+  for I := 1 to High(Sorted) do
+  begin
+    M := Sorted[I];
+    N := I - 1;
+    while (N >= 0) and (Sorted[N] > M) do
+    begin
+      Sorted[N + 1] := Sorted[N];
+      Dec(N);
+    end;
+    Sorted[N + 1] := M;
+  end;
+  Idx := nil;
+  SetLength(Idx, FCount);
+  N := 0;
+  for I := 0 to FCount - 1 do
+  begin
+    Lo := 0;
+    Hi := High(Sorted);
+    while Lo <= Hi do
+    begin
+      M := (Lo + Hi) div 2;
+      if Sorted[M] = FEntries[I].Id then
+      begin
+        Idx[N] := I;
+        Inc(N);
+        Break;
+      end
+      else if Sorted[M] < FEntries[I].Id then Lo := M + 1
+      else Hi := M - 1;
+    end;
+  end;
+  SetLength(Idx, N);
+  if N > 0 then RemoveEntries(Idx);
 end;
 
 function TPlaylistPane.IndexOfId(AId: Integer): Integer;

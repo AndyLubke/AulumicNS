@@ -654,6 +654,8 @@ begin
       Job^.ReplayGain.AlbumGain := R^.AlbumGain;
       Job^.ReplayGain.AlbumPeak := R^.AlbumPeak;
       Job^.ReplayGain.TrackOnly := R^.Status = rsTrackOnly;
+      Job^.ReplayGain.ExpectTime := R^.FileTime;
+      Job^.ReplayGain.ExpectSize := R^.FileSize;
       Batch.Add(Job);
     end;
     if Batch.Count > 0 then

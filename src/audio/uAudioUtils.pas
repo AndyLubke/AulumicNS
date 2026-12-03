@@ -136,6 +136,10 @@ function IsAulLinkFile(const FileName: string): boolean; inline;
 // Make a friendly shortened name of the Windows WASAPI Audio Device Name
 function CleanDeviceName(const OriginalString: string): string;
 
+// The lines of a .aullink file as they are (UTF-8), also below a long
+// folder. False when the file is not there or cannot be read.
+function ReadAulLinkLines(const AulLinkPath: string; ALines: TStrings): Boolean;
+
 // Parse paths in a Aullink file. ACheckExists = False also keeps targets that
 // cannot be reached right now (the library scanner stores all of them).
 // False when the file could not be read.
@@ -318,6 +322,26 @@ begin
   end;
 end;
 
+function ReadAulLinkLines(const AulLinkPath: string; ALines: TStrings): Boolean;
+var
+  S: TStream;
+begin
+  Result := False;
+  ALines.Clear;
+  if not AuFileExists(AulLinkPath) then Exit;
+  try
+    S := AuOpenFile(AulLinkPath, fmOpenRead or fmShareDenyWrite);
+    try
+      ALines.LoadFromStream(S, TEncoding.UTF8);
+    finally
+      S.Free;
+    end;
+    Result := True;
+  except
+    ALines.Clear;
+  end;
+end;
+
 function ParseAulLinkFile(const AulLinkPath: string; OutPaths: TStringList;
   ACheckExists: Boolean): Boolean;
 var
@@ -326,13 +350,14 @@ var
   TargetPath: string;
 begin
   Result := False;
-  if (not Assigned(OutPaths)) or (not FileExists(LongPath(AulLinkPath))) then
+  if not Assigned(OutPaths) then
     Exit;
 
   LinkLines := TStringList.Create;
   try
     try
-      LinkLines.LoadFromFile(AulLinkPath, TEncoding.UTF8);
+      if not ReadAulLinkLines(AulLinkPath, LinkLines) then
+        Exit;
       Result := True;
       for I := 0 to LinkLines.Count - 1 do
       begin

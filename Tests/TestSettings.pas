@@ -27,7 +27,7 @@ unit TestSettings;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, uSettingsManager, AuPrefs, TestHelpers;
+  Classes, SysUtils, IniFiles, fpcunit, testregistry, uSettingsManager, AuPrefs, TestHelpers;
 
 type
   TTestLastFmKeyFile = class(TTestCase)
@@ -45,6 +45,19 @@ type
     procedure WhatIsNoKeyGivesNone;
     procedure AMissingFileGivesNone;
     procedure AnOversizedFileGivesNone;
+    procedure ASettingsFileInUseIsNotReplacedByItsBackup;
+  end;
+
+  { What a save of the settings file answers when the file cannot be replaced }
+  TTestSettingsStore = class(TTestCase)
+  private
+    FDir: string;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure ASaveThatFailsSaysSoAndWhy;
+    procedure TheFileIsReadAgainAfterWaitingForAnotherCopy;
   end;
 
   TTestWindowFit = class(TTestCase)
@@ -247,9 +260,132 @@ begin
   AssertEquals('', ReadLastFmKeyFile(FDir + 'NoSuchFile.txt'));
 end;
 
+{ The backup takes the place of a settings file that is missing or damaged -
+  not of one that another program holds open at the start }
+procedure TTestLastFmKeyFile.ASettingsFileInUseIsNotReplacedByItsBackup;
+var
+  Ini, Bak: string;
+  Hold: TFileStream;
+  SL: TStringList;
+begin
+  Ini := FDir + 'Settings.ini';
+  Bak := Ini + '.bak';
+  SL := TStringList.Create;
+  try
+    SL.Add('[Window]');
+    SL.Add('Left=10');
+    SL.SaveToFile(Ini);
+    SL.SaveToFile(Bak);
+  finally
+    SL.Free;
+  end;
+  AssertFalse('A good file needs no backup', IniNeedsItsBackup(Ini, Bak));
+  Hold := TFileStream.Create(Ini, fmOpenRead or fmShareExclusive);
+  try
+    AssertFalse('A file in use is not a damaged file', IniNeedsItsBackup(Ini, Bak));
+  finally
+    Hold.Free;
+  end;
+  Hold := TFileStream.Create(Ini, fmCreate);    // emptied, as by a crash
+  Hold.Free;
+  AssertTrue('An empty file is replaced', IniNeedsItsBackup(Ini, Bak));
+  DeleteFile(Ini);
+  AssertTrue('A missing file is replaced', IniNeedsItsBackup(Ini, Bak));
+  DeleteFile(Bak);
+  AssertFalse('Nothing to take without a backup', IniNeedsItsBackup(Ini, Bak));
+end;
+
 procedure TTestLastFmKeyFile.AnOversizedFileGivesNone;
 begin
   AssertEquals('', KeyOf(SAMPLE_KEY + #13#10 + StringOfChar('x', 5000)));
+end;
+
+{ ---- the settings file ---- }
+
+procedure TTestSettingsStore.SetUp;
+begin
+  FDir := CreateTestDir;
+end;
+
+procedure TTestSettingsStore.TearDown;
+begin
+  RemoveTestTree(FDir);
+end;
+
+{ The settings file is read-only (copied back from a backup medium): the save
+  answers that it failed, with the reason, and leaves the file as it was. With
+  the file writable again the same save puts the value into it }
+procedure TTestSettingsStore.ASaveThatFailsSaysSoAndWhy;
+var
+  Ini, Seen: TMemIniFile;
+  F, Err: string;
+begin
+  F := FDir + 'Settings.ini';
+  Ini := TMemIniFile.Create(F);
+  try
+    Ini.WriteInteger('Window', 'Left', 10);
+    AssertTrue('A first save', SaveIniAtomic(Ini, F, Err));
+    AssertEquals('Without a reason', '', Err);
+    AssertTrue(FileSetAttr(F, faReadOnly) = 0);
+    Ini.WriteInteger('Window', 'Left', 20);
+    AssertFalse('The save says that it failed', SaveIniAtomic(Ini, F, Err));
+    AssertTrue('With a reason', Err <> '');
+    AssertFalse('No temporary file is left', FileExists(F + '.tmp'));
+    Seen := TMemIniFile.Create(F);
+    try
+      AssertEquals('The file is as it was', 10, Seen.ReadInteger('Window', 'Left', 0));
+    finally
+      Seen.Free;
+    end;
+    FileSetAttr(F, 0);
+    AssertTrue('Writable again: saved', SaveIniAtomic(Ini, F, Err));
+    Seen := TMemIniFile.Create(F);
+    try
+      AssertEquals('The value is in the file', 20, Seen.ReadInteger('Window', 'Left', 0));
+    finally
+      Seen.Free;
+    end;
+  finally
+    Ini.Free;
+  end;
+end;
+
+{ A start reads the settings file, then waits for a copy that is closing; that
+  copy saves its settings while it closes. What the waiting start loads must be
+  what the file holds then - or it would write the older settings back at its
+  own end }
+procedure TTestSettingsStore.TheFileIsReadAgainAfterWaitingForAnotherCopy;
+var
+  Waiting: TAppSettings;
+  Ini: TMemIniFile;
+  F, Err: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  Ini := TMemIniFile.Create(F);
+  try
+    Ini.WriteInteger('UI', 'ThemeMode', 1);
+    AssertTrue(SaveIniAtomic(Ini, F, Err));
+    Waiting := TAppSettings.CreateFor(F);
+    try
+      Waiting.Load;
+      AssertEquals('As the file was', 1, Waiting.Data.ThemeMode);
+      { the closing copy saves }
+      Ini.WriteInteger('UI', 'ThemeMode', 2);
+      AssertTrue(SaveIniAtomic(Ini, F, Err));
+      Waiting.ReadFileAgain;
+      Waiting.Load;
+      AssertEquals('As the file is now', 2, Waiting.Data.ThemeMode);
+      { a file that is gone meanwhile comes back from its backup, as at a start }
+      AssertTrue(SysUtils.DeleteFile(F));
+      Waiting.ReadFileAgain;
+      Waiting.Load;
+      AssertEquals('From the backup', 1, Waiting.Data.ThemeMode);
+    finally
+      Waiting.Free;
+    end;
+  finally
+    Ini.Free;
+  end;
 end;
 
 { ---- window positions ---- }
@@ -321,5 +457,6 @@ initialization
   RegisterTest(TTestSettingsDefaults);
   RegisterTest(TTestWindowFit);
   RegisterTest(TTestLastFmKeyFile);
+  RegisterTest(TTestSettingsStore);
 
 end.

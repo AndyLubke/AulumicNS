@@ -78,6 +78,11 @@ type
     // Holds the completed scanner thread for deferred destruction
     // outside its own OnTerminate (Synchronize) handler
     FFinishedScanner  : TLibraryScannerThread;
+    // A scanner that had not ended when StopScan's wait was over (blocked by
+    // a drive that does not answer). It still uses the lock and the records,
+    // so they stay until it has ended; see ScannerLeftBehind and Destroy.
+    FAsideScanner     : TLibraryScannerThread;
+    FScanStopWaitMs   : Cardinal;
     // Against a deadlock: the scanner whose OnTerminate (Synchronize) is
     // currently executing. CleanupFinishedScanner must never WaitFor this thread,
     // because it cannot exit until HandleScannerFinished returns.
@@ -102,6 +107,14 @@ type
     FIsDirty            : boolean;
     // Prevents overwriting a valid database file if LoadDatabase failed
     FDatabaseLoadFailed : boolean;
+    // The database file is there and could not be opened (another program
+    // holds it): nothing is written, neither the file nor its journal
+    FDatabaseInUse      : boolean;
+    // The last snapshot could not be written, why, and the tick before which
+    // the size of the journal starts no new one
+    FSnapshotFailed     : boolean;
+    FSnapshotError      : string;
+    FSnapshotRetryAt    : QWord;
     // True when the last scan skipped a library folder that was
     // not reachable (at the start or during the scan); read in OnScanDone
     FLastScanHadUnavailableRoots : boolean;
@@ -124,7 +137,8 @@ type
     procedure JournalTrack(Track: PTrackInfo);
     function  BuildSnapshotBody: TBytes;
     procedure ReadSnapshotBody(const ABody: TBytes);
-    function  ApplyJournal: Integer;
+    function  ApplyJournal(AAtStart: Boolean = True): Integer;
+    function  ReadUnreadJournal: Boolean;
     procedure ClearCaches;
     procedure ValidateCaches;
     procedure ClearFolderIndex;
@@ -189,6 +203,10 @@ type
 
     procedure StartScan(FullRebuild: boolean = False);
     procedure StopScan;
+    // True while a scanner that StopScan gave up waiting for is still running
+    function  ScannerLeftBehind: Boolean;
+    // How long StopScan waits for the scanner (SCAN_STOP_WAIT_MS)
+    property  ScanStopWaitMs: Cardinal read FScanStopWaitMs write FScanStopWaitMs;
     // AulumicNS is closing: no new scan may start any more (e.g. a
     // queued scan dispatched while the teardown waits for a worker thread)
     procedure BeginShutdown;
@@ -284,6 +302,9 @@ type
     function  ClearReplayGainForAlbums(AAlbums: TStrings): Integer;
 
     function ToggleAlbumFavorite(const AAlbumArtist, AAlbum, ATitle: string): Boolean;
+    // The two statistics keys of a library track (AFallback '' when the
+    // artist gives no other key). False when the track is not in the library.
+    function TrackStatsKeys(const APath: string; out APrimary, AFallback: string): Boolean;
 
     property OnDatabaseChanged: TNotifyEvent read FOnDatabaseChanged write FOnDatabaseChanged;
 
@@ -306,6 +327,20 @@ type
     // tracks are not known until it is rebuilt. Never for an empty library.
     function NeedsRebuildForWorks: Boolean;
     property IsDirty: Boolean read FIsDirty write FIsDirty;
+    // The database file could not be opened by LoadDatabase because another
+    // program holds it. The library is empty and saves nothing until
+    // LoadDatabase has read the file.
+    property DatabaseInUse: Boolean read FDatabaseInUse;
+    property DatabaseFile: string read FDatabaseFile;
+    // Something is not on the disk as it should be: the last snapshot could
+    // not be written (what is not journaled - the folders, a scan's result -
+    // is then in memory only), or a change since the last snapshot could not
+    // be journaled. Over with the next snapshot that is written. A library
+    // that writes nothing because its file was in use at the start
+    // (DatabaseInUse) has not failed.
+    function SaveFailed: Boolean;
+    // Why, as the system said it ('' when nothing has failed)
+    function SaveError: string;
     property LastScanHadUnavailableRoots: Boolean read FLastScanHadUnavailableRoots;
 
     // Tracks in FolderDir and all folders below it (copies, library order)
@@ -318,10 +353,32 @@ type
 // without an album tag the folder alone. Letters count without their case.
 function AlbumKeyOf(const ATrack: TTrackInfo): string;
 
+type
+  TSessionEndStep = procedure of object;
+
+{ The last saves when Windows ends the session: after this the process may be
+  ended at any moment. ACountPlay counts the track that is playing. }
+procedure SaveAtSessionEnd(ACountPlay: TSessionEndStep; ALibrary: TLibraryManager;
+  AStats: TUserStatsManager);
+
+{ The album of a track for a ReplayGain scan: its folder, album artist and
+  album, trimmed and in lower case. A record whose file has no album artist
+  tag carries its artist in that place, so an album artist that only repeats
+  the artist does not count as one: such a track belongs to the album of its
+  folder and album name - or, when AAlbumArtists (filled by
+  NoteReplayGainAlbumArtist) knows that other tracks of that folder and album
+  name it as their album artist, to that album. }
+function ReplayGainAlbumKey(const ATrack: TTrackInfo; AAlbumArtists: TStrings = nil): string;
+{ Adds the track's album to AAlbumArtists (a sorted list without duplicates)
+  when its album artist is not just its artist }
+procedure NoteReplayGainAlbumArtist(const ATrack: TTrackInfo; AAlbumArtists: TStrings);
+{ An empty list for NoteReplayGainAlbumArtist }
+function NewReplayGainAlbumArtists: TStringList;
+
 implementation
 
 uses
-  Windows, forms, contnrs, uAppStrings, uAppConsts, uEngineStateManager, uAudioUtils,
+  Windows, forms, contnrs, uAppStrings, uAppConsts, uEngineStateManager, uAudioUtils, uDriveKeepAlive,
   uMetaUtils, uOSUtils, AuLog, LazUTF8,
   uLibraryQuery;     // EvaluateTrack (auto-playlist filter)
 
@@ -339,6 +396,9 @@ const
   { the block of the works behind the tracks of a snapshot ('WRK1') }
   WORKS_BLOCK_MAGIC          = $314B5257;
   WORKS_BLOCK_COMPLETE       = 1;      // its flag: every file was read for its work
+  { how long StopScan waits for the scanner: it looks at Terminated between
+    two files, so only one that is blocked by its drive takes longer }
+  SCAN_STOP_WAIT_MS          = 3000;
 
 { TNameSet }
 
@@ -354,7 +414,9 @@ type
     FSeen : TFPDataHashTable;
     FNames: TStringList;
   public
-    constructor Create;
+    // AExpected: about how many different names will come (the table is made
+    // that large; more names only make its chains longer)
+    constructor Create(AExpected: Integer);
     destructor Destroy; override;
     procedure Note(const S: string);
     // The ';'-separated items of ARaw, trimmed, empty ones left out. False:
@@ -364,10 +426,10 @@ type
     procedure AddTo(AList: TStrings);
   end;
 
-constructor TNameSet.Create;
+constructor TNameSet.Create(AExpected: Integer);
 begin
   inherited Create;
-  FSeen  := TFPDataHashTable.Create;
+  FSeen  := TFPDataHashTable.CreateWith(Max(389, AExpected), @RSHash);
   FNames := TStringList.Create;
 end;
 
@@ -532,6 +594,8 @@ begin
   FIsDirty                             := False;
   FDatabaseLoadFailed                  := False;
   FFinishedScanner                     := nil;
+  FAsideScanner                        := nil;
+  FScanStopWaitMs                      := SCAN_STOP_WAIT_MS;
   FTerminatingScanner                  := nil;
 
   FScanFolders                         := TStringList.Create;
@@ -634,9 +698,18 @@ begin
   FLinksChangedDuringScan.Free;
   FUnavailableRoots.Free;
   FJournal.Free;
-  FCriticalSection.Free;
   FScanFolders.Free;
   FUpdatedDuringScan.Free;
+
+  { a scanner that is still blocked by its drive uses the lock and the
+    records when the drive answers: they stay (the program is about to end,
+    and Windows takes them back) }
+  if ScannerLeftBehind then
+  begin
+    inherited Destroy;
+    Exit;
+  end;
+  FCriticalSection.Free;
 
   if Assigned(FTracks) then
   begin
@@ -835,9 +908,50 @@ begin
   end;
 end;
 
+function RGKeyParts(const ATrack: TTrackInfo; out AFolder, AArtist, AAlbumArtist, AAlbum: string): Boolean;
+begin
+  AFolder      := LowerCase(Trim(ExtractFileDir(ATrack.FilePath)));
+  AArtist      := LowerCase(Trim(ATrack.Artist));
+  AAlbumArtist := LowerCase(Trim(ATrack.AlbumArtist));
+  AAlbum       := LowerCase(Trim(ATrack.Album));
+  // True: the album artist says more than the artist does
+  Result := (AAlbumArtist <> '') and (AAlbumArtist <> AArtist);
+end;
+
+function NewReplayGainAlbumArtists: TStringList;
+begin
+  Result               := TStringList.Create;
+  Result.Sorted        := True;
+  Result.Duplicates    := dupIgnore;
+  Result.CaseSensitive := True;
+  Result.UseLocale     := False;
+end;
+
+procedure NoteReplayGainAlbumArtist(const ATrack: TTrackInfo; AAlbumArtists: TStrings);
+var
+  Folder, Artist, AlbumArtist, Album: string;
+begin
+  if RGKeyParts(ATrack, Folder, Artist, AlbumArtist, Album) then
+    AAlbumArtists.Add(Folder + '|' + AlbumArtist + '|' + Album);
+end;
+
+function ReplayGainAlbumKey(const ATrack: TTrackInfo; AAlbumArtists: TStrings): string;
+var
+  Folder, Artist, AlbumArtist, Album: string;
+begin
+  if RGKeyParts(ATrack, Folder, Artist, AlbumArtist, Album) then
+    Exit(Folder + '|' + AlbumArtist + '|' + Album);
+  Result := Folder + '|' + AlbumArtist + '|' + Album;
+  // the tracks of an album artist who is also their artist stay with the
+  // tracks that name the same album artist beside a guest
+  if Assigned(AAlbumArtists) and (AlbumArtist <> '') and (AAlbumArtists.IndexOf(Result) >= 0) then
+    Exit;
+  Result := Folder + '||' + Album;
+end;
+
 procedure TLibraryManager.GetDistinctAlbumBuckets(out AlbumBuckets: TList; out TotalMissingGain: Integer);
 var
-  Dict: TStringList;
+  Dict, Named: TStringList;
   I, Idx: Integer;
   Track: PTrackInfo;
   Hash: string;
@@ -846,6 +960,7 @@ begin
   TotalMissingGain := 0;
   AlbumBuckets     := TList.Create;
   Dict             := TStringList.Create;
+  Named            := NewReplayGainAlbumArtists;
 
   FCriticalSection.Enter;
   try
@@ -855,15 +970,18 @@ begin
       Dict.CaseSensitive := False;
       Dict.UseLocale     := False; // internal lookup list (never displayed)
 
+      // the albums that have an album artist of their own
+      for I := 0 to FTracks.Count - 1 do
+        if Assigned(FTracks[I]) then
+          NoteReplayGainAlbumArtist(PTrackInfo(FTracks[I])^, Named);
+
       for I := 0 to FTracks.Count - 1 do
       begin
         Track := PTrackInfo(FTracks[I]);
         if not Assigned(Track) then
           Continue;
 
-        Hash := LowerCase(Trim(ExtractFileDir(Track^.FilePath)) + '|' +
-                          Trim(Track^.AlbumArtist) + '|' +
-                          Trim(Track^.Album));
+        Hash := ReplayGainAlbumKey(Track^, Named);
 
         Idx := Dict.IndexOf(Hash);
         if Idx < 0 then
@@ -896,6 +1014,7 @@ begin
   finally
     FCriticalSection.Leave;
     Dict.Free;
+    Named.Free;
   end;
 end;
 
@@ -1007,14 +1126,16 @@ begin
   if Length(Trim(Query)) < 3 then
     Exit;
 
-  CleanQuery  := LowerCase(StripAccents(Query));
+  CleanQuery  := SearchForm(Query);
   CleanTokens := TStringList.Create;
   GetTokens(CleanQuery, CleanTokens);
 
-  Artists := TNameSet.Create;
-  Albums  := TNameSet.Create;
-  Genres  := TNameSet.Create;
-  Folders := TNameSet.Create;
+  { a search runs at every letter typed: the sets are sized by the library,
+    not by the largest one there could be }
+  Artists := TNameSet.Create(FTracks.Count div 8);
+  Albums  := TNameSet.Create(FTracks.Count div 8);
+  Genres  := TNameSet.Create(1024);
+  Folders := TNameSet.Create(FTracks.Count div 8);
 
   try
     FCriticalSection.Enter;
@@ -1266,24 +1387,22 @@ begin
   T.FallbackFingerprint := '';
   if Assigned(UserStatsManager) then
   begin
-    T.PrimaryFingerprint := UserStatsManager.GenerateFingerprintFromClean(
-      T.CleanAlbumArtist, T.CleanAlbum, T.CleanTitle);
-    if T.CleanAlbumArtist <> T.CleanArtist then
-      T.FallbackFingerprint := UserStatsManager.GenerateFingerprintFromClean(
-        T.CleanArtist, T.CleanAlbum, T.CleanTitle);
+    UserStatsManager.TrackFingerprints(T.Artist, T.AlbumArtist, T.Album, T.Title,
+      T.CleanArtist, T.CleanAlbumArtist, T.CleanAlbum, T.CleanTitle,
+      T.PrimaryFingerprint, T.FallbackFingerprint);
   end;
 end;
 
 procedure PrepareDerived(var T: TTrackInfo);
 begin
-  T.CleanTitle       := LowerCase(StripAccents(T.Title));
-  T.CleanArtist      := LowerCase(StripAccents(T.Artist));
-  T.CleanAlbumArtist := LowerCase(StripAccents(T.AlbumArtist));
-  T.CleanAlbum       := LowerCase(StripAccents(T.Album));
-  T.CleanGenre       := LowerCase(StripAccents(T.Genre));
-  T.CleanComposer    := LowerCase(StripAccents(T.Composer));
-  T.CleanPerformer   := LowerCase(StripAccents(T.Performer));
-  T.CleanFolder      := LowerCase(StripAccents(T.FolderDir));
+  T.CleanTitle       := SearchForm(T.Title);
+  T.CleanArtist      := SearchForm(T.Artist);
+  T.CleanAlbumArtist := SearchForm(T.AlbumArtist);
+  T.CleanAlbum       := SearchForm(T.Album);
+  T.CleanGenre       := SearchForm(T.Genre);
+  T.CleanComposer    := SearchForm(T.Composer);
+  T.CleanPerformer   := SearchForm(T.Performer);
+  T.CleanFolder      := SearchForm(T.FolderDir);
   FinishDerived(T);
 end;
 
@@ -1299,17 +1418,17 @@ type
 function PooledClean(const ASource: string; AId: Cardinal; var ACache: TCleanCache): string;
 begin
   if (AId = 0) or (ASource = '') then
-    Exit(LowerCase(StripAccents(ASource)));
+    Exit(SearchForm(ASource));
   if AId >= Cardinal(Length(ACache)) then
     SetLength(ACache, Max(Integer(AId) + 1, Length(ACache) * 2));
-  if ACache[AId] = '' then ACache[AId] := LowerCase(StripAccents(ASource));
+  if ACache[AId] = '' then ACache[AId] := SearchForm(ASource);
   Result := ACache[AId];
 end;
 
 { PrepareDerived for a record whose texts came from the pool (AIds) }
 procedure PrepareDerivedPooled(var T: TTrackInfo; const AIds: TTrackTextIds; var ACache: TCleanCache);
 begin
-  T.CleanTitle       := LowerCase(StripAccents(T.Title));
+  T.CleanTitle       := SearchForm(T.Title);
   T.CleanFolder      := PooledClean(T.FolderDir,   AIds[0], ACache);
   T.CleanArtist      := PooledClean(T.Artist,      AIds[2], ACache);
   T.CleanAlbumArtist := PooledClean(T.AlbumArtist, AIds[3], ACache);
@@ -1525,8 +1644,10 @@ begin
 end;
 
 { the journal of the current snapshot, over the loaded records; the track
-  dictionary must be built. Returns the number of records applied. }
-function TLibraryManager.ApplyJournal: Integer;
+  dictionary must be built. Returns the number of records applied.
+  AAtStart: the journals kept aside first, and the journal's file given half
+  a second to become free; else one try of the journal alone. }
+function TLibraryManager.ApplyJournal(AAtStart: Boolean): Integer;
 var
   Payloads: TList;
   I, K, Idx: Integer;
@@ -1537,7 +1658,13 @@ begin
   Result := 0;
   Payloads := TList.Create;
   try
-    FJournal.Replay(FGeneration, Payloads);
+    if AAtStart then
+    begin
+      FJournal.ReplayAside(FGeneration, Payloads);
+      FJournal.Replay(FGeneration, Payloads);
+    end
+    else
+      FJournal.Replay(FGeneration, Payloads, 1);
     for I := 0 to Payloads.Count - 1 do
     begin
       R := TDbReader.Create(PDbPayload(Payloads[I])^.Data);
@@ -1579,13 +1706,38 @@ begin
   end;
 end;
 
+{ The journal could not be opened when the library was loaded: read now, under
+  the lock, before something is written (which would put the file aside
+  unread). True when records were applied. }
+function TLibraryManager.ReadUnreadJournal: Boolean;
+begin
+  Result := False;
+  if not FJournal.Unread then
+    Exit;
+  Result := ApplyJournal(False) > 0;
+  if Result then
+  begin
+    ClearCaches;
+    FIsDirty := True;
+  end;
+end;
+
 procedure TLibraryManager.JournalTrack(Track: PTrackInfo);
 var
   W: TDbWriter;
   K: Integer;
+  Newer: TTrackInfo;
+  WasFailed: Boolean;
 begin
   if Track = nil then
     Exit;
+  if FJournal.Unread then
+  begin
+    // the record about to be written is newer than any the journal holds
+    Newer := Track^;
+    if ReadUnreadJournal then
+      Track^ := Newer;
+  end;
   W := TDbWriter.Create;
   try
     W.U8(JR_TRACK_PUT);
@@ -1594,11 +1746,20 @@ begin
       W.Str(TrackText(Track^, K));
     WriteTrackNumbers(W, Track^);
     W.Str(Track^.Work);
+    // A record that cannot be written leaves its change in memory only
+    // (SaveFailed): logged the first time since the last snapshot. A held
+    // journal takes nothing on purpose and is no failure.
+    WasFailed := FJournal.Failed;
     FJournal.Append(W.Bytes);
+    if FJournal.Failed and not WasFailed then
+      AddLog(SafeFormat(FMT_LOG_DB_JOURNAL_FAILED, [FJournal.LastError]), False, True);
   finally
     W.Free;
   end;
-  if (FJournal.Size > LIB_JOURNAL_COMPACT_BYTES) and (not FIsScanning) and Assigned(Application) then
+  // A snapshot that could not be written is not tried again at every change:
+  // each try builds and writes the whole library for nothing
+  if (FJournal.Size > LIB_JOURNAL_COMPACT_BYTES) and (not FIsScanning) and Assigned(Application) and
+     ((not FSnapshotFailed) or (GetTickCount64 >= FSnapshotRetryAt)) then
     Application.QueueAsyncCall(@ExecuteAsyncSave, 0);
 end;
 
@@ -1609,6 +1770,7 @@ var
   Gen: QWord;
   I: Integer;
   TPhase: QWord;
+  Found: TDbLoad;
   Loaded: Boolean;
 begin
   FLoadReadMs  := 0;
@@ -1619,7 +1781,8 @@ begin
     Exit;
 
   TPhase := GetTickCount64;
-  Loaded := LoadSnapshot(FDatabaseFile, LIB_MAGIC, Gen, Body, Err);
+  Found  := LoadSnapshotEx(FDatabaseFile, LIB_MAGIC, Gen, Body, Err);
+  Loaded := Found = dlLoaded;
   FLoadReadMs := GetTickCount64 - TPhase;
 
   FCriticalSection.Enter;
@@ -1632,6 +1795,8 @@ begin
     FScanFolders.Clear;
     FLinks.Clear;
     FDatabaseLoadFailed := False;
+    FDatabaseInUse := Found = dlInUse;
+    FJournal.Held := False;
     FGeneration := 0;
     FWorksKnown := True;        // (a library that is not there has nothing to rebuild)
 
@@ -1654,19 +1819,29 @@ begin
       end;
     FLoadParseMs := GetTickCount64 - TPhase;
 
-    if Err <> '' then
+    if FDatabaseInUse then
+    begin
+      // Held by another program, not damaged: no copy, and nothing is
+      // written until the file has been read
+      FDatabaseLoadFailed := True;
+      AddLog(SafeFormat(FMT_LOG_DB_IN_USE, [Err]), False, True);
+    end
+    else if Err <> '' then
     begin
       // SaveDatabase refuses to overwrite a database that
       // could not be read, unless it was kept as a backup first
       FDatabaseLoadFailed := True;
       AddLog(SafeFormat(FMT_LOG_DB_LOAD_FAILED, [Err]), False, True);
-      if BackupFileWithTimestamp(FDatabaseFile, BackupPath) then
+      if BackupFileOnce(FDatabaseFile, BackupPath) then
       begin
         AddLog(SafeFormat(FMT_LOG_DB_BACKUP, [BackupPath]), False, True);
-        BackupFileWithTimestamp(FJournal.FileName, BackupPath);
+        BackupFileOnce(FJournal.FileName, BackupPath);
         FDatabaseLoadFailed := False;
       end;
     end;
+    // a journal next to a database that was not read belongs to that
+    // database: it is neither read nor written
+    FJournal.Held := FDatabaseLoadFailed;
 
     TPhase := GetTickCount64;
     RebuildTrackDictionary;
@@ -1763,7 +1938,7 @@ begin
 
   // Never overwrite an existing database file after a failed
   // load unless LoadDatabase managed to preserve it as a backup first
-  if FDatabaseLoadFailed and FileExists(FDatabaseFile) then
+  if FDatabaseLoadFailed and (FDatabaseInUse or FileExists(FDatabaseFile)) then
   begin
     AddLog(LOG_DB_NOT_SAVED, False, True);
     Exit;
@@ -1774,13 +1949,16 @@ begin
   // no change of another thread falls in between
   FCriticalSection.Enter;
   try
+    ReadUnreadJournal;
     TrackCount := FTracks.Count;
     Body       := BuildSnapshotBody;
     BuiltTick  := GetTickCount64;
     if SaveSnapshot(FDatabaseFile, LIB_MAGIC, FGeneration + 1, Body, ErrorMsg) then
     begin
       Inc(FGeneration);
-      FJournal.Reset(FGeneration);
+      FJournal.StartAfterSnapshot(FGeneration);
+      FSnapshotFailed     := False;
+      FSnapshotError      := '';
       FIsDirty            := False;
       FDatabaseLoadFailed := False;
       BuildMs := BuiltTick - StartTick;
@@ -1796,13 +1974,39 @@ begin
            Length(Body) div 1048576, ((Length(Body) mod 1048576) * 10) div 1048576]));
     end
     else
+    begin
+      FSnapshotFailed  := True;
+      FSnapshotError   := ErrorMsg;
+      FSnapshotRetryAt := GetTickCount64 + SNAPSHOT_RETRY_MS;
       AddLog(SafeFormat(FMT_LOG_DB_SAVE_FAILED, [ErrorMsg]), False, True);
+    end;
   finally
     FCriticalSection.Leave;
   end;
 
   if Assigned(UserStatsManager) and UserStatsManager.IsDirty then
     UserStatsManager.SaveToFile;
+end;
+
+function TLibraryManager.SaveFailed: Boolean;
+begin
+  Result := FSnapshotFailed or FJournal.Failed;
+end;
+
+function TLibraryManager.SaveError: string;
+begin
+  FCriticalSection.Enter;
+  try
+    if FSnapshotFailed then
+      Result := FSnapshotError
+    else if FJournal.Failed then
+      Result := FJournal.LastError
+    else
+      Result := '';
+    UniqueString(Result);
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 procedure TLibraryManager.StartScan(FullRebuild: boolean = False);
@@ -1817,6 +2021,8 @@ begin
 
   FCriticalSection.Enter;
   try
+    // before the scan takes its copy of the records
+    ReadUnreadJournal;
     FUpdatedDuringScan.Clear;
     FLinksChangedDuringScan.Clear;
   finally
@@ -1963,6 +2169,15 @@ begin
               if Assigned(NewRec) then
                 NewRec^ := SavedRec^;
             end;
+
+            // Files whose tags another program changed: rating and plays go
+            // along to the key of the new tags. Not for a record that was
+            // edited here meanwhile - that edit moved them itself.
+            if Assigned(UserStatsManager) then
+              for I := 0 to High(DeadScanner.StatsMoves) do
+                if FUpdatedDuringScan.IndexOf(DeadScanner.StatsMoves[I].FilePath) < 0 then
+                  UserStatsManager.MigrateStats(DeadScanner.StatsMoves[I].OldPrimary,
+                    DeadScanner.StatsMoves[I].OldFallback, DeadScanner.StatsMoves[I].NewPrimary);
           finally
             SavedRecs.Free;  // disposes the copies
           end;
@@ -2015,6 +2230,22 @@ begin
         for I := 0 to DeadScanner.RootsOfflineAtStart.Count - 1 do
           AddWarning(SafeFormat(FMT_LOG_LIB_ROOT_OFFLINE, [DeadScanner.RootsOfflineAtStart[I],
                      UnavailableReason(DeadScanner.RootsOfflineAtStart[I])]));
+
+      // What the scan found of tag saves that did not end
+      if Assigned(DeadScanner.AsideNotes) then
+      begin
+        for I := 0 to DeadScanner.AsideNotes.Count - 1 do
+          case PtrInt(DeadScanner.AsideNotes.Objects[I]) of
+            ASIDE_PUT_BACK:
+              AddWarning(SafeFormat(FMT_LOG_LIB_ASIDE_BACK, [DeadScanner.AsideNotes[I]]));
+            ASIDE_NOT_PUT_BACK:
+              AddWarning(SafeFormat(FMT_LOG_LIB_ASIDE_FAILED, [DeadScanner.AsideNotes[I]]));
+          else
+            AddLog(SafeFormat(FMT_LOG_LIB_ASIDE_LEFT, [DeadScanner.AsideNotes[I]]));
+          end;
+        if DeadScanner.AsideUnlisted > 0 then
+          AddLog(SafeFormat(FMT_LOG_LIB_ASIDE_MORE, [DeadScanner.AsideUnlisted]));
+      end;
 
       // DeadScanner is freed later via QueueAsyncCall: the thread instance is
       // never destroyed inside its own OnTerminate (Synchronize) call
@@ -2248,25 +2479,20 @@ begin
       if UpdatedData.FileSize > 0 then
         Track^.FileSize := UpdatedData.FileSize;
 
-      Track^.CleanTitle       := LowerCase(StripAccents(Track^.Title));
-      Track^.CleanArtist      := LowerCase(StripAccents(Track^.Artist));
-      Track^.CleanAlbumArtist := LowerCase(StripAccents(Track^.AlbumArtist));
-      Track^.CleanAlbum       := LowerCase(StripAccents(Track^.Album));
-      Track^.CleanGenre       := LowerCase(StripAccents(Track^.Genre));
-      Track^.CleanComposer    := LowerCase(StripAccents(Track^.Composer));
-      Track^.CleanPerformer   := LowerCase(StripAccents(Track^.Performer));
-      Track^.CleanFolder      := LowerCase(StripAccents(Track^.FolderDir));
+      Track^.CleanTitle       := SearchForm(Track^.Title);
+      Track^.CleanArtist      := SearchForm(Track^.Artist);
+      Track^.CleanAlbumArtist := SearchForm(Track^.AlbumArtist);
+      Track^.CleanAlbum       := SearchForm(Track^.Album);
+      Track^.CleanGenre       := SearchForm(Track^.Genre);
+      Track^.CleanComposer    := SearchForm(Track^.Composer);
+      Track^.CleanPerformer   := SearchForm(Track^.Performer);
+      Track^.CleanFolder      := SearchForm(Track^.FolderDir);
 
       if Assigned(UserStatsManager) then
       begin
-        Track^.PrimaryFingerprint := UserStatsManager.GenerateFingerprintFromClean(
-          Track^.CleanAlbumArtist, Track^.CleanAlbum, Track^.CleanTitle);
-
-        if Track^.CleanAlbumArtist <> Track^.CleanArtist then
-          Track^.FallbackFingerprint := UserStatsManager.GenerateFingerprintFromClean(
-            Track^.CleanArtist, Track^.CleanAlbum, Track^.CleanTitle)
-        else
-          Track^.FallbackFingerprint := '';
+        UserStatsManager.TrackFingerprints(Track^.Artist, Track^.AlbumArtist, Track^.Album, Track^.Title,
+          Track^.CleanArtist, Track^.CleanAlbumArtist, Track^.CleanAlbum, Track^.CleanTitle,
+          Track^.PrimaryFingerprint, Track^.FallbackFingerprint);
 
         UserStatsManager.MigrateStats(OldPrimary, OldFallback, Track^.PrimaryFingerprint);
       end;
@@ -2375,6 +2601,9 @@ begin
     begin
       FIsDirty := True;
       JournalTrack(Track);
+      // The running scan may already hold the old record
+      if FIsScanning then
+        FUpdatedDuringScan.Add(Track^.FilePath);
     end;
   finally
     FCriticalSection.Leave;
@@ -2390,6 +2619,7 @@ begin
   if not Assigned(AFiles) then
     Exit;
   FCriticalSection.Enter;
+  FJournal.BeginBatch;
   try
     for I := 0 to AFiles.Count - 1 do
     begin
@@ -2398,12 +2628,15 @@ begin
       begin
         Track^.HasReplayGain := AHasReplayGain;
         JournalTrack(Track);
+        if FIsScanning then
+          FUpdatedDuringScan.Add(Track^.FilePath);
         Inc(Result);
       end;
     end;
     if Result > 0 then
       FIsDirty := True;
   finally
+    FJournal.EndBatch;
     FCriticalSection.Leave;
   end;
 end;
@@ -2417,6 +2650,7 @@ begin
   if (not Assigned(AAlbums)) or (AAlbums.Count = 0) then
     Exit;
   FCriticalSection.Enter;
+  FJournal.BeginBatch;
   try
     for I := 0 to FTracks.Count - 1 do
     begin
@@ -2425,12 +2659,15 @@ begin
       begin
         Track^.HasReplayGain := False;
         JournalTrack(Track);
+        if FIsScanning then
+          FUpdatedDuringScan.Add(Track^.FilePath);
         Inc(Result);
       end;
     end;
     if Result > 0 then
       FIsDirty := True;
   finally
+    FJournal.EndBatch;
     FCriticalSection.Leave;
   end;
 end;
@@ -2441,47 +2678,97 @@ var
   I                : Integer;
   Track            : PTrackInfo;
   TrackFingerprint : string;
+  PlayFallback     : string;
+  Stats            : PUserTrackStats;
 begin
   Result := False;
   if not Assigned(UserStatsManager) then
     Exit;
 
-  // 1. Toggle the favorite state for the target track and capture the new state
-  Fingerprint := UserStatsManager.GenerateFingerprint(AAlbumArtist, AAlbum, ATitle);
-  Result      := UserStatsManager.ToggleFavorite(Fingerprint);
+  // The track the heart was clicked for: its key from the tags, and - when
+  // the library has it - the second key of its record
+  Fingerprint  := UserStatsManager.GenerateFingerprint(AAlbumArtist, AAlbum, ATitle);
+  PlayFallback := '';
 
-  // 2. Apply this state (and 5-star rating) to all tracks of the album in FTracks
-  if Assigned(FTracks) then
-  begin
-    FCriticalSection.Enter;
-    try
-      for I := 0 to FTracks.Count - 1 do
+  FCriticalSection.Enter;
+  try
+    for I := 0 to FTracks.Count - 1 do
+    begin
+      Track := PTrackInfo(FTracks[I]);
+      if Assigned(Track) and (Track^.PrimaryFingerprint = Fingerprint) then
       begin
-        Track := PTrackInfo(FTracks[I]);
-        if Assigned(Track) and
-           SameText(Track^.AlbumArtist, AAlbumArtist) and
-           SameText(Track^.Album, AAlbum) then
-        begin
-          TrackFingerprint := Track^.PrimaryFingerprint;
-          if TrackFingerprint = '' then
-            TrackFingerprint := UserStatsManager.GenerateFingerprint(
-              Track^.AlbumArtist,
-              Track^.Album,
-              Track^.Title);
-
-          UserStatsManager.SetFavorite(TrackFingerprint, Result);
-
-          if Track^.FallbackFingerprint <> '' then
-            UserStatsManager.SetFavorite(Track^.FallbackFingerprint, Result);
-        end;
+        PlayFallback := Track^.FallbackFingerprint;
+        Break;
       end;
-    finally
-      FCriticalSection.Leave;
     end;
+
+    // 1. Its new state: the opposite of what is shown for it
+    Stats  := UserStatsManager.PeekStatsOf(Fingerprint, PlayFallback);
+    Result := not (Assigned(Stats) and Stats^.IsFavorite);
+    UserStatsManager.SetFavoriteOf(Fingerprint, PlayFallback, Result);
+
+    // 2. The other tracks of the album. On: 5 stars where a track has no
+    // rating - a rating of 1 to 4 stars was given on purpose and stays.
+    // Off: the favourites lose their 5 stars, the other ratings stay.
+    for I := 0 to FTracks.Count - 1 do
+    begin
+      Track := PTrackInfo(FTracks[I]);
+      if Assigned(Track) and
+         SameText(Track^.AlbumArtist, AAlbumArtist) and
+         SameText(Track^.Album, AAlbum) then
+      begin
+        TrackFingerprint := Track^.PrimaryFingerprint;
+        if TrackFingerprint = '' then
+          TrackFingerprint := UserStatsManager.GenerateFingerprint(
+            Track^.AlbumArtist,
+            Track^.Album,
+            Track^.Title);
+        if TrackFingerprint = Fingerprint then
+          Continue;
+
+        if Result then
+        begin
+          Stats := UserStatsManager.PeekStatsOf(TrackFingerprint, Track^.FallbackFingerprint);
+          if Assigned(Stats) and (Stats^.Rating > 0) then
+            Continue;
+        end;
+        UserStatsManager.SetFavoriteOf(TrackFingerprint, Track^.FallbackFingerprint, Result);
+      end;
+    end;
+  finally
+    FCriticalSection.Leave;
   end;
 
   // 3. Commit to disk immediately
   UserStatsManager.SaveToFile;
+end;
+
+function TLibraryManager.TrackStatsKeys(const APath: string; out APrimary, AFallback: string): Boolean;
+var
+  Track: PTrackInfo;
+begin
+  APrimary  := '';
+  AFallback := '';
+  FCriticalSection.Enter;
+  try
+    Track  := FindTrack(APath);
+    Result := Assigned(Track) and (Track^.PrimaryFingerprint <> '');
+    if Result then
+    begin
+      APrimary  := Track^.PrimaryFingerprint;
+      AFallback := Track^.FallbackFingerprint;
+    end;
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+procedure SaveAtSessionEnd(ACountPlay: TSessionEndStep; ALibrary: TLibraryManager;
+  AStats: TUserStatsManager);
+begin
+  if Assigned(ACountPlay) then ACountPlay();
+  if (ALibrary <> nil) and ALibrary.IsDirty then ALibrary.SaveDatabase;
+  if (AStats <> nil) and AStats.IsDirty then AStats.SaveToFile;
 end;
 
 // Pops esLibraryBusy if FIsScanning was True when StopScan is called
@@ -2496,15 +2783,40 @@ begin
   begin
     FScannerThread.OnTerminate := nil;
     FScannerThread.Terminate;
-    FScannerThread.WaitFor;
-    TThread.RemoveQueuedEvents(FScannerThread);
-    FreeAndNil(FScannerThread);
+    if WaitForSingleObject(FScannerThread.Handle, FScanStopWaitMs) = WAIT_OBJECT_0 then
+    begin
+      FScannerThread.WaitFor;
+      TThread.RemoveQueuedEvents(FScannerThread);
+      FreeAndNil(FScannerThread);
+    end
+    else
+    begin
+      { blocked by a drive that does not answer: its file access is aborted
+        where Windows can, and it is left to end by itself. Its results are
+        not taken over. }
+      FScannerThread.Abandon;
+      TThread.RemoveQueuedEvents(FScannerThread);
+      CancelThreadFileAccess(FScannerThread);
+      FAsideScanner  := FScannerThread;
+      FScannerThread := nil;
+    end;
   end;
 
   CleanupFinishedScanner(0);
 
   if WasScanning and Assigned(AppStateManager) then
     AppStateManager.PopState(esLibraryBusy);
+end;
+
+function TLibraryManager.ScannerLeftBehind: Boolean;
+begin
+  if Assigned(FAsideScanner) and
+     (WaitForSingleObject(FAsideScanner.Handle, 0) = WAIT_OBJECT_0) then
+  begin
+    TThread.RemoveQueuedEvents(FAsideScanner);
+    FreeAndNil(FAsideScanner);
+  end;
+  Result := Assigned(FAsideScanner);
 end;
 
 procedure TLibraryManager.DoScanProgress(const ScanMsg, CurrentFolder: string;
@@ -2938,7 +3250,7 @@ var
   Names: TNameSet;
   Sorted: TStringList;
 begin
-  Names := TNameSet.Create;
+  Names := TNameSet.Create(1024);
   Sorted := TStringList.Create;
   try
     Sorted.Sorted        := True;
@@ -2975,7 +3287,7 @@ var
   Names: TNameSet;
   Sorted: TStringList;
 begin
-  Names := TNameSet.Create;
+  Names := TNameSet.Create(ATracks.Count);
   Sorted := TStringList.Create;
   try
     Sorted.Sorted        := True;
@@ -3707,10 +4019,10 @@ begin
   PArtist := nil;
   PGenre := nil;
   PComposer := nil;
-  Albums  := TNameSet.Create;
-  Artists := TNameSet.Create;
-  Genres  := TNameSet.Create;
-  Composers := TNameSet.Create;
+  Albums  := TNameSet.Create(FTracks.Count);
+  Artists := TNameSet.Create(FTracks.Count);
+  Genres  := TNameSet.Create(FTracks.Count);
+  Composers := TNameSet.Create(FTracks.Count);
   try
     for I := 0 to FTracks.Count - 1 do
     begin

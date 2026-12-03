@@ -473,7 +473,9 @@ procedure TAuBookletForm.CloseFile;
 var
   I, J: Integer;
 begin
-  FreeAndNil(FRenderer);
+  { not waited for: a renderer still opening a large or slow file would hold
+    the window }
+  ReleasePdfRenderer(FRenderer);
   for I := 0 to High(FCache) do
     for J := 0 to High(FCache[I]) do
       if FCache[I][J].Bitmap <> nil then DisposeBitmap(FCache[I][J].Bitmap);

@@ -13,7 +13,6 @@ unit AuDecDsd;
   =============================================================================}
 
 {$mode objfpc}{$H+}
-{$R-}{$Q-}
 
 interface
 
@@ -235,6 +234,10 @@ begin
           Sub := FR.ReadTag4;
           SubSize := FR.ReadU64BE;
           SubStart := FR.Position;
+          { only forward and inside PROP: a size that points back would read
+            the same sub-chunk for ever }
+          if SubSize > QWord(PropEnd - SubStart) then
+            raise EAuAudio.CreateKind(aekFormat, 'DFF: a property chunk does not fit');
           if Sub = 'FS  ' then Rate := FR.ReadU32BE
           else if Sub = 'CHNL' then
           begin

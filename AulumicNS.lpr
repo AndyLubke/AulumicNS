@@ -25,7 +25,7 @@ uses
   { the program }
   AuSingle, AuSettings, AuLog, AuDialogs, uAppConsts, uAppStrings, uSettingsManager, uTonePresets, uLibraryCheck, AuLibraryCheck, uPlaylistFormat, AuFormatBoxes, uAppLifetime,
   uPlaybackManager, AuBanner, AuTransport, AuLibraryPane, AuLibraryTiles, AuPlaylistPane, AuToneForm, AuVolumePopup, AuNowView, uSignalText,
-  uCrashTracer, uHangWatch, uDriveKeepAlive, uInputBlock, uEngineStateManager, uFileLockRegistry, uMetadataPayloads, uMetaUtils,
+  uCrashTracer, uHangWatch, uDriveKeepAlive, uInputBlock, uShutdownBlock, uEngineStateManager, uFileLockRegistry, uMetadataPayloads, uMetaUtils,
   uOSUtils, uPlaybackIOWorker, {$IFDEF DEBUG}AuTouchProbe,{$ENDIF}
   { the engine (with the built-in decoders and resampler) }
   ALAudioTypes, ALAudioOutput, ALWasapiApi, ALOutputWasapi, ALOutputAsio, ALOutputRing, ALMetadata, ALReaders, AuDsdModulator, ALPcmToDsdSource,
@@ -143,9 +143,16 @@ begin
         SetLength(Paths, Length(Paths) + 1);
         Paths[High(Paths)] := ParamStr(I);
       end;
-    HandOverToRunning(Paths);
-    FreeAppSingletons;
-    Exit;
+    { the running copy took the files (or came to the front). A copy that is
+      closing refuses: this one waits for it to end and starts in its place }
+    if HandOverToRunning(Paths) or not WaitToBeFirst(15000) then
+    begin
+      FreeAppSingletons;
+      Exit;
+    end;
+    { this start waited for a copy that was closing, and that copy saved its
+      settings on the way: what was read when this process began is older }
+    AppSettings.ReadFileAgain;
   end;
   MakeDpiAware;
   Application.Scaled := False;          // all sizes are scaled by AuTheme.S()
@@ -188,9 +195,15 @@ begin
   StartMark('settings and theme');
   try
     Application.Initialize;
+    { the data folder: said when it cannot be written or another copy uses it
+      (Quit = EQuitAtStart), before the main window reads and writes in it }
+    CheckDataFolderAtStart;
     Application.CreateForm(TMainForm, MainForm);
     Application.Run;
   except
+    { Quit, chosen in a message of the start (the data folder, a file in
+      use): no window, no error }
+    on E: EQuitAtStart do ;
     on E: Exception do
     begin
       { the main window could not be built, or an error left the message loop }

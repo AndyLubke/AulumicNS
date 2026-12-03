@@ -41,6 +41,9 @@ type
     fDurationMs: int64;
     // the file was read and holds sound
     fLoaded: boolean;
+    // the tag could not be read: what it holds is not known, so nothing is
+    // written in its place
+    fTagUnread: boolean;
   protected
     function GetDuration: int64; override;
     function GetTags: TTags; override;
@@ -92,6 +95,7 @@ begin
   fMediaProperty := Default(TMediaProperty);
   fDurationMs    := 0;
   fLoaded        := False;
+  fTagUnread     := False;
 
   if Assigned(fTags) then
     FreeAndNil(fTags);
@@ -101,6 +105,8 @@ begin
   try
     try
       fStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
 
       // A file without a tag, or with a damaged one, still shows what it is
       try
@@ -111,6 +117,7 @@ begin
         begin
           FreeAndNil(fTags);
           fTags := TID3Tags.Create;
+          fTagUnread := True;
         end;
       end;
 
@@ -124,8 +131,8 @@ begin
       fMediaProperty.ChannelMode := DecodeChannelNumber(Channels);
       fMediaProperty.BitRate     := Kbps;
       fMediaProperty.BitDepth    := 0;
-      fLoaded := True;
-      Result := True;
+      fLoaded := not TCheckedReadStream(fStream).ShortRead;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       on E: Exception do
         Result := False;
@@ -139,7 +146,7 @@ end;
 function TAacTagReader.SaveToFile(const AFileName: Tfilename): boolean;
 begin
   // A file that was not read is never written back
-  Result := fLoaded and SaveId3TagInFront(FileName, AFileName, fTags);
+  Result := fLoaded and (not fTagUnread) and SaveId3TagInFront(FileName, AFileName, fTags);
 end;
 
 initialization

@@ -57,10 +57,23 @@ end;
   track, Replace empties the list first }
 procedure TMainForm.AddPaths(const Paths: array of string; PlayNow, Replace: Boolean);
 var
-  L: TStringList;
+  L, W: TStringList;
   I, J, First, Before: Integer;
   HadCue: Boolean;
 begin
+  { the files and folders are read below on this thread: their drives are
+    woken first, behind the wait window (once the window is on the screen) }
+  if Visible and not FShuttingDown and (Length(Paths) > 0) then
+  begin
+    W := TStringList.Create;
+    try
+      for I := 0 to High(Paths) do W.Add(Paths[I]);
+      if not WakeDrivesWithWindow(Self, W, APP_TITLE, nil) then Exit;
+    finally
+      W.Free;
+    end;
+    if FShuttingDown then Exit;
+  end;
   L := TStringList.Create;
   try
     HadCue := False;
@@ -234,6 +247,10 @@ var
   A: array of string;
   I: Integer;
 begin
+  { not while a dialog is open or the program waits for a drive: the playlist
+    would be switched and the playback restarted underneath it. The files
+    wait until the dialog is closed }
+  if (Application.ModalLevel > 0) or InputBlocked or DriveWaitShowing then Exit;
   L := TStringList.Create;
   try
     if not TakeIncoming(L) then Exit;

@@ -195,7 +195,7 @@ Two other views of what plays: one for a screen across the room, one that takes 
 
 ## Full screen
 
-- **Opening and leaving:** F11 or Main menu > View > Full screen. Escape, F11 or the button with the four corners at the top right go back to the main window.
+- **Opening and leaving:** F11, Main menu > View > Full screen or the button with the four corners in the title bar. Escape, F11 or the button with the four corners at the top right go back to the main window.
 - **Peak meter:** Shown when Peak meter is on in Main menu > View.
 - **Controls:** The seek bar and the buttons for previous, play / pause and next. The buttons and the pointer go after three seconds without the mouse and come back when it moves.
 - **Keys:** The playback keys work as in the main window: Space, Ctrl with the arrow keys, Ctrl+M and the media keys.
@@ -205,7 +205,7 @@ Two other views of what plays: one for a screen across the room, one that takes 
 
 ![The mini player](54-mini-player)
 
-- **Opening and leaving:** F12, Main menu > View > Mini player or the button left of Preferences in the title bar. Escape, F12, the button with the four corners or a double click on the cover bring it back.
+- **Opening and leaving:** F12, Main menu > View > Mini player or the button with the small window in the title bar. Escape, F12, the button with the four corners or a double click on the cover bring it back.
 - **On top:** The mini player stays above other programs. Drag it by its surface; it opens where it was the last time.
 - **Controls:** The seek bar, the buttons for previous, play / pause and next, and the volume.
 - **Closing:** The cross closes Aulumic.
@@ -496,7 +496,7 @@ The list shows all playlists: the Default playlist, the ordinary playlists and t
 - **New auto-playlist...:** Creates an auto-playlist that fills itself from rules.
 - **Edit...:** Changes the name, display settings and, for an auto-playlist, the rules. (F2)
 - **Remove:** Deletes the selected playlists. (Del)
-- **Import...:** Imports an .m3u or .m3u8 file as a new playlist.
+- **Import...:** Imports an .m3u or .m3u8 file as a new playlist; its lines can be paths or file:// addresses.
 - **Export...:** Saves the selected playlist as an .m3u8 file, to back it up or use it in another player. An auto-playlist is exported with the tracks it contains at that moment.
 
 Double-click a playlist (or press Enter) to show it.
@@ -577,6 +577,7 @@ Properties edits the tags and cover of music files, and shows their technical de
 The tabs {2} switch between the tags and the Inspector.
 
 - {3} **Fields:** Title, Artist, Album artist, Album, Genre, Composer, Year, Track, Disc, Work, Performer and Comment (several lines).
+- **Track and Disc:** A number, or the number and the total as *5/12*.
 - **Work:** The large piece a track is a part of, such as the symphony whose movement it is. Give all its tracks the same text here (select them together); the playlist then shows them under a heading with that name.
 - **Several names:** For Artist, Album artist, Genre, Composer and Performer, separate several entries with a semicolon (;). For a performer, the instrument or role can be put in brackets after the name, such as *Ida Feld (double bass)*; the banner shows it next to the name.
 - **Several tracks:** Fields that differ between the selected tracks show Varies; Title and Track show Unique and are edited one track at a time. A value typed in a shared field is applied to all selected tracks. Only the changed fields are written.
@@ -640,7 +641,7 @@ The ReplayGain scanner measures the loudness of music files with the built-in EB
 
 ![The ReplayGain scanner at work](37-replaygain-scan){1=33.3,31.9 2=33.3,45.7 3=41,59.2 4=64.4,81 5=85.9,81}
 
-Before it starts, the scanner asks whether to scan only the files without ReplayGain values, or all of them. The scan reads all the audio, so a large library or DSD albums can take a while; Preferences > Volume > ReplayGain scan lets it measure several tracks of an album at the same time.
+Before it starts, the scanner asks whether to scan only the files without ReplayGain values, or all of them. The scan reads all the audio, so a large library or DSD albums can take a while; Preferences > Volume > ReplayGain scan lets it measure several tracks of an album at the same time. A file with more than two channels is measured as the stereo mix that is played.
 
 While it runs, the window shows the album being scanned and how far it is {1}, the track being measured {2} and the place in the whole job {3}.
 
@@ -649,7 +650,7 @@ While it runs, the window shows the album being scanned and how far it is {1}, t
 
 What counts as an album:
 
-- **Albums:** Always scanned complete, so the album gain is right. An album is the tracks of one folder with the same album and album artist.
+- **Albums:** Always scanned complete, so the album gain is right. An album is the tracks of one folder with the same album and album artist; tracks without an album artist tag go by folder and album alone.
 - **Tracks without an album tag:** These don't count as an album: each is measured on its own and gets a track gain only. In Album mode such a track plays with its track gain.
 
 ## Scan results

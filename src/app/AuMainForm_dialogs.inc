@@ -491,6 +491,9 @@ var
 
   procedure Wait(AStep, AWakeMs, ATickMs: Integer);
   begin
+    { the made-up drive answered in a wait before: without this every later
+      wait would return at once and its checks test nothing }
+    ForgetAnsweredDrives;
     GTestWakeMs := AWakeMs;
     FWaitTestStep := AStep;
     FWaitTestTicks := 0;

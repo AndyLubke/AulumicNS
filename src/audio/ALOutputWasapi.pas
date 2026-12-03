@@ -64,6 +64,13 @@ type
     function BufferedMs: Integer; override;
   end;
 
+{ What a failed start of the stream (IAudioClient.Initialize) means. Only the
+  errors known to have another cause than the format are oorFailed (the
+  message says what); any other error counts as a format the device does not
+  take, as drivers answer a refused rate with codes of their own - the play
+  thread then tries again, lowers a DSD rate or asks about resampling. }
+function WasapiOpenFailure(AError: HRESULT): TOutputOpenResult;
+
 implementation
 
 uses
@@ -82,6 +89,17 @@ begin
   inherited Destroy;
 end;
 
+function WasapiOpenFailure(AError: HRESULT): TOutputOpenResult;
+begin
+  if (AError = AUDCLNT_E_DEVICE_IN_USE) or (AError = HRESULT_RESOURCE_IN_USE) then
+    Result := oorInUse
+  else if (AError = AUDCLNT_E_DEVICE_INVALIDATED) or (AError = AUDCLNT_E_RESOURCES_INVALIDATED) then
+    Result := oorLostWhileStarting
+  else if (AError = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) or (AError = E_ACCESSDENIED) then
+    Result := oorFailed
+  else
+    Result := oorFormatUnsupported;
+end;
 function TWasapiOutput.Open(const ADeviceId: string; ARate: Cardinal; AChannels: Word;
   AIsDoP: Boolean; ABufferMs: Integer; out AError: HRESULT;
   out AErrorText: string): TOutputOpenResult;
@@ -248,7 +266,8 @@ begin
   // Not for a device in use or gone, nor for a format it does not take.
   while (HR <> 0) and (HR <> AUDCLNT_E_DEVICE_IN_USE) and (HR <> HRESULT_RESOURCE_IN_USE) and
         (HR <> AUDCLNT_E_DEVICE_INVALIDATED) and (HR <> AUDCLNT_E_RESOURCES_INVALIDATED) and
-        (HR <> AUDCLNT_E_UNSUPPORTED_FORMAT) and (BufferDuration > MIN_BUFFER_HNS) do
+        (HR <> AUDCLNT_E_UNSUPPORTED_FORMAT) and (HR <> AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) and
+        (HR <> E_ACCESSDENIED) and (BufferDuration > MIN_BUFFER_HNS) do
   begin
     BufferDuration := BufferDuration div 2;
     if BufferDuration < MIN_BUFFER_HNS then
@@ -259,20 +278,10 @@ begin
   if HR <> 0 then
   begin
     AError := HR;
-    case HR of
-      AUDCLNT_E_DEVICE_IN_USE,
-      HRESULT_RESOURCE_IN_USE:
-        Result := oorInUse;
-      AUDCLNT_E_DEVICE_INVALIDATED,
-      AUDCLNT_E_RESOURCES_INVALIDATED:
-        Result := oorLostWhileStarting;
-    else
-      begin
-        AErrorText := GetWasapiErrorString(HR) +
-          SafeFormat(FMT_ERR_ATTEMPTED_FORMAT, [Integer(ARate), WfxExt.Format.wBitsPerSample]);
-        Result := oorFailed;
-      end;
-    end;
+    Result := WasapiOpenFailure(HR);
+    if Result in [oorFormatUnsupported, oorFailed] then
+      AErrorText := GetWasapiErrorString(HR) +
+        SafeFormat(FMT_ERR_ATTEMPTED_FORMAT, [Integer(ARate), WfxExt.Format.wBitsPerSample]);
     Exit;
   end;
 
@@ -287,9 +296,24 @@ begin
   // render client
   FFrames := 0;
   FEvent  := CreateEvent(nil, False, False, nil);
-  FClient.SetEventHandle(FEvent);
-  FClient.GetBufferSize(FFrames);
-  FClient.GetService(IID_IAudioRenderClient, IUnknown(FRender));
+  if FEvent = 0 then HR := HRESULT(E_FAIL)
+  else HR := FClient.SetEventHandle(FEvent);
+  if HR = S_OK then HR := FClient.GetBufferSize(FFrames);
+  if HR = S_OK then HR := FClient.GetService(IID_IAudioRenderClient, IUnknown(FRender));
+  { the endpoint may go away between Initialize and here (a DAC switched off,
+    re-enumerating): a stream without its render client or its buffer would
+    fail at the first buffer and end the track as played }
+  if (HR = S_OK) and ((FRender = nil) or (FFrames = 0)) then HR := HRESULT(E_FAIL);
+  if HR <> S_OK then
+  begin
+    FRender := nil;
+    FClient := nil;
+    if FEvent <> 0 then CloseHandle(FEvent);
+    FEvent  := 0;
+    FFrames := 0;
+    AError  := HR;
+    Exit(oorLostWhileStarting);
+  end;
 
   FPeriodUs := 0;
   if FFormat.SampleRate > 0 then
@@ -414,13 +438,14 @@ procedure TWasapiOutput.Close;
 begin
   if Assigned(FClient) then
     FClient.Stop;
+  { the client that was given the event goes first, then the event }
+  FRender := nil;
+  FClient := nil;
   if FEvent <> 0 then
   begin
     CloseHandle(FEvent);
     FEvent := 0;
   end;
-  FRender := nil;
-  FClient := nil;
   FFrames := 0;
 end;
 

@@ -38,6 +38,10 @@ type
     // True when the ID3 tag was larger than MAX_DSF_ID3_SIZE and
     // therefore only partially (or not) loaded; SaveToFile then refuses to save.
     FTagTruncated: boolean;
+    // True when the file is shorter than its sound chunk says, or when the
+    // header points to a tag that is not where it points: the place for a
+    // new tag is not known, so SaveToFile refuses.
+    FLayoutInDoubt: boolean;
     fMediaProperty: TMediaProperty;
   protected
     function GetDuration: int64; override;
@@ -93,6 +97,7 @@ begin
   FPointerToID3  := 0;
   FDataEndOffset := 0;
   FTagTruncated  := False;
+  FLayoutInDoubt := False;
   FSampleRate    := 0;
   FTotalSamples  := 0;
   FChannels      := 0;
@@ -107,6 +112,8 @@ begin
   try
     try
       fStream := AuOpenFile(AFileName, fmOpenRead or fmShareDenyNone);
+      // a read that fails is noticed: the file then does not count as read
+      fStream := TCheckedReadStream.Create(fStream);
 
       if fStream.Read(ChunkID, 4) < 4 then
         Exit(False);
@@ -176,7 +183,10 @@ begin
           begin
             FDataEndOffset := ScanPos + SubChunkSize;
             if FDataEndOffset > fStream.Size then
+            begin
               FDataEndOffset := fStream.Size;
+              FLayoutInDoubt := True;
+            end;
             Break;
           end;
 
@@ -229,10 +239,15 @@ begin
         begin
           // Invalid pointer: reset to 0 so SaveToFile never truncates audio!
           FPointerToID3 := 0;
+          FLayoutInDoubt := True;
         end;
       end
       else
       begin
+        // a pointer to the very end of the file names a tag that is not there;
+        // any other pointer that is not accepted leaves the layout in doubt
+        if (FPointerToID3 <> 0) and (FPointerToID3 <> fStream.Size) then
+          FLayoutInDoubt := True;
         FPointerToID3 := 0;
       end;
 
@@ -256,7 +271,7 @@ begin
         end;
       end;
 
-      Result := True;
+      Result := not TCheckedReadStream(fStream).ShortRead;
     except
       Result := False;
     end;
@@ -282,12 +297,14 @@ begin
 
   // Never rewrite a tag that was only partially loaded
   // (oversized frames skipped, or the tag exceeded the 64 MB read cap)
-  if FTagTruncated or (Assigned(fTags) and (fTags.HasSkippedFrames or fTags.HasUnreadableData)) then
+  if FTagTruncated or FLayoutInDoubt or
+     (Assigned(fTags) and (fTags.HasSkippedFrames or fTags.HasUnreadableData)) then
     Exit(False);
 
   try
     try
-      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyNone);
+      // other programs may read the file while it is copied, not write to it
+      SourceStream := AuOpenFile(FileName, fmOpenRead or fmShareDenyWrite);
       DestStream   := AuOpenFile(AFileName, fmCreate or fmOpenReadWrite);
       MemoryStream := TMemoryStream.Create;
 

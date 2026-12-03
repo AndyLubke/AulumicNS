@@ -110,6 +110,7 @@ type
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
     function ChannelRoles: TChannelRoles; override;
+    function DamagedFrames: Integer;
   end;
 
   TAacSource = class(TAudioSource)
@@ -158,6 +159,7 @@ type
     function GetDuration: double; override;
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
+    function DamagedFrames: Integer;
   end;
 
   { TDsfSource }
@@ -461,6 +463,9 @@ function ChannelLayoutName(AChannels: integer): string;
 // The channels a DSF or DFF file holds (only its header is read); 0 when it
 // cannot be read
 function DsdFileChannels(const AFileName: string): integer;
+// The frames or packets of ASource's file that were damaged and given as
+// silence so far (FLAC, Apple Lossless; 0 for every other source)
+function DamagedFramesOf(ASource: TAudioSource): Integer;
 // The mix a source chain makes of a file with more than two channels: its
 // channel count (0 = none), the bit depth of the file (1 for DSD) and what
 // the sum was scaled down by
@@ -734,6 +739,30 @@ end;
 procedure TAlacSource.Seek(Percent: double);
 begin
   FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+function TAlacSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
+end;
+
+function TFlacSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
+end;
+
+{ The frames or packets of ASource's file that were damaged and given as
+  silence so far (FLAC, Apple Lossless; 0 for every other source) }
+function DamagedFramesOf(ASource: TAudioSource): Integer;
+var
+  L: TAudioSource;
+begin
+  Result := 0;
+  if ASource = nil then Exit;
+  L := ASource.FindLayer(TFlacSource);
+  if L <> nil then Exit(TFlacSource(L).DamagedFrames);
+  L := ASource.FindLayer(TAlacSource);
+  if L <> nil then Result := TAlacSource(L).DamagedFrames;
 end;
 
 function TAlacSource.ChannelRoles: TChannelRoles;

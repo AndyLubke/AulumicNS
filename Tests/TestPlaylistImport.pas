@@ -46,6 +46,7 @@ type
     procedure Utf8WithAndWithoutBOM;
     procedure AnsiFileUsesTheWindowsCodePage;
     procedure EntriesWithExtinfAndPaths;
+    procedure PathsAsOtherProgramsWriteThem;
     procedure EmptyAndCommentOnlyFiles;
     procedure MissingFileRaises;
   end;
@@ -230,6 +231,38 @@ begin
   AssertEquals('Unknown length stays -1', -1, Entries[3].ExtSecs);
 
   AssertEquals('Spaces trimmed', ExpandFileName(FDir + '05.flac'), Entries[4].Path);
+end;
+
+{ Lists of other programs: addresses of files, forward slashes, a path from
+  the root of the list's drive; what is no music file is no track }
+procedure TTestM3UFiles.PathsAsOtherProgramsWriteThem;
+var
+  Entries: TM3UEntries;
+  Drive: string;
+begin
+  WriteParts('other.m3u8', [
+    'file:///C:/Music/A%20track.flac'#13#10,
+    'file://nas/share/b.flac'#13#10,
+    'file://localhost/D:/c.flac'#13#10,
+    'E:/Music/d.flac'#13#10,
+    '//nas/share/e.flac'#13#10,
+    '\Root\f.flac'#13#10,
+    'Sub/g.flac'#13#10,
+    'cover.jpg'#13#10,
+    'another.m3u'#13#10,
+    'http://radio.example/stream'#13#10,
+    'file:///C:/Music/Caf%C3%A9.flac'#13#10]);
+  ParseM3UEntries(FDir + 'other.m3u8', Entries);
+  Drive := ExtractFileDrive(FDir);
+  AssertEquals('Eight tracks: no picture, no playlist, no web address', 8, Length(Entries));
+  AssertEquals('C:\Music\A track.flac', Entries[0].Path);
+  AssertEquals('\\nas\share\b.flac', Entries[1].Path);
+  AssertEquals('D:\c.flac', Entries[2].Path);
+  AssertEquals('E:\Music\d.flac', Entries[3].Path);
+  AssertEquals('\\nas\share\e.flac', Entries[4].Path);
+  AssertEquals(Drive + '\Root\f.flac', Entries[5].Path);
+  AssertEquals(ExpandFileName(FDir + 'Sub\g.flac'), Entries[6].Path);
+  AssertEquals('C:\Music\Caf'#$C3#$A9'.flac', Entries[7].Path);
 end;
 
 procedure TTestM3UFiles.EmptyAndCommentOnlyFiles;

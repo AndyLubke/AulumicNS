@@ -68,6 +68,13 @@ type
 
 function PdfEngineAvailable: Boolean;
 
+{ Lets ARenderer go without waiting for it (ARenderer is nil afterwards): a
+  renderer that is still opening a large file or one on a slow drive cannot
+  stop at once, and Free would hold the window's thread until it has. It is
+  told to stop and freed once it has ended (at the next call, at the latest
+  when the program ends) }
+procedure ReleasePdfRenderer(var ARenderer: TAuPdfRenderer);
+
 implementation
 
 uses
@@ -529,5 +536,55 @@ begin
     end;
   end;
 end;
+
+var
+  Parked: TList = nil;     // renderers that were let go and have not ended yet
+
+procedure SweepParked;
+var
+  I: Integer;
+begin
+  if Parked = nil then Exit;
+  for I := Parked.Count - 1 downto 0 do
+    if TAuPdfRenderer(Parked[I]).Finished then
+    begin
+      TAuPdfRenderer(Parked[I]).Free;
+      Parked.Delete(I);
+    end;
+end;
+
+procedure ReleasePdfRenderer(var ARenderer: TAuPdfRenderer);
+begin
+  SweepParked;
+  if ARenderer = nil then Exit;
+  if ARenderer.Finished then
+    FreeAndNil(ARenderer)
+  else
+  begin
+    ARenderer.Terminate;
+    ARenderer.FWake.SetEvent;
+    if Parked = nil then Parked := TList.Create;
+    Parked.Add(ARenderer);
+    ARenderer := nil;
+  end;
+end;
+
+procedure FreeParked;
+var
+  I: Integer;
+begin
+  if Parked = nil then Exit;
+  { the program is ending: those still busy are waited for (they were told
+    to stop; reading a large file ends with the file), as a renderer still
+    inside the PDF engine while the units are closed could end the process
+    with an error. After this long they are left to the end of the process }
+  for I := 0 to Parked.Count - 1 do
+    WaitForSingleObject(TAuPdfRenderer(Parked[I]).Handle, 20000);
+  SweepParked;
+  if Parked.Count = 0 then FreeAndNil(Parked);
+end;
+
+finalization
+  FreeParked;
 
 end.

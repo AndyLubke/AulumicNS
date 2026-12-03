@@ -433,6 +433,12 @@ begin
       // Silent fail
     end;
   finally
+    { every COM object is released before COM may leave this thread }
+    Props := nil;
+    Endpoint := nil;
+    DefaultEndpoint := nil;
+    Collection := nil;
+    EnumObj := nil;
     if Succeeded(HrCoInit) then
       CoUninitialize;
   end;

@@ -322,6 +322,7 @@ var
   Row: TTrackNodeData;
   Dir: string;
   Stats: TUserStatsManager;
+  Primary, Fallback: string;
 begin
   Row := Default(TTrackNodeData);
   Row.Artist := 'Miles Davis';
@@ -329,15 +330,24 @@ begin
   Row.Title  := 'So What';
 
   AssertNull('No play statistics in the test program', UserStatsManager);
-  AssertEquals('Without play statistics', '', RowRatingFingerprint(Row));
+  RowRatingKeys(Row, Primary, Fallback);
+  AssertEquals('Without play statistics', '', Primary);
 
   Dir   := CreateTestDir;
   Stats := TUserStatsManager.Create(Dir + 'UserStats.db');
   UserStatsManager := Stats;
   try
+    RowRatingKeys(Row, Primary, Fallback);
     AssertEquals('Artist (no album artist) and Unknown Album',
-      Stats.GenerateFingerprint('Miles Davis', LBL_UNKNOWN_ALBUM, 'So What'),
-      RowRatingFingerprint(Row));
+      Stats.GenerateFingerprint('Miles Davis', LBL_UNKNOWN_ALBUM, 'So What'), Primary);
+    AssertEquals('One key without an album artist', '', Fallback);
+
+    // an album artist that is not the artist: the keys of a library track
+    Row.AlbumArtist := 'Various Artists';
+    Row.Album := 'Jazz Hour';
+    RowRatingKeys(Row, Primary, Fallback);
+    AssertEquals('With the album artist', 'various artists::jazz hour::so what', Primary);
+    AssertEquals('With the artist', 'miles davis::jazz hour::so what', Fallback);
   finally
     UserStatsManager := nil;
     Stats.Free;

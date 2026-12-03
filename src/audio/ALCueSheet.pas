@@ -325,6 +325,15 @@ begin
       Move(AData[2], W[1], Length(W) * 2);
     Exit(UTF8Encode(W));
   end;
+  { UTF-16 with the high byte first }
+  if (N >= 2) and (AData[0] = $FE) and (AData[1] = $FF) then
+  begin
+    W := '';
+    SetLength(W, (N - 2) div 2);
+    for I := 1 to Length(W) do
+      W[I] := WideChar((Word(AData[2 * I]) shl 8) or AData[2 * I + 1]);
+    Exit(UTF8Encode(W));
+  end;
 
   // valid UTF-8: every byte from $80 on is part of a well-formed sequence
   IsUtf8 := True;
@@ -810,13 +819,35 @@ function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIn
 var
   Dir, Text: string;
   T: Int64;
+  Fresh: TCueFolder;
+  Known: Boolean;
 begin
+  { The disk is read outside the lock (a folder listed, its cue files and a
+    FLAC file's tags read: seconds on a drive that spins up), so a question
+    about another folder does not wait for it. The lock only guards the
+    cache: the look-up and what is put into it. }
   Dir := IncludeTrailingPathDelimiter(ExtractFilePath(AMusicFile));
   EnterCriticalSection(CacheLock);
   try
-    if (CacheFolder = nil) or (not SameText(CacheFolder.FDir, Dir)) or
-       (GetTickCount64 - CacheTick > CACHE_KEEP_MS) then
+    Known := (CacheFolder <> nil) and SameText(CacheFolder.FDir, Dir) and
+             (GetTickCount64 - CacheTick <= CACHE_KEEP_MS);
+  finally
+    LeaveCriticalSection(CacheLock);
+  end;
+  Fresh := nil;
+  if not Known then
+    Fresh := TCueFolder.Create(Dir);
+  EnterCriticalSection(CacheLock);
+  try
+    if Fresh <> nil then
     begin
+      FreeAndNil(CacheFolder);
+      CacheFolder := Fresh;
+      CacheTick := GetTickCount64;
+    end
+    else if (CacheFolder = nil) or not SameText(CacheFolder.FDir, Dir) then
+    begin
+      { another thread put its folder in meanwhile: this one once more }
       FreeAndNil(CacheFolder);
       CacheFolder := TCueFolder.Create(Dir);
       CacheTick := GetTickCount64;
@@ -828,22 +859,29 @@ begin
     if not SameText(ExtractFileExt(AMusicFile), '.flac') then
       Exit;
     Text := AEmbedded;
-    if Text = '' then
+    Known := Text <> '';
+    if (not Known) and SameText(CacheEmbFile, AMusicFile) and
+       (GetTickCount64 - CacheEmbTick <= CACHE_KEEP_MS) then
     begin
-      if SameText(CacheEmbFile, AMusicFile) and (GetTickCount64 - CacheEmbTick <= CACHE_KEEP_MS) then
-        Text := CacheEmbText
-      else if Assigned(CueEmbeddedTextOf) then
-      begin
-        Text := CueEmbeddedTextOf(AMusicFile);
-        CacheEmbFile := AMusicFile;
-        CacheEmbText := Text;
-        CacheEmbTick := GetTickCount64;
-      end;
+      Text := CacheEmbText;
+      Known := True;
     end;
-    Result := EmbeddedCueSheet(Text, ASheet, AFileIndex);
   finally
     LeaveCriticalSection(CacheLock);
   end;
+  if (not Known) and Assigned(CueEmbeddedTextOf) then
+  begin
+    Text := CueEmbeddedTextOf(AMusicFile);
+    EnterCriticalSection(CacheLock);
+    try
+      CacheEmbFile := AMusicFile;
+      CacheEmbText := Text;
+      CacheEmbTick := GetTickCount64;
+    finally
+      LeaveCriticalSection(CacheLock);
+    end;
+  end;
+  Result := EmbeddedCueSheet(Text, ASheet, AFileIndex);
 end;
 
 function CueTrackPathsOf(const AMusicFile: string; APaths: TStrings): Integer;

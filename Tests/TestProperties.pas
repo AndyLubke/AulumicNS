@@ -35,6 +35,10 @@ type
     procedure ATypedValueGoesToEverySelectedFile;
     procedure AFieldLeftAloneChangesNothing;
     procedure AnEmptiedFieldClearsTheValue;
+    procedure AnEmptyVariesFieldLeavesEachValue;
+    procedure AVariesFieldEmptiedAgainGivesEachValueBack;
+    procedure ATypedTotalIsKept;
+    procedure TextThatIsNoNumberLeavesTheNumber;
     procedure TheFolderOfAFileEndsWithADelimiter;
     procedure TheInspectorSumsUpSeveralFiles;
   end;
@@ -187,6 +191,88 @@ begin
   AssertEquals('The second', '', Rec(1)^.Current.Work);
   AssertTrue('Marked as changed', Rec(0)^.IsModified and Rec(1)^.IsModified);
   AssertEquals('The third keeps its work', 'Egmont', Rec(2)^.Current.Work);
+end;
+
+{ a field that shows "Varies" is empty on the screen: a change that leaves it
+  empty (a key with nothing to delete) is no wish to empty every file }
+procedure TTestProperties.AnEmptyVariesFieldLeavesEachValue;
+var
+  I: Integer;
+begin
+  PropertiesSelectRows(FForm, [0, 1, 2]);
+  AssertEquals(LBL_MULTIPLE_VALUES, PropertiesFieldHint(FForm, 'Work'));
+  PropertiesTypeField(FForm, 'Work', '');
+  AssertEquals('The first', 'Symphony No. 5', Rec(0)^.Current.Work);
+  AssertEquals('The second', 'Symphony No. 5', Rec(1)^.Current.Work);
+  AssertEquals('The third', 'Egmont', Rec(2)^.Current.Work);
+  for I := 0 to 2 do
+    AssertFalse('Nothing is marked as changed', Rec(I)^.IsModified);
+  AssertEquals('The field still says so', LBL_MULTIPLE_VALUES, PropertiesFieldHint(FForm, 'Work'));
+end;
+
+{ a text typed into such a field and taken out again: every file has the
+  value it had when the files were selected, an edit made before included }
+procedure TTestProperties.AVariesFieldEmptiedAgainGivesEachValueBack;
+begin
+  PropertiesSelectRows(FForm, [2]);
+  PropertiesTypeField(FForm, 'Work', 'Egmont, Op. 84');
+  PropertiesSelectRows(FForm, [0, 1, 2]);
+  PropertiesTypeField(FForm, 'Work', 'X');
+  AssertEquals('Typed: one value for all', 'X', Rec(0)^.Current.Work);
+  PropertiesTypeField(FForm, 'Work', '');
+  AssertEquals('The first', 'Symphony No. 5', Rec(0)^.Current.Work);
+  AssertEquals('The second', 'Symphony No. 5', Rec(1)^.Current.Work);
+  AssertEquals('The third keeps its earlier edit', 'Egmont, Op. 84', Rec(2)^.Current.Work);
+  AssertFalse('The first two are as loaded', Rec(0)^.IsModified or Rec(1)^.IsModified);
+  AssertTrue('The third is still changed', Rec(2)^.IsModified);
+  AssertEquals(LBL_MULTIPLE_VALUES, PropertiesFieldHint(FForm, 'Work'));
+  { a value typed after that goes to all again }
+  PropertiesTypeField(FForm, 'Work', 'One Work');
+  AssertEquals('One Work', Rec(1)^.Current.Work);
+  AssertEquals('One Work', Rec(2)^.Current.Work);
+end;
+
+{ '1/2' in Disc, '5/12' in Track: the number and the total }
+procedure TTestProperties.ATypedTotalIsKept;
+begin
+  PropertiesSelectRows(FForm, [0, 1]);
+  PropertiesTypeField(FForm, 'Disc', '1/2');
+  AssertEquals('The disc stays 1', 1, Rec(0)^.Current.Disc);
+  AssertEquals('Its total', 2, Rec(0)^.Current.DiscTotal);
+  AssertEquals('In the second file too', 2, Rec(1)^.Current.DiscTotal);
+  AssertTrue('A total alone is a change', Rec(0)^.IsModified and Rec(1)^.IsModified);
+  AssertEquals('Not the third', 0, Rec(2)^.Current.DiscTotal);
+  PropertiesSelectRows(FForm, [0, 1]);
+  AssertEquals('Shown as typed', '1/2', PropertiesFieldText(FForm, 'Disc'));
+
+  PropertiesSelectRows(FForm, [2]);
+  PropertiesTypeField(FForm, 'Track', '7/12');
+  AssertEquals(7, Rec(2)^.Current.Track);
+  AssertEquals(12, Rec(2)^.Current.TrackTotal);
+  { the number taken out in front of the total: the number stays }
+  PropertiesTypeField(FForm, 'Track', '/12');
+  AssertEquals('Still 7', 7, Rec(2)^.Current.Track);
+  { the total taken out again }
+  PropertiesTypeField(FForm, 'Track', '3');
+  AssertEquals('Back to the track it had', 3, Rec(2)^.Current.Track);
+  AssertEquals(0, Rec(2)^.Current.TrackTotal);
+  AssertFalse('As loaded', Rec(2)^.IsModified);
+end;
+
+{ 'CD1' is no number: the files keep the number they have; only an empty
+  field takes it away }
+procedure TTestProperties.TextThatIsNoNumberLeavesTheNumber;
+begin
+  PropertiesSelectRows(FForm, [0, 1, 2]);
+  PropertiesTypeField(FForm, 'Disc', 'CD1');
+  AssertEquals('The first', 1, Rec(0)^.Current.Disc);
+  AssertEquals('The third', 1, Rec(2)^.Current.Disc);
+  AssertFalse('Nothing changed', Rec(0)^.IsModified or Rec(2)^.IsModified);
+  PropertiesTypeField(FForm, 'Disc', '2');
+  AssertEquals(2, Rec(1)^.Current.Disc);
+  PropertiesTypeField(FForm, 'Disc', '');
+  AssertEquals('Emptied: no disc number', 0, Rec(1)^.Current.Disc);
+  AssertTrue(Rec(1)^.IsModified);
 end;
 
 { what "Open folder" hands to Explorer for a file's folder }

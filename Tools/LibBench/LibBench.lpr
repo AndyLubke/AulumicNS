@@ -858,7 +858,7 @@ var
   Buf: TBytes;
   I: Integer;
   T0: Double;
-  S1: string;
+  S1, S2: string;
   Stats: TUserStatsManager;
   Dict: TStringList;
   Crc: Cardinal;
@@ -890,15 +890,14 @@ begin
     Took('its checksum');
     if Crc = 0 then WriteLn('  (checksum 0)');
     S1 := '';
-    for I := 0 to TL.Count - 1 do S1 := LowerCase(StripAccents(TL[I]^.Title));
+    for I := 0 to TL.Count - 1 do S1 := SearchForm(TL[I]^.Title);
     Took('the search form of every title');
     for I := 0 to TL.Count - 1 do S1 := ExtractFileName(TL[I]^.FilePath);
     Took('the file name of every path');
     for I := 0 to TL.Count - 1 do
     begin
-      S1 := Stats.GenerateFingerprintFromClean(TL[I]^.CleanAlbumArtist, TL[I]^.CleanAlbum, TL[I]^.CleanTitle);
-      if TL[I]^.CleanAlbumArtist <> TL[I]^.CleanArtist then
-        S1 := Stats.GenerateFingerprintFromClean(TL[I]^.CleanArtist, TL[I]^.CleanAlbum, TL[I]^.CleanTitle);
+      Stats.TrackFingerprints(TL[I]^.Artist, TL[I]^.AlbumArtist, TL[I]^.Album, TL[I]^.Title,
+        TL[I]^.CleanArtist, TL[I]^.CleanAlbumArtist, TL[I]^.CleanAlbum, TL[I]^.CleanTitle, S1, S2);
     end;
     Took('the fingerprints for the play statistics');
     Dict.Sorted := False;

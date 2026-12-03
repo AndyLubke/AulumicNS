@@ -30,8 +30,16 @@ function OtherInstanceRunning: Boolean;
 { the first copy: its main window and the receiver, for later starts }
 procedure PublishMainWindow(Wnd: HWND);
 { the second copy: activates the first one and passes the paths; waits up
-  to 3 s for a copy that is still starting }
-procedure HandOverToRunning(const Paths: array of string);
+  to 3 s for a copy that is still starting. False: no running copy took
+  them (none shows a window, or it is closing and refuses) }
+function HandOverToRunning(const Paths: array of string): Boolean;
+{ the first copy, when its close begins: files of later starts are refused
+  from here on (nothing would add them any more), and its window is no
+  longer the one to bring to the front }
+procedure StopReceiving;
+{ the second copy, after a refusal: waits up to AMs for the first copy to end
+  and takes its place (True: this is the first copy now) }
+function WaitToBeFirst(AMs: Cardinal): Boolean;
 { files handed over by later starts since the last call }
 function TakeIncoming(Paths: TStrings): Boolean;
 
@@ -56,6 +64,7 @@ var
   MapView: PPublished = nil;
   ReceiverWnd: HWND = 0;
   Incoming: TStringList = nil;
+  Closing: Boolean = False;
 
 function OtherInstanceRunning: Boolean;
 begin
@@ -77,6 +86,7 @@ var
 begin
   if Msg = WM_COPYDATA then
   begin
+    if Closing then Exit(0);
     CD := PCopyDataStruct(LP);
     if (CD <> nil) and (CD^.dwData = CopyDataId) and (CD^.cbData > 0) and (CD^.cbData <= 4 * 1024 * 1024) then
     begin
@@ -147,7 +157,29 @@ begin
   Result := (Pub.MainWnd <> 0) and IsWindow(Pub.MainWnd);
 end;
 
-procedure HandOverToRunning(const Paths: array of string);
+procedure StopReceiving;
+begin
+  Closing := True;
+  if MapView <> nil then
+  begin
+    MapView^.MainWnd := 0;
+    MapView^.Receiver := 0;
+  end;
+end;
+
+function WaitToBeFirst(AMs: Cardinal): Boolean;
+var
+  T0: QWord;
+begin
+  T0 := GetTickCount64;
+  repeat
+    if not OtherInstanceRunning then Exit(True);
+    Sleep(200);
+  until GetTickCount64 - T0 > AMs;
+  Result := False;
+end;
+
+function HandOverToRunning(const Paths: array of string): Boolean;
 var
   Pub: TPublished;
   T0: QWord;
@@ -156,12 +188,14 @@ var
   CD: TCopyDataStruct;
   Res: DWORD_PTR;
 begin
+  Result := False;
   T0 := GetTickCount64;
   while not ReadPublished(Pub) do
   begin
     if GetTickCount64 - T0 > 3000 then Exit;
     Sleep(100);                      // the first copy may still be starting
   end;
+  Result := True;
   { this process was started by the user, so it may give the focus away }
   if IsIconic(Pub.MainWnd) then ShowWindow(Pub.MainWnd, SW_RESTORE);
   SetForegroundWindow(Pub.MainWnd);
@@ -173,7 +207,9 @@ begin
   CD.cbData := Length(Data);
   CD.lpData := PAnsiChar(Data);
   Res := 0;
-  SendMessageTimeoutW(Pub.Receiver, WM_COPYDATA, 0, LPARAM(@CD), SMTO_ABORTIFHUNG, 5000, @Res);
+  { 0: the copy is closing and refuses - or does not answer }
+  Result := (SendMessageTimeoutW(Pub.Receiver, WM_COPYDATA, 0, LPARAM(@CD), SMTO_ABORTIFHUNG, 5000, @Res) <> 0) and
+            (Res = 1);
 end;
 
 function TakeIncoming(Paths: TStrings): Boolean;

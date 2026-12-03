@@ -42,6 +42,18 @@ procedure MoveThreeBandMid(var AMidHz, AMidDB, ALowMidHz, ALowMidDB, AHighMidHz,
 // A missing, unreadable or oversized file gives '' as well.
 function ReadLastFmKeyFile(const AFile: string): string;
 
+// True when the settings file must be replaced by its backup before it is
+// read: it is missing or damaged (empty / truncated by a crash) and the backup
+// is good. A file that only cannot be opened - another program holds it - is
+// not damaged: it is given a second to become free and is never replaced.
+function IniNeedsItsBackup(const AIniPath, ABackupPath: string): Boolean;
+
+// Writes AIni to AIniPath through a temporary file that takes the place of
+// the settings file in one step; the file there before is first copied to
+// <ini>.bak when it is a good one. False with the reason in AError: the
+// settings file is then as it was.
+function SaveIniAtomic(AIni: TMemIniFile; const AIniPath: string; out AError: string): Boolean;
+
 type
 
   { TAppSettingsData }
@@ -154,19 +166,33 @@ type
   private
     FIniPath: string;
     FIniFile: TMemIniFile;
-    procedure AtomicSaveIniFile;
+    FSaveFailed: Boolean;
+    FSaveError: string;
+    function AtomicSaveIniFile: Boolean;
     procedure SanitizeValues;
     procedure LoadTonePresets;
   public
     Data : TAppSettingsData;
 
     constructor Create;
+    // On another settings file than the program's own
+    constructor CreateFor(const AIniPath: string);
     destructor  Destroy; override;
+    // Reads the settings file anew (as Create does, its backup taken when the
+    // file is missing or damaged); Load then gives what the file holds now.
+    // For a start that waited for another copy to save its settings and end.
+    procedure   ReadFileAgain;
     procedure   Load;
     // The settings as a first start has them (nothing is read from the
     // settings file, and Data is left as it is)
     function    DefaultData: TAppSettingsData;
-    procedure   Save(AForm: TForm);
+    // False when the settings file could not be written (it is then as it
+    // was; SaveError says why, and a log line is written)
+    function    Save(AForm: TForm): Boolean;
+    // The last Save could not write the settings file, and why
+    property    SaveFailed: Boolean read FSaveFailed;
+    property    SaveError: string read FSaveError;
+    property    IniPath: string read FIniPath;
     // Audio.OutputApi / DeviceID from OutputApi and the device
     // of that interface (WasapiDeviceID / AsioDriverID)
     procedure   SyncOutputDevice;
@@ -177,7 +203,7 @@ var
 
 implementation
 
-uses Windows, uAppStrings, uAppConsts, ALAudioTypes, uOSUtils, Math, AuTheme, uPlaylistFormat, uUpdateCheck;
+uses Windows, uAppStrings, uAppConsts, ALAudioTypes, uOSUtils, Math, AuTheme, uPlaylistFormat, uUpdateCheck, AuLog;
 
 const
   SEC_MAIN              = 'Main';
@@ -522,6 +548,35 @@ begin
   end;
 end;
 
+function IniNeedsItsBackup(const AIniPath, ABackupPath: string): Boolean;
+var
+  FS    : TFileStream;
+  Tries : Integer;
+  Free_ : Boolean;
+begin
+  if FileExists(AIniPath) then
+  begin
+    Free_ := False;
+    for Tries := 1 to 20 do
+    begin
+      if Tries > 1 then
+        Sleep(50);
+      try
+        FS := TFileStream.Create(AIniPath, fmOpenRead or fmShareDenyWrite);
+        FS.Free;
+        Free_ := True;
+      except
+        Free_ := False;
+      end;
+      if Free_ then
+        Break;
+    end;
+    if not Free_ then
+      Exit(False);
+  end;
+  Result := (not IniFileLooksValid(AIniPath)) and IniFileLooksValid(ABackupPath);
+end;
+
 // Copies ASource to ATarget through a flushed temp file plus an
 // atomic rename, so ATarget is always either the old or the complete new copy.
 function CopyFileAtomic(const ASource, ATarget: string): Boolean;
@@ -543,24 +598,29 @@ begin
 end;
 
 // Durable write-through flush of an already written file
-function FlushFileToDisk(const APath: string): Boolean;
+function FlushFileToDisk(const APath: string; out AError: string): Boolean;
 var
   FS: TFileStream;
 begin
   Result := False;
+  AError := '';
   try
     FS := TFileStream.Create(APath, fmOpenReadWrite or fmShareExclusive);
     try
       Result := FileFlush(FS.Handle);
+      if not Result then
+        AError := OSErrorText(GetLastOSError);
     finally
       FS.Free;
     end;
   except
-    Result := False;
+    on E: Exception do
+    begin
+      Result := False;
+      AError := E.Message;
+    end;
   end;
 end;
-
-{ TAppSettings }
 
 // Crash-safe settings save.
 //  1. TMemIniFile writes to <ini>.tmp (same encoding; clears Dirty).
@@ -569,63 +629,103 @@ end;
 //     valid, so a damaged ini can never overwrite a good backup.
 //  4. The temp file atomically replaces the ini (MoveFileEx write-through).
 // At every moment a complete ini and/or a complete backup exists on disk.
-procedure TAppSettings.AtomicSaveIniFile;
+// A step that fails ends the save with its reason; the ini is then untouched.
+function SaveIniAtomic(AIni: TMemIniFile; const AIniPath: string; out AError: string): Boolean;
 var
   BackupPath : string;
   TempPath   : string;
 begin
-  BackupPath := FIniPath + '.bak';
-  TempPath   := FIniPath + '.tmp';
+  Result     := False;
+  AError     := '';
+  BackupPath := AIniPath + '.bak';
+  TempPath   := AIniPath + '.tmp';
 
   try
     if FileExists(TempPath) then
       SysUtils.DeleteFile(TempPath);
 
-    FIniFile.Rename(TempPath, False);
+    AIni.Rename(TempPath, False);
     try
-      FIniFile.UpdateFile;
+      AIni.UpdateFile;
     finally
-      FIniFile.Rename(FIniPath, False);
+      AIni.Rename(AIniPath, False);
     end;
 
-    if not FlushFileToDisk(TempPath) then
+    if not FlushFileToDisk(TempPath, AError) then
     begin
       SysUtils.DeleteFile(TempPath);
       Exit;
     end;
 
-    if IniFileLooksValid(FIniPath) then
-      CopyFileAtomic(FIniPath, BackupPath);
+    if IniFileLooksValid(AIniPath) then
+      CopyFileAtomic(AIniPath, BackupPath);
 
-    CommitAtomicFile(TempPath, FIniPath, True);
+    // (takes the temp file away itself when the ini cannot be replaced)
+    Result := CommitAtomicFile(TempPath, AIniPath, AError, True);
   except
-    // The original ini (or its backup) is still intact; just drop the temp file
-    try
-      if FileExists(TempPath) then
-        SysUtils.DeleteFile(TempPath);
-    except
-      // Silent
+    on E: Exception do
+    begin
+      // The original ini (or its backup) is still intact; just drop the temp file
+      AError := E.Message;
+      try
+        if FileExists(TempPath) then
+          SysUtils.DeleteFile(TempPath);
+      except
+        // Silent
+      end;
     end;
   end;
 end;
 
-constructor TAppSettings.Create;
-var
-  BackupPath: string;
-begin
-  FIniPath   := AppIniPath;
-  BackupPath := FIniPath + '.bak';
+{ TAppSettings }
 
-  // Restore the backup when the ini is missing OR damaged
-  // (empty / truncated by a crash). The backup itself is kept (copied, not moved).
-  if (not IniFileLooksValid(FIniPath)) and IniFileLooksValid(BackupPath) then
+function TAppSettings.AtomicSaveIniFile: Boolean;
+begin
+  Result      := SaveIniAtomic(FIniFile, FIniPath, FSaveError);
+  FSaveFailed := not Result;
+  if Result then
+    FSaveError := ''
+  else
+    AddLog(SafeFormat(FMT_LOG_SETTINGS_SAVE_FAILED, [FSaveError]), False, True);
+end;
+
+constructor TAppSettings.Create;
+begin
+  CreateFor(AppIniPath);
+end;
+
+// The settings file as it is on the disk now. The backup takes its place first
+// when the file is missing OR damaged (empty / truncated by a crash); the
+// backup itself is kept (copied, not moved).
+function OpenIniFile(const AIniPath: string): TMemIniFile;
+begin
+  if IniNeedsItsBackup(AIniPath, AIniPath + '.bak') then
   try
-    CopyFileAtomic(BackupPath, FIniPath);
+    CopyFileAtomic(AIniPath + '.bak', AIniPath);
   except
     // silent fail
   end;
+  Result := TMemIniFile.Create(AIniPath);
+end;
 
-  FIniFile              := TMemIniFile.Create(FIniPath);
+procedure TAppSettings.ReadFileAgain;
+var
+  Fresh: TMemIniFile;
+begin
+  try
+    Fresh := OpenIniFile(FIniPath);
+  except
+    // a file that cannot be read now: what was read before stays
+    Exit;
+  end;
+  FIniFile.Free;
+  FIniFile := Fresh;
+end;
+
+constructor TAppSettings.CreateFor(const AIniPath: string);
+begin
+  FIniPath              := AIniPath;
+  FIniFile              := OpenIniFile(FIniPath);
   Data.LibraryFontSize  := FONT_LISTDEFAULTSIZE;
   Data.PlayListFontSize := FONT_LISTDEFAULTSIZE;
 end;
@@ -1105,14 +1205,29 @@ begin
   Data.LibraryTileSort              := SettingsAdjust(Data.LibraryTileSort,              0, 5);
 end;
 
-procedure TAppSettings.Save(AForm: TForm);
+function TAppSettings.Save(AForm: TForm): Boolean;
 var
   I: Integer;
+  State: TWindowState;
+  Placement: TWindowPlacement;
 begin
   FIniFile.Clear;
 
   FIniFile.WriteInteger(SEC_MAIN, KEY_MOD_VERSION, Data.ModificationVersion);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_STATE, Ord(AForm.WindowState));
+  { a window closed while it is minimized comes back as it was before it was
+    minimized: maximized when Windows would restore it to that }
+  State := AForm.WindowState;
+  if (State = wsMinimized) and AForm.HandleAllocated then
+  begin
+    Placement := Default(TWindowPlacement);
+    Placement.length := SizeOf(Placement);
+    if GetWindowPlacement(AForm.Handle, @Placement) and
+       ((Placement.flags and 2 { WPF_RESTORETOMAXIMIZED }) <> 0) then
+      State := wsMaximized
+    else
+      State := wsNormal;
+  end;
+  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_STATE, Ord(State));
 
   // Always persist normal/restored window bounds even when closing Maximized!
   if AForm.WindowState = wsNormal then
@@ -1271,7 +1386,7 @@ begin
   FIniFile.DeleteKey(SEC_UI, KEY_PREFS_CARDS);
   FIniFile.WriteString(SEC_UI, KEY_LAST_ADD_DIR,    Data.LastAddDir);
 
-  AtomicSaveIniFile;
+  Result := AtomicSaveIniFile;
 end;
 
 initialization

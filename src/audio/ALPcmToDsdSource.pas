@@ -68,6 +68,7 @@ type
     FDsdL, FDsdR: array of Byte;    // converted and not yet handed out
     FHave: Integer;                 // bytes of each channel in them
     FEnded: Boolean;
+    FHalfHeld: Boolean;   // the end was reported once with half a frame kept
     function GetResets(AChannel: Integer): Integer;
   public
     { called with every block of PCM before it is converted (after the gain
@@ -123,6 +124,12 @@ var
     bit lowest, a DoP frame wants it highest }
   Reversed: array[Byte] of Byte;
 
+  { the design of each DSD rate, made at its first use: it depends on the rate
+    alone, and making it takes longer than a track should wait for its start }
+  DesignLock: TRTLCriticalSection;
+  DesignMade, DesignOk: array[0..High(PCM_TO_DSD_MULTIPLES)] of Boolean;
+  Designs: array[0..High(PCM_TO_DSD_MULTIPLES)] of TDsdModDesign;
+
 function IsPcmToDsdMultiple(AMultiple: Integer): Boolean;
 var
   I: Integer;
@@ -146,12 +153,35 @@ begin
   if AMultiple <= 64 then Result := 5 else Result := 7;
 end;
 
-function PcmToDsdDesign(AMultiple: Integer; out ADesign: TDsdModDesign): Boolean;
+function MakePcmToDsdDesign(AMultiple: Integer; out ADesign: TDsdModDesign): Boolean;
 begin
   if AMultiple <= 64 then
     Result := DesignDsdModulator(5, 44100.0 * AMultiple, 20000, 1.4, ADesign)
   else
     Result := DesignDsdModulator(7, 44100.0 * AMultiple, 20000, 1.3, ADesign);
+end;
+
+function PcmToDsdDesign(AMultiple: Integer; out ADesign: TDsdModDesign): Boolean;
+var
+  I, Slot: Integer;
+begin
+  Slot := -1;
+  for I := 0 to High(PCM_TO_DSD_MULTIPLES) do
+    if PCM_TO_DSD_MULTIPLES[I] = AMultiple then Slot := I;
+  if Slot < 0 then
+    Exit(MakePcmToDsdDesign(AMultiple, ADesign));
+  EnterCriticalSection(DesignLock);
+  try
+    if not DesignMade[Slot] then
+    begin
+      DesignOk[Slot]   := MakePcmToDsdDesign(AMultiple, Designs[Slot]);
+      DesignMade[Slot] := True;
+    end;
+    ADesign := Designs[Slot];
+    Result  := DesignOk[Slot];
+  finally
+    LeaveCriticalSection(DesignLock);
+  end;
 end;
 
 { ---- TPcmToDsdSource ---- }
@@ -289,9 +319,17 @@ begin
     if FEnded then
     begin
       { half a frame is left at the end (DSD64 makes one byte per PCM
-        frame): filled up with the idle pattern }
+        frame). The end is reported first without it: a next track that
+        goes on without a break takes it over (PrepareGapless) and fills the
+        frame with its own first byte. Asked again, the stream really ends
+        here: the half frame is filled up with the idle pattern }
       if FHave = 1 then
       begin
+        if not FHalfHeld then
+        begin
+          FHalfHeld := True;
+          Break;
+        end;
         FDsdL[1] := IDLE;
         FDsdR[1] := IDLE;
         FHave := 2;
@@ -337,6 +375,7 @@ begin
   FConv.Reset;
   FHave := 0;
   FEnded := False;
+  FHalfHeld := False;
 end;
 
 function TPcmToDsdSource.CheckClipping: boolean;
@@ -405,5 +444,9 @@ end;
 
 initialization
   MakeReversed;
+  InitCriticalSection(DesignLock);
+
+finalization
+  DoneCriticalSection(DesignLock);
 
 end.

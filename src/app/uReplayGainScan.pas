@@ -17,7 +17,8 @@ unit uReplayGainScan;
                                      completed with its other library tracks
     RemoveAlbumsWithGain             "missing only": drops the albums whose
                                      tracks all have ReplayGain
-    RGAlbumKey                       folder + album artist + album
+    RGAlbumKey                       folder + album artist + album (see
+                                     uLibraryManager.ReplayGainAlbumKey)
     GainFromLoudness                 the gain of a measured loudness
   AuReplayGainForm asks what to scan and shows the results; uReplayGainThread
   measures the loudness. Covered by Tests\TestReplayGainScan.pas.
@@ -49,6 +50,9 @@ type
     TrackPeak: Double;
     AlbumGain: Double;
     AlbumPeak: Double;
+    // date and size of the file before it was measured (0 = not known)
+    FileTime : Int64;
+    FileSize : Int64;
     Status   : TRGResultStatus;
   end;
   PRGScanResult = ^TRGScanResult;
@@ -74,9 +78,10 @@ type
 // The text of a status in the results list
 function RGStatusText(AStatus: TRGResultStatus): string;
 
-// The album of a track for a scan: folder + album artist + album, trimmed and
-// in lower case (as TLibraryManager.GetDistinctAlbumBuckets groups)
-function RGAlbumKey(const ATrack: TTrackInfo): string;
+// The album of a track for a scan (uLibraryManager.ReplayGainAlbumKey, as
+// TLibraryManager.GetDistinctAlbumBuckets groups). AAlbumArtists: the albums
+// with an album artist of their own, when the caller collected them.
+function RGAlbumKey(const ATrack: TTrackInfo; AAlbumArtists: TStrings = nil): string;
 
 // The ReplayGain of a measured loudness (EBU R128, LUFS): reference level
 // -18 LUFS, so -18 - ALoudness, limited to -60..+24 dB. Silence (-70 LUFS
@@ -160,11 +165,9 @@ begin
   end;
 end;
 
-function RGAlbumKey(const ATrack: TTrackInfo): string;
+function RGAlbumKey(const ATrack: TTrackInfo; AAlbumArtists: TStrings): string;
 begin
-  Result := LowerCase(Trim(ExtractFileDir(ATrack.FilePath)) + '|' +
-                      Trim(ATrack.AlbumArtist) + '|' +
-                      Trim(ATrack.Album));
+  Result := ReplayGainAlbumKey(ATrack, AAlbumArtists);
 end;
 
 // The same rule for a track and an album
@@ -238,6 +241,7 @@ procedure AddSelectionGroups(AManager: TLibraryManager; ATracks: TTrackList;
   AGroups: TRGAlbumGroups; var ATrackCount: Integer);
 var
   DistinctAlbums: TStringList;
+  Named         : TStringList;
   FileList      : TStringList;
   LibTracks     : TTrackInfoArray;
   Track         : PTrackInfo;
@@ -245,7 +249,18 @@ var
   AlbKey        : string;
 begin
   DistinctAlbums := TStringList.Create;
+  Named          := NewReplayGainAlbumArtists;
   try
+    // A copy of the library, so its lock is not held. Which albums have an
+    // album artist of their own is asked of the whole library and of the
+    // selection (a selected file need not be in the library).
+    LibTracks := AManager.SnapshotTracks;
+    for I := 0 to High(LibTracks) do
+      NoteReplayGainAlbumArtist(LibTracks[I], Named);
+    for I := 0 to ATracks.Count - 1 do
+      if Assigned(ATracks[I]) then
+        NoteReplayGainAlbumArtist(ATracks[I]^, Named);
+
     DistinctAlbums.Sorted        := True;
     DistinctAlbums.Duplicates    := dupIgnore;
     DistinctAlbums.CaseSensitive := False;
@@ -258,7 +273,7 @@ begin
       if (not Assigned(Track)) or (Track^.FilePath = '') then
         Continue;
 
-      AlbKey := RGAlbumKey(Track^);
+      AlbKey := RGAlbumKey(Track^, Named);
       Idx    := DistinctAlbums.IndexOf(AlbKey);
       if Idx < 0 then
       begin
@@ -282,15 +297,13 @@ begin
     // tracks that were not selected).
     if DistinctAlbums.Count > 0 then
     begin
-      // A copy of the library, so its lock is not held
-      LibTracks := AManager.SnapshotTracks;
       for I := 0 to High(LibTracks) do
       begin
         Track := @LibTracks[I];
         if Track^.FilePath = '' then
           Continue;
 
-        Idx := DistinctAlbums.IndexOf(RGAlbumKey(Track^));
+        Idx := DistinctAlbums.IndexOf(RGAlbumKey(Track^, Named));
         if Idx < 0 then
           Continue;
 
@@ -301,9 +314,10 @@ begin
           Inc(ATrackCount);
         end;
       end;
-      LibTracks := nil;
     end;
   finally
+    LibTracks := nil;
+    Named.Free;
     DistinctAlbums.Free;
   end;
 end;

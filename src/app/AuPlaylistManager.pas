@@ -424,7 +424,9 @@ begin
     end;
     if N = '' then
     begin
-      AuMessage('The playlist could not be read: ' + Err, amError, abOK, 'Import playlist');
+      { (no error named: the import was stopped) }
+      if Err <> '' then
+        AuMessage('The playlist could not be read: ' + Err, amError, abOK, 'Import playlist');
       Exit;
     end;
     RecordChange(N);

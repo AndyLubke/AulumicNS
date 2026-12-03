@@ -103,7 +103,7 @@ function NameKey(const AName: string): string;
 var
   S: string;
 begin
-  S := Trim(LowerCase(StripAccents(AName)));
+  S := Trim(SearchForm(AName));
   if Copy(S, 1, 4) = 'the ' then Delete(S, 1, 4);
   Result := Squeeze(S);
 end;
@@ -113,7 +113,7 @@ var
   S: string;
   P: Integer;
 begin
-  S := Trim(LowerCase(StripAccents(AName)));
+  S := Trim(SearchForm(AName));
   P := Pos(',', S);
   if P > 1 then
     S := Copy(S, 1, P - 1)

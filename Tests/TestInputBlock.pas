@@ -37,6 +37,7 @@ type
     procedure EscapeIsNoticed;
     procedure BlocksNest;
     procedure PendingInputIsDiscarded;
+    procedure AWindowOpenedDuringTheBlockTakesInput;
   end;
 
 implementation
@@ -207,6 +208,34 @@ begin
     PostMessageW(FOther, WM_LBUTTONDOWN, 0, 0);
     Pump;
     AssertEquals('No longer allowed', 1, Got(FOther, WM_LBUTTONDOWN));
+  finally
+    EndInputBlock;
+  end;
+end;
+
+{ A window that opens while the block lasts (a message box from a timer that
+  runs during a drive wait) must be answerable: its own modal loop runs
+  inside the wait, so the block cannot end before it is closed }
+procedure TTestInputBlock.AWindowOpenedDuringTheBlockTakesInput;
+var
+  Box, BoxChild: HWND;
+begin
+  BeginInputBlock;
+  try
+    Box := NewWindow(0);
+    BoxChild := NewWindow(Box);
+    try
+      PostMessageW(FWnd, WM_LBUTTONDOWN, 0, 0);
+      PostMessageW(Box, WM_LBUTTONDOWN, 0, 0);
+      PostMessageW(BoxChild, WM_KEYDOWN, VK_RETURN, 0);
+      Pump;
+      AssertEquals('A window of before stays blocked', 0, Got(FWnd, WM_LBUTTONDOWN));
+      AssertEquals('The new window takes the click', 1, Got(Box, WM_LBUTTONDOWN));
+      AssertEquals('Its child takes the key', 1, Got(BoxChild, WM_KEYDOWN));
+    finally
+      DestroyWindow(BoxChild);
+      DestroyWindow(Box);
+    end;
   finally
     EndInputBlock;
   end;

@@ -49,6 +49,8 @@ type
     procedure FolderWithVirtualFoldersGivesTheirTracksToo;
     procedure ComposersGroupListsEachComposer;
     procedure SearchPassesOverFullStopsAndCommas;
+    procedure SearchIgnoresCapitalsInEveryAlphabet;
+    procedure TheStatisticsKeyKeepsItsFormInEveryAlphabet;
     procedure LoadDecodesEscapedCharacters;
     procedure SaveAndReloadKeepsEverything;
     procedure EditedTagsWithSpecialCharactersSurvive;
@@ -91,19 +93,33 @@ type
     procedure TearDown; override;
   published
     procedure AnEditSurvivesWithoutASave;
+    procedure ABulkChangeSurvivesWithoutASave;
     procedure TheWorkSurvivesInTheJournalAndTheSnapshot;
     procedure AJournalOfAnOlderSnapshotIsIgnored;
     procedure ATornJournalRecordIsIgnored;
     procedure ADamagedSnapshotIsKeptAsABackup;
+    procedure ADamagedSnapshotGetsOneBackupNotOnePerStart;
+    procedure ALibraryFileInUseAtTheStartIsNotReplaced;
+    procedure ALibraryJournalInUseAtTheStartIsReadBeforeTheFirstWrite;
+    procedure ALibrarySaveThatFailsIsRememberedWithItsReason;
+    procedure AStatsChangeThatCannotBeWrittenIsRemembered;
+    procedure AStatsFileHeldAtTheStartKeepsItsJournal;
+    procedure AStatsFileHeldByAWriterIsNotReplaced;
     procedure StatsSurviveWithoutASave;
+    procedure ADamagedStatsFileKeepsItsJournalAside;
     procedure StatsSnapshotKeepsEveryValue;
+    procedure APlayKeepsWhatTheFallbackKeyHolds;
+    procedure ARatingSetToNoneStaysSoUnderBothKeys;
+    procedure TheHeartKeepsRatingsOfOneToFourStars;
+    procedure AMoveOfTheStatisticsLooksPastAnEmptyEntry;
+    procedure TheSessionEndCountsThePlayingTrack;
     procedure ReaderRefusesShortData;
   end;
 
 implementation
 
 uses
-  TestHelpers, uDbStore, uUserStatsManager, uLibraryDatabase, uAppStrings;
+  TestHelpers, uDbStore, uUserStatsManager, uLibraryDatabase, uAppStrings, uMetaUtils;
 
 const
   TRACK1_PATH = 'D:\Music\Miles Davis\Kind of Blue\01 - So What.flac';
@@ -566,6 +582,75 @@ begin
   end;
 end;
 
+// Capitals and small letters are the same to the search and to a playlist
+// rule in Cyrillic and Greek too, and in the Latin letters that keep their
+// form when accents are stripped
+procedure TTestLibraryDatabase.SearchIgnoresCapitalsInEveryAlphabet;
+
+  function Line(const AFile, ATitle, AArtist: string): string;
+  begin
+    Result := TrackLine(['D:\Music\' + AFile, 'D:\Music', ATitle, AArtist, 'Album', 'Genre', '1',
+      '1500000000', '03:00', AArtist, '1', '2000', '2000', '44100', '16', '1700000000', 'False',
+      '1000', '', '', '']);
+  end;
+
+var
+  Lib: TLibraryManager;
+  SL, A, B, C, D: TStringList;
+  TL: TTrackList;
+  Txt: string;
+
+  function Hits(const AQuery: string): Integer;
+  begin
+    Lib.SearchLibrary(AQuery, A, B, C, D, TL);
+    Result := TL.Count;
+  end;
+
+  function RuleHits(const AQuery: string): Integer;
+  begin
+    Lib.GetTracksByQuery(AQuery, TL);
+    Result := TL.Count;
+  end;
+
+begin
+  Txt := FDbFile + '.case.txt';
+  SL := TStringList.Create;
+  A := TStringList.Create;
+  B := TStringList.Create;
+  C := TStringList.Create;
+  D := TStringList.Create;
+  TL := TTrackList.Create;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    SL.Add('?FOLDER?D:\Music');
+    SL.Add(Line('1.flac', 'Группа крови', 'КИНО'));
+    SL.Add(Line('2.flac', 'Звезда по имени Солнце', 'Кино'));
+    SL.Add(Line('3.flac', 'Συννεφιασμένη Κυριακή', 'ΤΣΙΤΣΑΝΗΣ'));
+    SL.Add(Line('4.flac', 'Straße', 'ÞEYR'));
+    SL.Add(Line('5.flac', 'So What', 'Miles Davis'));
+    SL.SaveToFile(Txt, TEncoding.UTF8);
+    AssertEquals('Imported', 5, ImportTextDatabase(Lib, Txt));
+
+    AssertEquals('Cyrillic, small letters typed', 2, Hits('кино'));
+    AssertEquals('Cyrillic, capitals typed', 2, Hits('КИНО'));
+    AssertEquals('A Cyrillic title', 1, Hits('ГРУППА'));
+    AssertEquals('Greek, small letters typed', 1, Hits('τσιτσανης'));
+    AssertEquals('A Latin letter that keeps its form', 1, Hits('þeyr'));
+    AssertEquals('Latin as before', 1, Hits('miles'));
+    AssertEquals('A playlist rule, small letters', 2, RuleHits('%artist% HAS кино'));
+    AssertEquals('A playlist rule, capitals', 2, RuleHits('%artist% HAS КИНО'));
+  finally
+    Lib.Free;
+    TL.Free;
+    D.Free;
+    C.Free;
+    B.Free;
+    A.Free;
+    SL.Free;
+    DeleteFile(Txt);
+  end;
+end;
+
 procedure TTestLibraryDatabase.LoadDecodesEscapedCharacters;
 var
   Lib: TLibraryManager;
@@ -586,6 +671,164 @@ begin
     AssertEquals('Empty field', '', T^.Performer);
   finally
     Lib.Free;
+  end;
+end;
+
+// The key of a track's play statistics is stored in their file, so it keeps
+// its form - small ASCII letters, Latin accents off, every other letter as
+// the tag has it - whatever the search does with capitals in other
+// alphabets. The library (import, load, an edited record) builds the key the
+// playlist and Properties build from the tags.
+procedure TTestLibraryDatabase.TheStatisticsKeyKeepsItsFormInEveryAlphabet;
+const
+  KEY_CYRILLIC = 'КИНО::album::Группа крови';
+  KEY_GREEK    = 'ΤΣΙΤΣΑΝΗΣ::album::Συννεφιασμένη Κυριακή';
+  KEY_LATIN    = 'miles davis::album::so what';
+  KEY_ACCENT   = 'antonin dvorak::album::largo';
+  KEY_EDITED   = 'КИНО::album::ГРУППА КРОВИ (live)';
+  // Stored keys as the bytes of their UTF-8 text (see CheckStoredForms).
+  // These are what the statistics files hold: a difference here means that
+  // ratings and play counts are no longer found, never that the lines below
+  // are to be written anew.
+  KEYHEX_LETTERS     =
+    '6161616161616165636565656569696969646E6F6F6F6F6FC3976F7575757579C39E7373' +
+    '6161616161616165636565656569696969646E6F6F6F6F6FC3B76F7575757579C3BE79' +
+    '616161616161636363636363636364646464656565656565656565656767676767676767' +
+    'C4A4C4A5C4A6C4A769696969696969696969C4B2C4B3C4B4C4B5C4B6C4B7C4B8' +
+    '6C6C6C6C6C6CC4BFC5806C6C6E6E6E6E6E6EC589C58AC58B6F6F6F6F6F6F6F656F65' +
+    '7272727272727373737373737373747474747474757575757575757575757575' +
+    'C5B4C5B57979797A7A7A7A7A7AC5BFC898C899E1BA9E' +
+    '3A3A616C62756D3A3A7469746C65';
+  KEYHEX_PUNCTUATION =
+    '6D722E20742C206A722E3A3A6E6F2E2035202D20226C6976652220283230303129205B6469736320315D' +
+    '3A3A6974277320612E6D2E202F20702E6D2E3F';
+  KEYHEX_NO_TAGS     =
+    '756E6B6E6F776E206172746973743A3A756E6B6E6F776E20616C62756D3A3A303120747261636B2030312E666C6163';
+
+  function Line(const AFile, ATitle, AArtist: string): string;
+  begin
+    Result := TrackLine(['D:\Music\' + AFile, 'D:\Music', ATitle, AArtist, 'Album', 'Genre', '1',
+      '1500000000', '03:00', AArtist, '1', '2000', '2000', '44100', '16', '1700000000', 'False',
+      '1000', '', '', '']);
+  end;
+
+var
+  Lib: TLibraryManager;
+  Stats: TUserStatsManager;
+  SL: TStringList;
+  Txt: string;
+  T: TTrackInfo;
+  P: PUserTrackStats;
+
+  procedure CheckKey(ALib: TLibraryManager; const AWhen, AFile, AKey: string);
+  begin
+    AssertTrue(AWhen + ': ' + AFile + ' found', ALib.TryGetTrack('D:\Music\' + AFile, T));
+    AssertEquals(AWhen + ': the key of ' + AFile, AKey, T.PrimaryFingerprint);
+    AssertEquals(AWhen + ': ' + AFile + ' as the tags give it',
+      Stats.GenerateFingerprint(T.AlbumArtist, T.Album, T.Title), T.PrimaryFingerprint);
+  end;
+
+  function HexOf(const S: string): string;
+  var
+    K: Integer;
+  begin
+    Result := '';
+    for K := 1 to Length(S) do
+      Result := Result + IntToHex(Ord(S[K]), 2);
+  end;
+
+  // The key of a track both ways it is made: from the tags alone, and from
+  // the tags with their search forms as the library makes it
+  procedure CheckForm(AStats: TUserStatsManager; const AWhat, AArtist, AAlbum, ATitle, AKeyHex: string);
+  var
+    Primary, Fallback: string;
+  begin
+    AssertEquals(AWhat + ': from the tags', AKeyHex,
+      HexOf(AStats.GenerateFingerprint(AArtist, AAlbum, ATitle)));
+    AStats.TrackFingerprints(AArtist, AArtist, AAlbum, ATitle,
+      SearchForm(AArtist), SearchForm(AArtist), SearchForm(AAlbum), SearchForm(ATitle),
+      Primary, Fallback);
+    AssertEquals(AWhat + ': as the library makes it', AKeyHex, HexOf(Primary));
+    AssertEquals(AWhat + ': no second key', '', Fallback);
+  end;
+
+  // The keys as they are stored (their UTF-8 bytes), for every letter of
+  // Latin-1 and Latin Extended-A - with and without an accent that the key
+  // drops -, for a letter outside them, for punctuation, and for a track
+  // whose file has no artist and no album tag
+  procedure CheckStoredForms(AStats: TUserStatsManager);
+  var
+    Letters: UnicodeString;
+    C: Integer;
+  begin
+    Letters := '';
+    for C := $00C0 to $017F do
+      Letters := Letters + WideChar(C);
+    Letters := Letters + WideChar($0218) + WideChar($0219) + WideChar($1E9E);
+    CheckForm(AStats, 'Every letter', UTF8Encode(Letters), 'Album', 'Title', KEYHEX_LETTERS);
+    CheckForm(AStats, 'Punctuation', 'Mr. T, Jr.', 'No. 5 - "Live" (2001) [Disc 1]',
+      '  It''s A.M. / P.M.?  ', KEYHEX_PUNCTUATION);
+    CheckForm(AStats, 'No tags', LBL_UNKNOWN_ARTIST, LBL_UNKNOWN_ALBUM, '01 Track 01.flac',
+      KEYHEX_NO_TAGS);
+  end;
+
+  procedure CheckAll(ALib: TLibraryManager; const AWhen: string);
+  begin
+    CheckKey(ALib, AWhen, '1.flac', KEY_CYRILLIC);
+    CheckKey(ALib, AWhen, '3.flac', KEY_GREEK);
+    CheckKey(ALib, AWhen, '5.flac', KEY_LATIN);
+    CheckKey(ALib, AWhen, '6.flac', KEY_ACCENT);
+  end;
+
+begin
+  Txt := FDbFile + '.key.txt';
+  SL := TStringList.Create;
+  Stats := TUserStatsManager.Create(FDbFile + '.stats.adb');
+  UserStatsManager := Stats;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    // a rating given before, under the key as it is stored
+    Stats.GetStats(KEY_CYRILLIC)^.Rating := 4;
+
+    SL.Add('?FOLDER?D:\Music');
+    SL.Add(Line('1.flac', 'Группа крови', 'КИНО'));
+    SL.Add(Line('3.flac', 'Συννεφιασμένη Κυριακή', 'ΤΣΙΤΣΑΝΗΣ'));
+    SL.Add(Line('5.flac', 'So What', 'Miles Davis'));
+    SL.Add(Line('6.flac', 'Largo', 'Antonín Dvořák'));
+    SL.SaveToFile(Txt, TEncoding.UTF8);
+    AssertEquals('Imported', 4, ImportTextDatabase(Lib, Txt));
+    CheckAll(Lib, 'Imported');
+
+    AssertTrue('Track 1', Lib.TryGetTrack('D:\Music\1.flac', T));
+    P := Stats.PeekStats(T.PrimaryFingerprint);
+    AssertNotNull('The rating is found through the library', P);
+    AssertEquals('The rating', 4, P^.Rating);
+
+    // saved and loaded again
+    Lib.IsDirty := True;
+    Lib.SaveDatabase;
+    FreeAndNil(Lib);
+    Lib := TLibraryManager.Create(FDbFile);
+    Lib.LoadDatabase;
+    CheckAll(Lib, 'Loaded');
+
+    // an edited title: the key in the same form, and the rating goes with it
+    AssertTrue('Track 1 again', Lib.TryGetTrack('D:\Music\1.flac', T));
+    T.Title := 'ГРУППА КРОВИ (live)';
+    Lib.UpdateRecord(T);
+    CheckKey(Lib, 'Edited', '1.flac', KEY_EDITED);
+    P := Stats.PeekStats(KEY_EDITED);
+    AssertNotNull('The rating moved to the new key', P);
+    AssertEquals('The rating after the edit', 4, P^.Rating);
+
+    CheckStoredForms(Stats);
+  finally
+    Lib.Free;
+    UserStatsManager := nil;
+    Stats.IsDirty := False;
+    Stats.Free;
+    SL.Free;
+    DeleteFile(Txt);
   end;
 end;
 
@@ -1319,6 +1562,41 @@ begin
   AssertEquals('Kept in the new snapshot', 'So What (journal)', TitleAfterReload(TRACK1_PATH));
 end;
 
+// A change of many tracks at once writes its journal records with one flush;
+// they are all there afterwards
+procedure TTestLibraryStore.ABulkChangeSurvivesWithoutASave;
+var
+  Lib: TLibraryManager;
+  Files: TStringList;
+  T: TTrackInfo;
+begin
+  Files := TStringList.Create;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    Files.Add(TRACK1_PATH);
+    Files.Add(TRACK2_PATH);
+    Lib.SetReplayGainFlags(Files, False);
+    Lib.SaveDatabase;
+    AssertEquals('Both marked', 2, Lib.SetReplayGainFlags(Files, True));
+    Lib.IsDirty := False;
+  finally
+    Lib.Free;
+    Files.Free;
+  end;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    AssertTrue('Track 1 found', Lib.TryGetTrack(TRACK1_PATH, T));
+    AssertTrue('Track 1 from the journal', T.HasReplayGain);
+    AssertTrue('Track 2 found', Lib.TryGetTrack(TRACK2_PATH, T));
+    AssertTrue('Track 2 from the journal', T.HasReplayGain);
+    Lib.IsDirty := False;
+  finally
+    Lib.Free;
+  end;
+end;
+
 // The work of a track: in the journal behind the fields an earlier version
 // reads, in the snapshot behind its tracks
 procedure TTestLibraryStore.TheWorkSurvivesInTheJournalAndTheSnapshot;
@@ -1459,6 +1737,330 @@ begin
   AssertEquals('The damaged file kept as a backup', 1, Backups);
 end;
 
+function CountFiles(const AMask: string): Integer;
+var
+  SR: TSearchRec;
+begin
+  Result := 0;
+  if FindFirst(AMask, faAnyFile, SR) = 0 then
+  begin
+    repeat
+      Inc(Result);
+    until FindNext(SR) <> 0;
+    FindClose(SR);
+  end;
+end;
+
+{ A damaged file that stays (nothing is saved over it) is copied once, not
+  again at every start }
+procedure TTestLibraryStore.ADamagedSnapshotGetsOneBackupNotOnePerStart;
+var
+  Lib: TLibraryManager;
+  B: TBytes;
+  Round: Integer;
+begin
+  B := ReadFileBytes(FDbFile);
+  B[Length(B) div 2] := B[Length(B) div 2] xor $FF;
+  WriteFileBytes(FDbFile, B);
+  for Round := 1 to 2 do
+  begin
+    Lib := TLibraryManager.Create(FDbFile);
+    try
+      Lib.LoadDatabase;
+      AssertEquals('Nothing loaded from a damaged file', 0, Lib.GetTrackCount);
+    finally
+      Lib.Free;
+    end;
+    Sleep(1100);                     // the copies are named by the second
+  end;
+  AssertEquals('One copy of the one damaged file', 1, CountFiles(FDir + 'library.adb.*.bak'));
+end;
+
+{ Another program has the library file open for writing while it is loaded.
+  That is no damaged file: nothing is saved over it, and after the other
+  program has let go the tracks are all there }
+procedure TTestLibraryStore.ALibraryFileInUseAtTheStartIsNotReplaced;
+var
+  Lib: TLibraryManager;
+  Hold: TFileStream;
+begin
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Hold := TFileStream.Create(FDbFile, fmOpenReadWrite or fmShareDenyWrite);
+    try
+      Lib.LoadDatabase;
+    finally
+      Hold.Free;
+    end;
+    AssertEquals('Nothing could be read', 0, Lib.GetTrackCount);
+    AssertTrue('The library says that its file is in use', Lib.DatabaseInUse);
+    Lib.AddScanFolder('E:\Somewhere else');
+    Lib.IsDirty := True;
+    Lib.SaveDatabase;
+  finally
+    Lib.Free;
+  end;
+  AssertEquals('No copy of a file that is not damaged', 0, CountFiles(FDir + 'library.adb.*.bak'));
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    AssertEquals('The tracks are still in the file', 2, Lib.GetTrackCount);
+    AssertFalse('Read: not in use', Lib.DatabaseInUse);
+    Lib.IsDirty := False;
+  finally
+    Lib.Free;
+  end;
+end;
+
+{ Another program holds the library file when it is to be replaced. The
+  library says that the save failed and why, stays unsaved, and writes
+  everything once the file is free }
+procedure TTestLibraryStore.ALibrarySaveThatFailsIsRememberedWithItsReason;
+var
+  Lib: TLibraryManager;
+  Hold: TFileStream;
+  Folders: TStringList;
+begin
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    AssertFalse('Nothing has failed yet', Lib.SaveFailed);
+    Lib.AddScanFolder('E:\Somewhere else');
+    Lib.IsDirty := True;
+    // open for reading, others may read and write - but not replace the file
+    Hold := TFileStream.Create(FDbFile, fmOpenRead or fmShareDenyNone);
+    try
+      Lib.SaveDatabase;
+    finally
+      Hold.Free;
+    end;
+    AssertTrue('Still to be saved', Lib.IsDirty);
+    AssertTrue('The library says that its save failed', Lib.SaveFailed);
+    AssertTrue('With a reason', Lib.SaveError <> '');
+    AssertTrue('The reason is an error: ' + Lib.SaveError,
+      Pos(SysErrorMessage(0), Lib.SaveError) = 0);
+    Lib.SaveDatabase;
+    AssertFalse('Saved', Lib.IsDirty);
+    AssertFalse('Nothing waits any more', Lib.SaveFailed);
+    AssertEquals('No reason left', '', Lib.SaveError);
+  finally
+    Lib.Free;
+  end;
+  Lib := TLibraryManager.Create(FDbFile);
+  Folders := TStringList.Create;
+  try
+    Lib.LoadDatabase;
+    Lib.GetScanFolders(Folders);
+    AssertTrue('The folder is in the file', Folders.IndexOf('E:\Somewhere else') >= 0);
+    AssertEquals('With the tracks', 2, Lib.GetTrackCount);
+  finally
+    Folders.Free;
+    Lib.Free;
+  end;
+end;
+
+{ The journal of the statistics cannot be written (its name is taken by a
+  folder): a rating is then in memory only, and the statistics say so until
+  a snapshot holds it }
+procedure TTestLibraryStore.AStatsChangeThatCannotBeWrittenIsRemembered;
+var
+  Stats: TUserStatsManager;
+  F: string;
+begin
+  F := FDir + 'stats.adb';
+  AssertTrue(ForceDirectories(FDir + 'stats.jnl'));
+  Stats := TUserStatsManager.Create(F);
+  try
+    Stats.LoadFromFile;
+    AssertFalse('Nothing has failed yet', Stats.SaveFailed);
+    Stats.SetRating('some key', 4);
+    AssertTrue('The change is not on the disk, and the statistics say so', Stats.SaveFailed);
+    AssertTrue('With a reason', Stats.SaveError <> '');
+    Stats.SaveToFile;
+    AssertFalse('The snapshot holds it', Stats.SaveFailed);
+    AssertEquals('No reason left', '', Stats.SaveError);
+  finally
+    Stats.Free;
+  end;
+  Stats := TUserStatsManager.Create(F);
+  try
+    Stats.LoadFromFile;
+    AssertNotNull('The entry is in the file', Stats.PeekStats('some key'));
+    AssertEquals('With its rating', 4, Stats.PeekStats('some key')^.Rating);
+  finally
+    Stats.Free;
+  end;
+end;
+
+{ The journal cannot be opened at the start. Its records are read as soon as
+  the next change is written - no edit is lost and no file is left aside }
+procedure TTestLibraryStore.ALibraryJournalInUseAtTheStartIsReadBeforeTheFirstWrite;
+var
+  Lib: TLibraryManager;
+  Hold: TFileStream;
+  T: TTrackInfo;
+begin
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    AssertTrue('Found', Lib.TryGetTrack(TRACK1_PATH, T));
+    T.Title := 'Edit of yesterday';
+    Lib.UpdateRecord(T);
+    Lib.IsDirty := False;
+  finally
+    Lib.Free;
+  end;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Hold := TFileStream.Create(FDir + 'library.jnl', fmOpenRead or fmShareExclusive);
+    try
+      Lib.LoadDatabase;
+    finally
+      Hold.Free;
+    end;
+    AssertTrue('Found', Lib.TryGetTrack(TRACK2_PATH, T));
+    T.Title := 'Edit of today';
+    Lib.UpdateRecord(T);
+    AssertTrue('Track 1 found', Lib.TryGetTrack(TRACK1_PATH, T));
+    AssertEquals('The journal was read before the change was written', 'Edit of yesterday', T.Title);
+    Lib.IsDirty := False;
+  finally
+    Lib.Free;
+  end;
+  AssertEquals('Yesterday''s edit', 'Edit of yesterday', TitleAfterReload(TRACK1_PATH));
+  AssertEquals('Today''s edit', 'Edit of today', TitleAfterReload(TRACK2_PATH));
+  AssertEquals('Nothing left aside', 0, CountFiles(FDir + 'library.jnl.unread*'));
+end;
+
+{ The statistics file is held by another program at the start: neither it nor
+  its journal is touched by what is played meanwhile }
+procedure TTestLibraryStore.AStatsFileHeldAtTheStartKeepsItsJournal;
+var
+  S: TUserStatsManager;
+  Hold: TFileStream;
+  P: PUserTrackStats;
+begin
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    S.SetRating('a::b::c', 3);
+    S.SaveToFile;
+    S.SetRating('d::e::f', 5);       // in the journal only
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    Hold := TFileStream.Create(FDir + 'stats.adb', fmOpenRead or fmShareExclusive);
+    try
+      S.LoadFromFile;
+    finally
+      Hold.Free;
+    end;
+    S.LogPlay('g::h::i');
+  finally
+    S.Free;
+  end;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    P := S.PeekStats('a::b::c');
+    AssertNotNull('The entry of the snapshot', P);
+    AssertEquals('Its rating', 3, P^.Rating);
+    P := S.PeekStats('d::e::f');
+    AssertNotNull('The entry of the journal', P);
+    AssertEquals('Its rating', 5, P^.Rating);
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+end;
+
+{ The same with a program that has the file open for writing and lets others
+  read: the good file is not replaced by the few entries of this session }
+procedure TTestLibraryStore.AStatsFileHeldByAWriterIsNotReplaced;
+var
+  S: TUserStatsManager;
+  Hold: TFileStream;
+  P: PUserTrackStats;
+begin
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    S.SetRating('a::b::c', 3);
+    S.SaveToFile;
+  finally
+    S.Free;
+  end;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    Hold := TFileStream.Create(FDir + 'stats.adb', fmOpenReadWrite or fmShareDenyWrite);
+    try
+      S.LoadFromFile;
+    finally
+      Hold.Free;
+    end;
+    AssertTrue('The statistics say that their file is in use', S.FileInUse);
+    S.LogPlay('g::h::i');
+  finally
+    S.Free;                          // saves what it has, as at the exit
+  end;
+  AssertEquals('No copy of a file that is not damaged', 0, CountFiles(FDir + 'stats.adb.*.bak'));
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    P := S.PeekStats('a::b::c');
+    AssertNotNull('The entry of the snapshot', P);
+    AssertEquals('Its rating', 3, P^.Rating);
+    AssertFalse('Read: not in use', S.FileInUse);
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+end;
+
+{ A damaged statistics snapshot: its journal holds what was played and rated
+  since - it is kept aside with the snapshot before the next play empties it }
+procedure TTestLibraryStore.ADamagedStatsFileKeepsItsJournalAside;
+var
+  S: TUserStatsManager;
+  B: TBytes;
+  SR: TSearchRec;
+  Backups: Integer;
+begin
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    S.SetRating('a::b::c', 3);
+    S.SaveToFile;
+    S.SetRating('d::e::f', 5);       // in the journal only
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+  B := ReadFileBytes(FDir + 'stats.adb');
+  B[Length(B) div 2] := B[Length(B) div 2] xor $FF;
+  WriteFileBytes(FDir + 'stats.adb', B);
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    S.LogPlay('g::h::i');            // the next play appends to the journal
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+  Backups := 0;
+  if FindFirst(FDir + 'stats.jnl.*.bak', faAnyFile, SR) = 0 then
+  begin
+    repeat
+      Inc(Backups);
+    until FindNext(SR) <> 0;
+    FindClose(SR);
+  end;
+  AssertEquals('The journal kept aside with the damaged snapshot', 1, Backups);
+end;
+
 procedure TTestLibraryStore.StatsSurviveWithoutASave;
 var
   S: TUserStatsManager;
@@ -1492,6 +2094,241 @@ begin
     S.Free;
   end;
   AssertTrue('Merged into a snapshot on exit', FileExists(FDir + 'stats.adb'));
+end;
+
+{ ---- a track with two statistics keys ---- }
+
+const
+  COMP_PATH     = 'D:\Music\Jazz Hour\0%d.flac';
+  COMP_PRIMARY  = 'various artists::jazz hour::sinnerman';
+  COMP_FALLBACK = 'nina simone::jazz hour::sinnerman';
+
+// A library with the five tracks of a compilation: track 1 is "Sinnerman" by
+// Nina Simone, the album artist of all is Various Artists
+function CompilationLibrary(const ADir: string): TLibraryManager;
+const
+  TITLES: array[1..5] of string = ('Sinnerman', 'Two', 'Three', 'Four', 'Five');
+var
+  SL: TStringList;
+  I: Integer;
+begin
+  Result := TLibraryManager.Create(ADir + 'compilation.adb');
+  SL := TStringList.Create;
+  try
+    SL.Add('?FOLDER?D:\Music');
+    for I := 1 to 5 do
+      SL.Add(TrackLine([Format(COMP_PATH, [I]), 'D:\Music\Jazz Hour', TITLES[I], 'Nina Simone',
+        'Jazz Hour', 'Jazz', IntToStr(I), '1500000000', '03:00', 'Various Artists', '1', '2000',
+        '2000', '44100', '16', '1700000000', 'False', '1000', '', '', '']));
+    SL.SaveToFile(ADir + 'compilation.txt', TEncoding.UTF8);
+    if ImportTextDatabase(Result, ADir + 'compilation.txt') <> 5 then
+      raise Exception.Create('The compilation could not be imported');
+    Result.IsDirty := False;
+  finally
+    SL.Free;
+  end;
+end;
+
+// Statistics kept under the fallback key (given while the files had no album
+// artist tag) go on counting when the track is played
+procedure TTestLibraryStore.APlayKeepsWhatTheFallbackKeyHolds;
+var
+  Stats: TUserStatsManager;
+  Lib: TLibraryManager;
+  P: PUserTrackStats;
+  Primary, Fallback: string;
+  I: Integer;
+begin
+  Stats := TUserStatsManager.Create(FDir + 'stats.adb');
+  UserStatsManager := Stats;
+  Lib := nil;
+  try
+    Stats.SetRating(COMP_FALLBACK, 4);
+    for I := 1 to 10 do
+      Stats.LogPlay(COMP_FALLBACK);
+    Lib := CompilationLibrary(FDir);
+    AssertTrue('The track has its keys', Lib.TrackStatsKeys(Format(COMP_PATH, [1]), Primary, Fallback));
+    AssertEquals('Primary key', COMP_PRIMARY, Primary);
+    AssertEquals('Fallback key', COMP_FALLBACK, Fallback);
+    P := Stats.PeekStatsOf(Primary, Fallback);
+    AssertNotNull('Found through the fallback key', P);
+    AssertEquals('Rating before', 4, P^.Rating);
+
+    Stats.LogPlayOf(Primary, Fallback);
+    P := Stats.PeekStatsOf(Primary, Fallback);
+    AssertNotNull('Found after the play', P);
+    AssertEquals('The rating is still there', 4, P^.Rating);
+    AssertEquals('The play counts on', 11, P^.PlayCount);
+
+    Stats.SetRatingOf(Primary, Fallback, 3);
+    P := Stats.PeekStatsOf(Primary, Fallback);
+    AssertEquals('A new rating', 3, P^.Rating);
+    AssertEquals('The plays stay', 11, P^.PlayCount);
+  finally
+    Lib.Free;
+    UserStatsManager := nil;
+    Stats.IsDirty := False;
+    Stats.Free;
+  end;
+end;
+
+// The heart of an earlier version left a favourite under both keys. A rating
+// set to none must not come back from the fallback key after a restart.
+procedure TTestLibraryStore.ARatingSetToNoneStaysSoUnderBothKeys;
+var
+  S: TUserStatsManager;
+  P: PUserTrackStats;
+begin
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    S.SetFavorite(COMP_PRIMARY, True);
+    S.SetFavorite(COMP_FALLBACK, True);
+    S.SetRatingOf(COMP_PRIMARY, COMP_FALLBACK, 0);
+    S.SaveToFile;
+  finally
+    S.Free;
+  end;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    P := S.PeekStatsOf(COMP_PRIMARY, COMP_FALLBACK);
+    if P <> nil then
+    begin
+      AssertEquals('No rating after the restart', 0, P^.Rating);
+      AssertFalse('No favourite after the restart', P^.IsFavorite);
+    end;
+  finally
+    S.Free;
+  end;
+end;
+
+// Heart on: 5 stars for the playing track and for the tracks without a
+// rating; a rating of 1 to 4 stars stays. Heart off takes back the 5 stars.
+procedure TTestLibraryStore.TheHeartKeepsRatingsOfOneToFourStars;
+var
+  Stats: TUserStatsManager;
+  Lib: TLibraryManager;
+
+  function RatingOf(ATrack: Integer): Integer;
+  var
+    Primary, Fallback: string;
+    P: PUserTrackStats;
+  begin
+    Result := 0;
+    AssertTrue('Keys', Lib.TrackStatsKeys(Format(COMP_PATH, [ATrack]), Primary, Fallback));
+    P := Stats.PeekStatsOf(Primary, Fallback);
+    if P <> nil then
+    begin
+      Result := P^.Rating;
+      AssertEquals('Favourite = 5 stars (track ' + IntToStr(ATrack) + ')', Result >= 5, P^.IsFavorite);
+    end;
+  end;
+
+  procedure Rate(ATrack, ARating: Integer);
+  var
+    Primary, Fallback: string;
+  begin
+    AssertTrue('Keys', Lib.TrackStatsKeys(Format(COMP_PATH, [ATrack]), Primary, Fallback));
+    Stats.SetRatingOf(Primary, Fallback, ARating);
+  end;
+
+begin
+  Stats := TUserStatsManager.Create(FDir + 'stats.adb');
+  UserStatsManager := Stats;
+  Lib := nil;
+  try
+    Lib := CompilationLibrary(FDir);
+    Rate(2, 2);
+    Rate(3, 3);
+    Rate(4, 4);
+
+    AssertTrue('Heart on', Lib.ToggleAlbumFavorite('Various Artists', 'Jazz Hour', 'Sinnerman'));
+    AssertEquals('The playing track', 5, RatingOf(1));
+    AssertEquals('2 stars stay', 2, RatingOf(2));
+    AssertEquals('3 stars stay', 3, RatingOf(3));
+    AssertEquals('4 stars stay', 4, RatingOf(4));
+    AssertEquals('A track without a rating', 5, RatingOf(5));
+
+    AssertFalse('Heart off', Lib.ToggleAlbumFavorite('Various Artists', 'Jazz Hour', 'Sinnerman'));
+    AssertEquals('The playing track again', 0, RatingOf(1));
+    AssertEquals('2 stars still', 2, RatingOf(2));
+    AssertEquals('3 stars still', 3, RatingOf(3));
+    AssertEquals('4 stars still', 4, RatingOf(4));
+    AssertEquals('The unrated track again', 0, RatingOf(5));
+
+    // a playing track with a rating of its own takes the heart's 5 stars
+    Rate(1, 3);
+    AssertTrue('Heart on again', Lib.ToggleAlbumFavorite('Various Artists', 'Jazz Hour', 'Sinnerman'));
+    AssertEquals('The playing track takes 5 stars', 5, RatingOf(1));
+  finally
+    Lib.Free;
+    UserStatsManager := nil;
+    Stats.IsDirty := False;
+    Stats.Free;
+  end;
+end;
+
+// An entry without activity under the old primary key does not hide what the
+// old fallback key holds
+procedure TTestLibraryStore.AMoveOfTheStatisticsLooksPastAnEmptyEntry;
+var
+  S: TUserStatsManager;
+  P: PUserTrackStats;
+begin
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.SetRating('old::album::title', 0);          // an entry, nothing in it
+    S.SetRating('old artist::album::title', 4);
+    S.MigrateStats('old::album::title', 'old artist::album::title', 'new::album::title');
+    P := S.PeekStats('new::album::title');
+    AssertNotNull('Moved from the fallback key', P);
+    AssertEquals('Its rating', 4, P^.Rating);
+    S.IsDirty := False;
+  finally
+    S.Free;
+  end;
+end;
+
+type
+  TPlayingTrack = class
+    Stats: TUserStatsManager;
+    procedure Count;
+  end;
+
+procedure TPlayingTrack.Count;
+begin
+  Stats.LogPlay('a::b::c');
+end;
+
+// Windows ends the session while a track plays: its play is counted before
+// the statistics are saved, and the process may be ended right after
+procedure TTestLibraryStore.TheSessionEndCountsThePlayingTrack;
+var
+  S: TUserStatsManager;
+  Playing: TPlayingTrack;
+  P: PUserTrackStats;
+begin
+  Playing := TPlayingTrack.Create;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    Playing.Stats := S;
+    SaveAtSessionEnd(@Playing.Count, nil, S);
+    AssertFalse('Nothing is left to save', S.IsDirty);
+  finally
+    S.Free;
+    Playing.Free;
+  end;
+  S := TUserStatsManager.Create(FDir + 'stats.adb');
+  try
+    S.LoadFromFile;
+    P := S.PeekStats('a::b::c');
+    AssertNotNull('The play is in the file', P);
+    AssertEquals('One play', 1, P^.PlayCount);
+  finally
+    S.Free;
+  end;
 end;
 
 procedure TTestLibraryStore.StatsSnapshotKeepsEveryValue;

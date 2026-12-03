@@ -28,6 +28,13 @@ type
   TScanProgressProc = procedure(const ScanMsg, CurrentFolder: string;
     TrackCount, TotalTracks: Integer) of object;
 
+  // A known file whose tags give another statistics key than its record in
+  // the library has: the entry of the old keys is to go along to the new one
+  TStatsMove = record
+    FilePath, OldPrimary, OldFallback, NewPrimary: string;
+  end;
+  TStatsMoves = array of TStatsMove;
+
   { TLibraryScannerThread }
 
   TLibraryScannerThread = class(TThread)
@@ -84,6 +91,11 @@ type
     FLinkKeepDirs     : TStringList;
     // Link files that could not be read this time: the existing entry is kept
     FLinkKeepFiles    : TStringList;
+    // What the scan found of tag saves that did not end: a path with its
+    // ASIDE_* kind as the object, at most ASIDE_NOTES_MAX of them
+    FAsideNotes       : TStringList;
+    FAsideUnlisted    : Integer;
+    FStatsMoves       : TStatsMoves;
 
     procedure PreScanCount(const Dir: string);
     function  ScanRootGone(const APath: string): Boolean;
@@ -94,6 +106,8 @@ type
     procedure CarryOverExistingUnder(const ADir: string; IncludeSubDirs: Boolean);
     procedure CarryOverSingle(const APath: string);
     procedure AddLinkLocal(const ALinkPath: string);
+    procedure NoteAside(const APath: string; AKind: Integer);
+    function  PutBackAside(const ADir, AName: string; out ARealName: string): Boolean;
     function PooledText(const S: string; out AId: Cardinal): string;
     function CleanText(AId: Cardinal; const ASource: string): string;
     procedure AddTrackLocal(const AFilePath, AFolderDir: string;
@@ -117,6 +131,9 @@ type
     // ScannedLinks returns) and keeps AReplacement instead, which is freed
     // with this thread. Used by TLibraryManager.MergeScannedLinks.
     function  SwapScannedLinks(AReplacement: TStringList): TStringList;
+    // The manager no longer listens: no progress call after this (called on
+    // the main thread, where the progress calls run too)
+    procedure Abandon;
 
     property ScannedTracks: TList read FScannedTracks;
     property RootsLostDuringScan: TStringList read FRootsLost;
@@ -127,13 +144,28 @@ type
     property ScanFailed: boolean read FScanFailed;
     property HasChanges: boolean read FHasChanges;
     property ScannedLinks: TStringList read FScannedLinks;
+    // The files of unfinished tag saves (see FAsideNotes), and how many more
+    // there were than the list holds
+    property AsideNotes: TStringList read FAsideNotes;
+    property AsideUnlisted: Integer read FAsideUnlisted;
+    // The files whose tags were changed by another program since the library
+    // read them, with a sound of the same length (another length is another
+    // recording under the same name, which starts without statistics)
+    property StatsMoves: TStatsMoves read FStatsMoves;
   end;
+
+const
+  // The kinds of TLibraryScannerThread.AsideNotes
+  ASIDE_PUT_BACK     = 0;   // the music file has its own name again (the path is that name)
+  ASIDE_LEFTOVER     = 1;   // a file left beside its music file; it was not touched
+  ASIDE_NOT_PUT_BACK = 2;   // the music file could not get its name back
+  ASIDE_NOTES_MAX    = 50;
 
 implementation
 
 uses
   AuAudioTypes, ALCueSheet, StrUtils, DateUtils, uAppStrings, uAppConsts, uEngineStateManager,
-  uAudioUtils, uMetaUtils, uOSUtils, AuLog, uUserStatsManager;
+  uAudioUtils, uMetaUtils, uOSUtils, AuLog, uUserStatsManager, basetag;
 
 { TLibraryScannerThread }
 
@@ -198,7 +230,64 @@ begin
   FLinkKeepFiles.Duplicates    := dupIgnore;
   FLinkKeepFiles.CaseSensitive := False;
   FLinkKeepFiles.UseLocale     := False;
+  FAsideNotes := TStringList.Create;
   SetLength(FExistingTaken, 0);
+end;
+
+procedure TLibraryScannerThread.NoteAside(const APath: string; AKind: Integer);
+begin
+  // a file put back is always named; the others up to the limit
+  if (AKind = ASIDE_PUT_BACK) or (FAsideNotes.Count < ASIDE_NOTES_MAX) then
+    FAsideNotes.AddObject(APath, TObject(PtrInt(AKind)))
+  else
+    Inc(FAsideUnlisted);
+end;
+
+{ AName is a music file of ADir with the mark of a tag save in its name. Such
+  a save writes the new file under a temporary name, moves the old file to an
+  aside name where the file system cannot exchange the two in one step, and
+  gives the new file the name. A save that ended between those steps leaves no
+  file under the name: the old file then gets its name back here (True, with
+  ARealName as that name), so the track is read as itself. In every other
+  case the file is left as it is and only noted. Nothing is ever deleted. }
+function TLibraryScannerThread.PutBackAside(const ADir, AName: string; out ARealName: string): Boolean;
+const
+  ASIDE_MARK = '.~.old';
+var
+  Ext, Base, Dir: string;
+begin
+  Result    := False;
+  ARealName := '';
+  // a save at work on another thread deals with its files itself
+  if TagSavesRunning <> 0 then
+    Exit;
+  Dir  := IncludeTrailingPathDelimiter(ADir);
+  Ext  := ExtractFileExt(AName);
+  Base := Copy(AName, 1, Length(AName) - Length(Ext));
+  if (Length(Base) > Length(ASIDE_MARK)) and
+     SameText(Copy(Base, Length(Base) - Length(ASIDE_MARK) + 1, Length(ASIDE_MARK)), ASIDE_MARK) then
+  begin
+    ARealName := Copy(Base, 1, Length(Base) - Length(ASIDE_MARK)) + Ext;
+    if not FileExists(LongPath(Dir + ARealName)) then
+    begin
+      if TagExchangeRename(LongPath(Dir + AName), LongPath(Dir + ARealName)) then
+      begin
+        NoteAside(Dir + ARealName, ASIDE_PUT_BACK);
+        Exit(True);
+      end;
+      // the tag writer may have given it its name in the same moment
+      if FileExists(LongPath(Dir + ARealName)) then
+        Exit(True);
+      NoteAside(Dir + AName, ASIDE_NOT_PUT_BACK);
+      Exit;
+    end;
+  end;
+  NoteAside(Dir + AName, ASIDE_LEFTOVER);
+end;
+
+procedure TLibraryScannerThread.Abandon;
+begin
+  FOnProgress := nil;
 end;
 
 destructor TLibraryScannerThread.Destroy;
@@ -215,6 +304,7 @@ begin
   FScannedLinks.Free;
   FLinkKeepDirs.Free;
   FLinkKeepFiles.Free;
+  FAsideNotes.Free;
   SetLength(FExistingTaken, 0);
 
   if Assigned(FScannedTracks) then
@@ -243,7 +333,7 @@ begin
   if AId >= Cardinal(Length(FCleanTexts)) then
     SetLength(FCleanTexts, (Integer(AId) + 1) * 2);
   if FCleanTexts[AId] = '' then
-    FCleanTexts[AId] := LowerCase(StripAccents(ASource));
+    FCleanTexts[AId] := SearchForm(ASource);
   Result := FCleanTexts[AId];
 end;
 
@@ -297,6 +387,8 @@ var
   ExistingDateAdded: Int64;
   UpperAllTags, CleanFolderDir: string;
   LTitle, LAlbum, LArtist, LAlbumArtist, LGenre, LComposer, LPerformer: string;
+  Primary, Fallback: string;
+  ExistingPrimary, ExistingFallback, ExistingDuration: string;
   LDuration, LComment, LDateStr, LWork: string;
   LTrackNum, LDiscNum, LYear, LSampleRate, LBitDepth: Integer;
   IdFolder, IdAlbum, IdArtist, IdAlbumArtist, IdGenre, IdComposer, IdPerformer, IdOther: Cardinal;
@@ -406,6 +498,9 @@ begin
     FLock.Enter;
     try
       ExistingDateAdded := ExistingTrack^.DateAdded;
+      ExistingPrimary   := ExistingTrack^.PrimaryFingerprint;
+      ExistingFallback  := ExistingTrack^.FallbackFingerprint;
+      ExistingDuration  := ExistingTrack^.DurationStr;
     finally
       FLock.Leave;
     end;
@@ -418,7 +513,7 @@ begin
 
   PTrack^.HasReplayGain := HasRG;
 
-  PTrack^.CleanTitle       := CompactStr(LowerCase(StripAccents(PTrack^.Title)));
+  PTrack^.CleanTitle       := CompactStr(SearchForm(PTrack^.Title));
   PTrack^.CleanArtist      := CleanText(IdArtist, PTrack^.Artist);
   PTrack^.CleanAlbumArtist := CleanText(IdAlbumArtist, PTrack^.AlbumArtist);
   PTrack^.CleanAlbum       := CleanText(IdAlbum, PTrack^.Album);
@@ -430,14 +525,24 @@ begin
 
   if Assigned(UserStatsManager) then
   begin
-    PTrack^.PrimaryFingerprint := CompactStr(UserStatsManager.GenerateFingerprintFromClean(
-      PTrack^.CleanAlbumArtist, PTrack^.CleanAlbum, PTrack^.CleanTitle));
+    UserStatsManager.TrackFingerprints(PTrack^.Artist, PTrack^.AlbumArtist, PTrack^.Album, PTrack^.Title,
+      PTrack^.CleanArtist, PTrack^.CleanAlbumArtist, PTrack^.CleanAlbum, PTrack^.CleanTitle,
+      Primary, Fallback);
+    PTrack^.PrimaryFingerprint  := CompactStr(Primary);
+    PTrack^.FallbackFingerprint := CompactStr(Fallback);
 
-    if PTrack^.CleanAlbumArtist <> PTrack^.CleanArtist then
-      PTrack^.FallbackFingerprint := CompactStr(UserStatsManager.GenerateFingerprintFromClean(
-        PTrack^.CleanArtist, PTrack^.CleanAlbum, PTrack^.CleanTitle))
-    else
-      PTrack^.FallbackFingerprint := '';
+    if (ExistingPrimary <> '') and (ExistingPrimary <> Primary) and
+       (ExistingDuration = PTrack^.DurationStr) then
+    begin
+      SetLength(FStatsMoves, Length(FStatsMoves) + 1);
+      with FStatsMoves[High(FStatsMoves)] do
+      begin
+        FilePath    := AFilePath;
+        OldPrimary  := ExistingPrimary;
+        OldFallback := ExistingFallback;
+        NewPrimary  := Primary;
+      end;
+    end;
   end;
 
   if Terminated or (FScannedTracks = nil) then
@@ -687,6 +792,19 @@ begin
   end;
 end;
 
+{ True when the file can be opened for reading right now }
+function FileOpens(const APath: string): Boolean;
+var
+  S: TStream;
+begin
+  try
+    S := AuOpenFile(APath, fmOpenRead or fmShareDenyNone);
+    S.Free;
+    Result := True;
+  except
+    Result := False;
+  end;
+end;
 procedure TLibraryScannerThread.ScanDirectory(const Dir: string);
 var
   SR               : TSearchRec;
@@ -709,6 +827,10 @@ var
   CueSheet         : TCueSheet;
   CueFileIdx       : Integer;
   CueTime          : Int64;
+  PutBackHere      : array of string;
+  RealName         : string;
+  K                : Integer;
+  Again            : Boolean;
 
   // Records the FindNext result so a listing that stops on an I/O error
   // (rather than ERROR_NO_MORE_FILES) can be detected after the loop
@@ -782,7 +904,8 @@ var
             Existing := PTrackInfo(FExistingDict.Objects[DictIdx]);
             FLock.Enter;
             try
-              if (ATime <= Existing^.LastModified) and not (FRecheckCuePages and (ASheet.CodePage > 0)) then
+              if (not FileNewerThanRecord(ATime, ASize, Existing^.LastModified, Existing^.FileSize)) and
+                 not (FRecheckCuePages and (ASheet.CodePage > 0)) then
               begin
                 New(Clone);
                 Clone^ := Existing^;
@@ -865,6 +988,7 @@ begin
     Exit;
 
   CueDir := nil;
+  PutBackHere := nil;
   Inc(FScannedFolderCount);
   CleanDir := ExcludeTrailingPathDelimiter(Dir);
 
@@ -909,12 +1033,28 @@ begin
           {$PUSH}{$WARN 5044 OFF} // faHidden / faSysFile / faSymLink: Windows-only (so is AulumicNS)
           if (SR.Attr and faHidden) = faHidden then
             Continue;
-          if Pos('.~.', SR.Name) > 0 then
-            Continue;
           if (SR.Attr and faSysFile) = faSysFile then
             Continue;
           if StartsText('$', SR.Name) or StartsText('.', SR.Name) then
             Continue;
+          // a file that got its name back below may be listed once more
+          Again := False;
+          for K := 0 to High(PutBackHere) do
+            if SameText(PutBackHere[K], SR.Name) then
+              Again := True;
+          if Again then
+            Continue;
+          // the files of a tag save are no tracks - except the old file of a
+          // save that did not end, which is read under the name it gets back
+          if Pos('.~.', SR.Name) > 0 then
+          begin
+            if ((SR.Attr and faDirectory) = faDirectory) or (not IsValidMusicFile(SR.Name)) or
+               (not PutBackAside(CleanDir, SR.Name, RealName)) then
+              Continue;
+            SetLength(PutBackHere, Length(PutBackHere) + 1);
+            PutBackHere[High(PutBackHere)] := RealName;
+            SR.Name := RealName;
+          end;
 
           FullPath := IncludeTrailingPathDelimiter(CleanDir) + SR.Name;
 
@@ -965,7 +1105,8 @@ begin
                     // UpdateRecord calls on the custodian thread cannot race
                     FLock.Enter;
                     try
-                      if FileTime <= ExistingTrack^.LastModified then
+                      if not FileNewerThanRecord(FileTime, FileSize,
+                        ExistingTrack^.LastModified, ExistingTrack^.FileSize) then
                       begin
                         New(ClonedTrack);
                         ClonedTrack^     := ExistingTrack^;
@@ -1057,6 +1198,25 @@ begin
                     Dec(FTracksModified);
                   if ScanRootGone(CleanDir) then
                     CarryOverSingle(FullPath);
+                  Continue;
+                end;
+
+                // The file is there but cannot be opened this time (still
+                // being copied, held by another program): a track the library
+                // knows stays as it is, a new one waits for the next scan -
+                // stored now it would be a track without tags. A file that
+                // opens but whose content the tag reader does not understand
+                // is stored as ever, by its file name: it may play
+                if (not FTempMeta.ReadOk) and not FileOpens(FullPath) then
+                begin
+                  FTempMeta := Default(TAudioMetadata);
+                  if CountedAsAdded then
+                    Dec(FTracksAdded)
+                  else
+                  begin
+                    Dec(FTracksModified);
+                    CarryOverSingle(FullPath);
+                  end;
                   Continue;
                 end;
 
