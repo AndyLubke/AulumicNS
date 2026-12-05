@@ -34,7 +34,8 @@ type
     FBitsPerSample: word;    // of the output
     FOutBytes: integer;
     FUpShift: integer;       // 20 bit is put into 24
-    FTotalFrames: int64;
+    FTotalFrames: int64;     // of the part that is played
+    FStartSkip: int64;       // samples of the track in front of that part
     FFramesRead: int64;
     FPacket: integer;        // the packet to decode next
     FPacketBuf: array of byte;
@@ -114,6 +115,7 @@ end;
 constructor TAlacReader.Create(const FileName: string);
 var
   I: integer;
+  Sound, Start, Len, Slack, Scale: int64;
 begin
   inherited Create;
   if not AuFileExists(FileName) then
@@ -152,9 +154,45 @@ begin
 
   // The length of the track: from its table of durations, at most what its
   // packets can hold
-  FTotalFrames := FMp4.TotalFrames;
-  if (FTotalFrames <= 0) or (FTotalFrames > Int64(FMp4.PacketCount) * FDecoder.FrameLength) then
-    FTotalFrames := Int64(FMp4.PacketCount) * FDecoder.FrameLength;
+  Sound := FMp4.TotalFrames;
+  if (Sound <= 0) or (Sound > Int64(FMp4.PacketCount) * FDecoder.FrameLength) then
+    Sound := Int64(FMp4.PacketCount) * FDecoder.FrameLength;
+  FTotalFrames := Sound;
+
+  // The edit list of the track names the part of it that is played: where
+  // it begins and how long it is. A length that ends before the end of the
+  // track by no more than its rounding can explain is the whole rest: the
+  // track is lossless, and the file keeps the length in thousandths of a
+  // second more often than in samples.
+  if FMp4.EditStart >= 0 then
+  begin
+    Start := FMp4.EditStart;
+    Len   := FMp4.EditFrames;
+    Slack := FMp4.EditSlack;
+    Scale := FMp4.TimeScale;
+    if (Scale > 0) and (Scale <> FSampleRate) and (FSampleRate > 0) then
+    begin
+      if (Start > High(Int64) div FSampleRate) or (Len > High(Int64) div FSampleRate) or
+         (Slack > (High(Int64) - Scale) div FSampleRate) then
+        Start := Sound
+      else
+      begin
+        Start := Start * FSampleRate div Scale;
+        Len   := Len * FSampleRate div Scale;
+        Slack := (Slack * FSampleRate + Scale - 1) div Scale;
+      end;
+    end;
+    if Start < Sound then
+    begin
+      FStartSkip := Start;
+      if (Len > 0) and (Len < Sound - Start - Slack) then
+        FTotalFrames := Len
+      else
+        FTotalFrames := Sound - Start;
+    end;
+  end;
+  FPacket := FStartSkip div FDecoder.FrameLength;
+  FSkip   := FStartSkip mod FDecoder.FrameLength;
 
   SetLength(FChans, FChannels);
   for I := 0 to FChannels - 1 do
@@ -223,7 +261,7 @@ begin
         Exit;
       end;
       Inc(FDamaged);
-      FHave := integer(Min(Int64(FDecoder.FrameLength), Max(Int64(0), FTotalFrames - FFramesRead)));
+      FHave := integer(Min(Int64(FDecoder.FrameLength), Max(Int64(0), FTotalFrames - FFramesRead) + FSkip));
       for C := 0 to High(FChans) do
         if FHave > 0 then FillChar(FChans[C][0], FHave * SizeOf(FChans[C][0]), 0);
     end;
@@ -296,9 +334,10 @@ begin
     Target := FTotalFrames;
   if Target < 0 then
     Target := 0;
-  // every packet stands for itself: start at the one that holds the target
-  FPacket     := Target div FDecoder.FrameLength;
-  FSkip       := Target mod FDecoder.FrameLength;
+  // every packet stands for itself: start at the one that holds the target,
+  // counted from the first sample that is played
+  FPacket     := (Target + FStartSkip) div FDecoder.FrameLength;
+  FSkip       := (Target + FStartSkip) mod FDecoder.FrameLength;
   FHave       := 0;
   FHavePos    := 0;
   FFramesRead := Target;

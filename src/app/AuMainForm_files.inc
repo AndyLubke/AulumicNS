@@ -160,16 +160,26 @@ begin
       En := FPl.Entry(I);
       FPlayback.AddToQueue(En.FilePath, En.GroupKey, En.Id, FPlayingPl);
     end;
-    FOpeningSince := GetTickCount64;
-    FOpeningFile := FPl.Entry(E).FilePath;
-    FRateShown := False;
-    UpdateBannerNotice;
-    FPlayback.StartQueue(E);
+    StartQueueAt(E);
     FPl.SelectEntry(E, True, False);
-    UpdateTimerPace;
   finally
     EndBusy;
   end;
+end;
+
+{ playing starts at the queue's entry AIndex (in the order it was given) }
+procedure TMainForm.StartQueueAt(AIndex: Integer);
+var
+  Q: PQueueItem;
+begin
+  Q := FPlayback.QueueOriginalItemAt(AIndex);
+  if Q = nil then Exit;
+  FOpeningSince := GetTickCount64;
+  FOpeningFile := Q^.FilePath;
+  FRateShown := False;
+  UpdateBannerNotice;
+  FPlayback.StartQueue(AIndex);
+  UpdateTimerPace;
 end;
 
 { the list changed (files added or removed): the queue follows, the playing

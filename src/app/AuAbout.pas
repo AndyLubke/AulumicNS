@@ -237,7 +237,7 @@ begin
   FCheckBtn.ShowHint := True;
   FCheckNote := AddLabel(Self, '', TX + CHECK_W + 12, CHECK_TOP, ABOUT_W - TX - CHECK_W - 12 - MARGIN, True);
   FCheckNote.Height := S(30);
-  FCheckTimer := TTimer.Create(Self);
+  FCheckTimer := TAuTimer.Create(Self);
   FCheckTimer.Enabled := False;
   FCheckTimer.Interval := CHECK_POLL_MS;
   FCheckTimer.OnTimer := @CheckTick;

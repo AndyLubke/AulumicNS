@@ -68,9 +68,14 @@ type
     FHavePos: integer;             // the first of them not handed out yet
     FNextFrame: integer;           // the frame to decode next
     FSkip: int64;                  // samples to drop before the next one counts
+    // The music ends behind the samples the decoder hands out for the frames
+    // of the file (it hands out each sample MP3_DECODER_DELAY late): one
+    // frame without sound follows the last one and brings the rest out
+    FFlush: boolean;
     function Window(APos: int64; AWant: integer; out AAvail: integer): PByte;
     procedure ScanFrames;
     function DecodeNext: boolean;
+    function SeekStart(AFrame: integer): integer;
   public
     constructor Create(const FileName: string);
     destructor Destroy; override;
@@ -104,7 +109,7 @@ const
   BUF_SIZE     = 256 * 1024;
   SCAN_WANT    = 64 * 1024;   // enough for a frame and the ten behind it
   SCAN_KEEP    = 32 * 1024;   // kept of a window in which no frame was found
-  SEEK_PREROLL = 10;          // frames decoded and dropped before a seek target
+  SEEK_PREROLL = 10;          // frames decoded and dropped before a seek target, at least
   OUT_BYTES    = 3;
 
 procedure Mp3AudioRange(AStream: TStream; out AStart, AEnd: int64);
@@ -406,8 +411,12 @@ begin
   Samples := int64(FFrameCount) * FSpf;
   if Tag.HasDelay then
   begin
+    // the frames hold the encoder's delay, the music and its padding; what
+    // of the padding the decoder's own delay does not cover is cut at the
+    // end, and what of the music it pushes behind the last frame is fetched
     FStartSkip := Tag.Delay + MP3_DECODER_DELAY;
-    EndPad     := Max(0, Tag.Padding - MP3_DECODER_DELAY);
+    EndPad     := Tag.Padding - MP3_DECODER_DELAY;
+    FFlush     := EndPad < 0;
   end
   else
   begin
@@ -430,14 +439,29 @@ function TMp3Reader.DecodeNext: boolean;
 var
   P: PByte;
   Avail, Fs, N, Nch, I: integer;
+  Empty: array[0..MP3_MAX_FRAME_BYTES + 7] of byte;
 begin
   Result   := False;
   FHave    := 0;
   FHavePos := 0;
-  if FNextFrame >= FFrameCount then
+  if FNextFrame > FFrameCount then
     Exit;
-
-  P := Window(FOffsets[FNextFrame], MP3_MAX_FRAME_BYTES + 8, Avail);
+  if FNextFrame = FFrameCount then
+  begin
+    if not FFlush then
+      Exit;
+    // a frame of the file's kind with nothing in it: no checksum, side
+    // information and sound all zero
+    FillChar(Empty, SizeOf(Empty), 0);
+    Move(FFirstHdr[0], Empty[0], MP3_HDR_SIZE);
+    Empty[1] := Empty[1] or 1;
+    P     := @Empty[0];
+    Avail := Mp3HdrFrameBytes(P, FFreeFormat) + Mp3HdrPadding(P);
+    if Avail > MP3_MAX_FRAME_BYTES then
+      Avail := 0;
+  end
+  else
+    P := Window(FOffsets[FNextFrame], MP3_MAX_FRAME_BYTES + 8, Avail);
   Inc(FNextFrame);
 
   N   := 0;
@@ -530,6 +554,51 @@ begin
   end;
 end;
 
+// The frame to begin with so that frame AFrame comes out as in a straight
+// read. A frame takes part of its sound from the bytes of the frames before
+// it - up to 511 bytes back, 255 in a file with half the samples per frame -,
+// and its samples lean on the two frames before it. So the two frames before
+// AFrame must find all they can ask for: the walk goes back from the third
+// frame before it until the frames passed hold that many bytes of sound. A
+// frame is counted with the least it can hold (the longest side information
+// and a checksum taken off), and at very low bit rates that is far more than
+// SEEK_PREROLL frames.
+function TMp3Reader.SeekStart(AFrame: integer): integer;
+var
+  Need, Have, Overhead: integer;
+  Size: int64;
+begin
+  if FSpf = 1152 then
+  begin
+    Need     := 511;
+    Overhead := MP3_HDR_SIZE + 2 + 32;
+  end
+  else
+  begin
+    Need     := 255;
+    Overhead := MP3_HDR_SIZE + 2 + 17;
+  end;
+  if AFrame > FFrameCount then
+    AFrame := FFrameCount;
+  Result := AFrame - 2;
+  Have   := 0;
+  while (Result > 0) and (Have < Need) do
+  begin
+    Dec(Result);
+    if Result + 1 < FFrameCount then
+      Size := FOffsets[Result + 1] - FOffsets[Result]
+    else
+      Size := FAudioEnd - FOffsets[Result];
+    if Size > MP3_MAX_FRAME_BYTES then
+      Size := MP3_MAX_FRAME_BYTES;
+    Inc(Have, Max(1, integer(Size) - Overhead));
+  end;
+  if Result > AFrame - SEEK_PREROLL then
+    Result := AFrame - SEEK_PREROLL;
+  if Result < 0 then
+    Result := 0;
+end;
+
 procedure TMp3Reader.Seek(Percent: double);
 var
   Target, InDecoder: int64;
@@ -541,11 +610,11 @@ begin
   if Target < 0 then
     Target := 0;
 
-  // the sample in the decoder's count, the frame that holds it, and a few
+  // the sample in the decoder's count, the frame that holds it, and the
   // frames before that to decode and drop
   InDecoder := Target + FStartSkip;
   Frame := InDecoder div FSpf;
-  Start := Max(0, Frame - SEEK_PREROLL);
+  Start := SeekStart(Frame);
 
   FDecoder.Reset;
   FNextFrame  := Start;

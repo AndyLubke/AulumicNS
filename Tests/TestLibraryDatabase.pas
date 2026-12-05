@@ -87,6 +87,8 @@ type
   private
     FDir    : string;
     FDbFile : string;
+    FLogChangesElsewhere: Integer;   // the log's OnChanged on another thread than the main one
+    procedure LogChanged(Sender: TObject);
     function TitleAfterReload(const APath: string): string;
   protected
     procedure SetUp; override;
@@ -103,6 +105,7 @@ type
     procedure ALibraryJournalInUseAtTheStartIsReadBeforeTheFirstWrite;
     procedure ALibrarySaveThatFailsIsRememberedWithItsReason;
     procedure AStatsChangeThatCannotBeWrittenIsRemembered;
+    procedure AJournalThatFailsOnAnotherThreadLogsOnTheMainThread;
     procedure AStatsFileHeldAtTheStartKeepsItsJournal;
     procedure AStatsFileHeldByAWriterIsNotReplaced;
     procedure StatsSurviveWithoutASave;
@@ -119,7 +122,7 @@ type
 implementation
 
 uses
-  TestHelpers, uDbStore, uUserStatsManager, uLibraryDatabase, uAppStrings, uMetaUtils;
+  TestHelpers, uDbStore, uUserStatsManager, uLibraryDatabase, uAppStrings, uMetaUtils, AuLog;
 
 const
   TRACK1_PATH = 'D:\Music\Miles Davis\Kind of Blue\01 - So What.flac';
@@ -1889,6 +1892,77 @@ begin
     AssertEquals('With its rating', 4, Stats.PeekStats('some key')^.Rating);
   finally
     Stats.Free;
+  end;
+end;
+
+{ ---- a journal that fails on another thread ---- }
+
+type
+  TFlagThread = class(TThread)
+  private
+    FLib: TLibraryManager;
+  protected
+    procedure Execute; override;
+  public
+    Done: Boolean;
+    constructor Create(ALib: TLibraryManager);
+  end;
+
+constructor TFlagThread.Create(ALib: TLibraryManager);
+begin
+  FLib := ALib;
+  inherited Create(False);
+end;
+
+procedure TFlagThread.Execute;
+begin
+  Done := FLib.SetReplayGainFlag(TRACK1_PATH, True, 1600000123, 987654321);
+end;
+
+procedure TTestLibraryStore.LogChanged(Sender: TObject);
+begin
+  if GetCurrentThreadId <> MainThreadID then Inc(FLogChangesElsewhere);
+end;
+
+{ The tag writer thread sets a ReplayGain flag while the library's journal
+  cannot be written (its name is taken by a folder). The line about it gets
+  into the log, but the log's lists and its listener - the Log window - are
+  only touched by the main thread }
+procedure TTestLibraryStore.AJournalThatFailsOnAnotherThreadLogsOnTheMainThread;
+var
+  Lib: TLibraryManager;
+  W: TFlagThread;
+  Old: TNotifyEvent;
+  I, Found, Before: Integer;
+begin
+  SysUtils.DeleteFile(FDir + 'library.jnl');
+  AssertTrue(ForceDirectories(FDir + 'library.jnl'));
+  FLogChangesElsewhere := 0;
+  Old := AppLog.OnChanged;
+  Before := AppLog.Lines.Count;
+  AppLog.OnChanged := @LogChanged;
+  Lib := TLibraryManager.Create(FDbFile);
+  try
+    Lib.LoadDatabase;
+    W := TFlagThread.Create(Lib);
+    try
+      W.WaitFor;
+      AssertTrue('The flag was set', W.Done);
+    finally
+      W.Free;
+    end;
+    AssertTrue('The journal did not take the record', Lib.SaveFailed);
+    AssertEquals('The log told its listener on the other thread', 0, FLogChangesElsewhere);
+    Found := 0;
+    for I := Before to AppLog.Lines.Count - 1 do
+      if (LogLineLevel(AppLog.Lines[I]) = 2) and
+         (Pos('could not be written to the journal', AppLog.Lines[I]) > 0) then Inc(Found);
+    AssertEquals('The line is in the log once the main thread looks', 1, Found);
+  finally
+    AppLog.OnChanged := Old;
+    Lib.IsDirty := False;
+    Lib.Free;
+    CheckSynchronize(0);
   end;
 end;
 

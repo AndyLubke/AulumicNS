@@ -77,6 +77,7 @@ type
     function GetDuration: double; override;
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
+    function ChannelRoles: TChannelRoles; override;
   end;
 
   TAiffSource = class(TAudioSource)
@@ -93,6 +94,7 @@ type
     function GetDuration: double; override;
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
+    function ChannelRoles: TChannelRoles; override;
   end;
 
   TAlacSource = class(TAudioSource)
@@ -656,6 +658,11 @@ begin
   Result := FReader.Channels;
 end;
 
+function TWavSource.ChannelRoles: TChannelRoles;
+begin
+  Result := FReader.Roles;
+end;
+
 function TWavSource.GetBitsPerSample: word;
 begin
   Result := FReader.BitsPerSample;
@@ -908,6 +915,11 @@ end;
 function TAiffSource.GetChannels: word;
 begin
   Result := FReader.Channels;
+end;
+
+function TAiffSource.ChannelRoles: TChannelRoles;
+begin
+  Result := FReader.Roles;
 end;
 
 function TAiffSource.GetBitsPerSample: word;

@@ -1488,13 +1488,24 @@ begin
     if HdrIsMono(AFrame) then Offset := 9 else Offset := 17;
   end;
   Inc(Offset, MP3_HDR_SIZE);
-  if HdrIsCrc(AFrame) then
-    Inc(Offset, 2);
   if Offset + 8 > ASize then
     Exit;
   Tag := AFrame + Offset;
   if not (IsTag(Tag, 'Xing') or IsTag(Tag, 'Info')) then
-    Exit;
+  begin
+    // In a frame with error protection the two bytes of the checksum follow
+    // the header. Encoders differ in whether they count them: the usual one
+    // puts the tag at the same place as without protection, so that place
+    // is looked at first, and the place two bytes further only then.
+    if not HdrIsCrc(AFrame) then
+      Exit;
+    Inc(Offset, 2);
+    if Offset + 8 > ASize then
+      Exit;
+    Tag := AFrame + Offset;
+    if not (IsTag(Tag, 'Xing') or IsTag(Tag, 'Info')) then
+      Exit;
+  end;
 
   Result.Found := True;
   Flags := Tag[7];

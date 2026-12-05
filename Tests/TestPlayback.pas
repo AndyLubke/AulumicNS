@@ -124,6 +124,30 @@ type
     procedure MuteGlidesToSilence;
   end;
 
+  { TTestPlaybackEdges: a stop, a seek or a driver that does not answer at a
+    moment between two steps of the play thread. The recorder calls back on
+    the play thread at that moment. }
+  TTestPlaybackEdges = class(TPlaybackTestBase)
+  private
+    FActAt   : Integer;   // act when this many full buffers have gone out
+    FActDone : Boolean;
+    FSeekTo  : Double;
+    procedure StopNow;
+    procedure TimeOutTheNextOpen;
+    procedure StopAtBuffers(AFullBuffers: Integer);
+    procedure SeekAtBuffers(AFullBuffers: Integer);
+    procedure SeeTheSwapThenSeek(AFullBuffers: Integer);
+  published
+    procedure AnOpenThatTimedOutIsNotTriedAgain;
+    procedure AReopenThatTimedOutIsNotTriedAgain;
+    procedure AStopDuringTheOpenStartsNothing;
+    procedure AStopBeforeTheStartStartsNothing;
+    procedure ASeekBeforeAGaplessSwapIsDropped;
+    procedure ASeekRightAfterASwapIsDropped;
+    procedure ASeekOnceTheSwapWasSeenIsCarriedOut;
+    procedure ASeekAtTheEndIsNotCarriedIntoTheNextRate;
+  end;
+
   { TTestPlaybackFlac: FLAC files through AuDecFlac }
   TTestPlaybackFlac = class(TPlaybackTestBase)
   published
@@ -185,6 +209,7 @@ type
     procedure CheckOffset(const AName: string; ABase, AField: Pointer; AExpected: PtrUInt);
   published
     procedure WasapiRecordsMatchWindows;
+    procedure TheAlignedDurationIsRoundedOnce;
   end;
 
   { TTestDeviceNames: the real Windows
@@ -782,6 +807,226 @@ begin
   AssertEquals('Opened once', 1, FRecorder.OpenCount);
   AssertEquals('Closed', 1, FRecorder.Closes);
   AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ TTestPlaybackEdges }
+
+procedure TTestPlaybackEdges.StopNow;
+begin
+  FThread.StopPlayback;
+end;
+
+procedure TTestPlaybackEdges.TimeOutTheNextOpen;
+begin
+  if FActDone then Exit;
+  FActDone := True;
+  FRecorder.FailNextOpens([oorTimedOut]);
+end;
+
+procedure TTestPlaybackEdges.StopAtBuffers(AFullBuffers: Integer);
+begin
+  if AFullBuffers = FActAt then
+    FThread.StopPlayback;
+end;
+
+procedure TTestPlaybackEdges.SeekAtBuffers(AFullBuffers: Integer);
+begin
+  if FActDone or (AFullBuffers <> FActAt) then Exit;
+  FActDone := True;
+  FThread.Seek(FSeekTo);
+end;
+
+procedure TTestPlaybackEdges.SeeTheSwapThenSeek(AFullBuffers: Integer);
+begin
+  if FActDone or (AFullBuffers <> FActAt) then Exit;
+  FActDone := True;
+  FThread.ReadAndClearSwapFlag;   // as the manager's next look does
+  FThread.Seek(FSeekTo);
+end;
+
+{ A driver that did not answer the open within its time limit may still be at
+  work on it: the open is reported at once, also where any other failure
+  would be asked again (right after another stream) }
+procedure TTestPlaybackEdges.AnOpenThatTimedOutIsNotTriedAgain;
+begin
+  WritePatternWav(FDir + 'a.wav', 10000);
+  FSettleMs := 3000;
+  FRecorder.FailNextOpens([oorTimedOut]);
+  Play(FDir + 'a.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  AssertTrue('An error', FThread.HasError);
+  AssertEquals('The output''s own error', Ord(aeAudioFail), Ord(FThread.ErrorType));
+  AssertEquals('The output''s message', MEMORY_OUTPUT_REFUSED_TEXT, FThread.ErrorMessage);
+  AssertEquals('Opened once', 1, FRecorder.OpenCount);
+  AssertEquals('Nothing played', 0, Length(FRecorder.Data));
+  AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ The same for the open after a lost buffer, which asks any other failure
+  again four times }
+procedure TTestPlaybackEdges.AReopenThatTimedOutIsNotTriedAgain;
+begin
+  WritePatternWav(FDir + 'a.wav', 50000);
+  FRecorder.OnOpened := @TimeOutTheNextOpen;
+  FRecorder.LoseBuffer(4);
+  Play(FDir + 'a.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  AssertTrue('An error', FThread.HasError);
+  AssertEquals('The output''s own error', Ord(aeAudioFail), Ord(FThread.ErrorType));
+  AssertEquals('Opened twice: the start and the one reopen', 2, FRecorder.OpenCount);
+  AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ Stop arrives while the device is being opened: the stream is closed again
+  without a buffer and without a start }
+procedure TTestPlaybackEdges.AStopDuringTheOpenStartsNothing;
+begin
+  WritePatternWav(FDir + 'a.wav', 88200);
+  FRecorder.OnOpened := @StopNow;
+  Play(FDir + 'a.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('Opened once', 1, FRecorder.OpenCount);
+  AssertEquals('The device was not started', 0, FRecorder.Starts);
+  AssertEquals('Nothing was handed to the device', 0, Length(FRecorder.Data));
+  AssertEquals('Closed', 1, FRecorder.Closes);
+  AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ Stop arrives while the first buffer is being filled: no start }
+procedure TTestPlaybackEdges.AStopBeforeTheStartStartsNothing;
+begin
+  WritePatternWav(FDir + 'a.wav', 88200);
+  FActAt := 1;
+  FRecorder.OnBuffer := @StopAtBuffers;
+  Play(FDir + 'a.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('The device was not started', 0, FRecorder.Starts);
+  AssertEquals('Closed', 1, FRecorder.Closes);
+  AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
+end;
+
+{ A seek asked for while the last whole buffer of a track plays, too late to
+  be carried out in it: the buffer that follows holds the end of the track and
+  the start of the next one. The seek is dropped; the next track plays from
+  its first frame. }
+procedure TTestPlaybackEdges.ASeekBeforeAGaplessSwapIsDropped;
+const
+  FRAMES = 30000;                      // 13 whole buffers, the 14th holds the change
+var
+  D: TBytes;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES, 44100, FRAMES);
+
+  FActAt  := FRAMES div FRAMES_44;
+  FSeekTo := 0.2;
+  FRecorder.OnWait := @SeekAtBuffers;
+  FRecorder.HoldAfterBuffers(2);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held after two buffers', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+
+  AssertTrue('Ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertTrue('The seek was asked for', FActDone);
+  AssertEquals('The device was not reset', 0, FRecorder.Resets);
+  D := FRecorder.Data;
+  CheckPattern('Both tracks, the second from its first frame', D, 32, 16, 0, 0, 2 * FRAMES);
+end;
+
+{ A seek asked for when the next track has begun but its caller has not seen
+  the change yet: its position was one of the track before. Dropped. }
+procedure TTestPlaybackEdges.ASeekRightAfterASwapIsDropped;
+const
+  FRAMES = 30000;
+var
+  D: TBytes;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES, 44100, FRAMES);
+
+  FActAt  := FRAMES div FRAMES_44 + 1;   // the buffer with the change has gone out
+  FSeekTo := 0.2;
+  FRecorder.OnWait := @SeekAtBuffers;
+  FRecorder.HoldAfterBuffers(2);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held after two buffers', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+
+  AssertTrue('Ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertTrue('The seek was asked for', FActDone);
+  AssertEquals('The device was not reset', 0, FRecorder.Resets);
+  D := FRecorder.Data;
+  CheckPattern('Both tracks, the second from its first frame', D, 32, 16, 0, 0, 2 * FRAMES);
+end;
+
+{ Once the change of track was seen, a seek is one in the new track }
+procedure TTestPlaybackEdges.ASeekOnceTheSwapWasSeenIsCarriedOut;
+const
+  FRAMES = 30000;
+var
+  D: TBytes;
+  ResetAt: Int64;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES, 44100, FRAMES);
+
+  FActAt  := FRAMES div FRAMES_44 + 3;
+  FSeekTo := 0.5;
+  FRecorder.OnWait := @SeeTheSwapThenSeek;
+  FRecorder.HoldAfterBuffers(2);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held after two buffers', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+
+  AssertTrue('Ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('The device was reset once', 1, FRecorder.Resets);
+  D       := FRecorder.Data;
+  ResetAt := FRecorder.ResetDataPos;
+  CheckPattern('Up to the seek', D, 32, 16, 0, 0, ResetAt div 8);
+  CheckPattern('The second track from its middle', D, 32, 16, ResetAt div 8,
+    FRAMES + FRAMES div 2, FRAMES div 2);
+end;
+
+{ A seek asked for while the last buffer of a track plays and the next track
+  needs another rate: the device opens anew for the next track, which starts
+  at its first frame, not at the position asked for in the track before }
+procedure TTestPlaybackEdges.ASeekAtTheEndIsNotCarriedIntoTheNextRate;
+const
+  FRAMES_A = 20000;                    // 9 whole buffers and a part
+  FRAMES_B = 24000;
+  FIRST_B  = 100000;
+var
+  D: TBytes;
+  StartB: Int64;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES_A, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES_B, 48000, FIRST_B);
+
+  FActAt  := FRAMES_A div FRAMES_44 + 1;   // the last, partly filled buffer has gone out
+  FSeekTo := 0.2;
+  FRecorder.OnWait := @SeekAtBuffers;
+  FRecorder.HoldAfterBuffers(2);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held after two buffers', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+
+  AssertTrue('Ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertTrue('The seek was asked for', FActDone);
+  AssertEquals('Reopened once', 2, FRecorder.OpenCount);
+  D      := FRecorder.Data;
+  StartB := FRecorder.Opens(1).DataStart;
+  CheckPattern('The first track', D, 32, 16, 0, 0, FRAMES_A);
+  CheckPattern('The second track from its first frame', D, 32, 16, StartB div 8, FIRST_B, FRAMES_B);
 end;
 
 // A DAC with 24 valid bits in a 32-bit container, full volume:
@@ -1927,6 +2172,23 @@ begin
   CheckOffset('pwszVal', @PV, @PV.pwszVal, 8);
 end;
 
+{ The duration asked for after a device named the buffer size it wants: the
+  exact value rounded to the nearest 100 ns unit. One unit more is, for a
+  device that rounds a duration up to whole frames, one frame more than the
+  size it named. }
+procedure TTestNativeLayouts.TheAlignedDurationIsRoundedOnce;
+begin
+  // exact 101587.30
+  AssertEquals('448 frames at 44.1 kHz', Int64(101587), AlignedBufferDuration(448, 44100));
+  // exact 2503401.36
+  AssertEquals('11040 frames at 44.1 kHz', Int64(2503401), AlignedBufferDuration(11040, 44100));
+  // exact 106666.67
+  AssertEquals('512 frames at 48 kHz', Int64(106667), AlignedBufferDuration(512, 48000));
+  // exact 100000
+  AssertEquals('480 frames at 48 kHz', Int64(100000), AlignedBufferDuration(480, 48000));
+  AssertEquals('no rate', Int64(0), AlignedBufferDuration(480, 0));
+end;
+
 { TTestDeviceNames }
 
 procedure TTestDeviceNames.ListedNamesMatchTheNameLookup;
@@ -1966,6 +2228,7 @@ end;
 
 initialization
   RegisterTest(TTestPlayback);
+  RegisterTest(TTestPlaybackEdges);
   RegisterTest(TTestPlaybackFlac);
   RegisterTest(TTestPlaybackDsd);
   RegisterTest(TTestValidBitsRounding);

@@ -50,6 +50,7 @@ type
     FDir, FOldThumbs: string;
     function WritePicture(const AName: string; W, H: Integer; AJpeg: Boolean): string;
     function Thumbnail(W, H: Integer): TObject;
+    procedure CheckMadeAgain(const ABytes: TBytes; const AWhat: string);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -62,12 +63,17 @@ type
     procedure ASmallJpegIsLeftAsItIs;
     procedure APngUnderAJpegNameBecomesAJpeg;
     procedure AFileThatIsNoPictureIsRefused;
+    // a thumbnail file as a power cut can leave it
+    procedure AnEmptyThumbnailIsMadeAgain;
+    procedure AThumbnailOfZerosIsMadeAgain;
+    procedure AWholeThumbnailIsLeftAlone;
+    procedure WhatAWholeThumbnailIs;
   end;
 
 implementation
 
 uses
-  Windows, ActiveX, AuD2D, AuGfx, FileUtil, uAppConsts, uMetaUtils, ALMetadata;
+  Windows, ActiveX, AuD2D, AuGfx, FileUtil, uAppConsts, uMetaUtils, ALMetadata, TestHelpers;
 
 const
   IID_Factory: TGUID = '{EC5EC8A9-C395-4314-9C77-54D7A935FF70}';
@@ -664,6 +670,110 @@ begin
   end;
   AssertFalse('refused', DownscaleImageFile(F, 800));
   AssertTrue('the file is still there', FileExists(F));
+end;
+
+{ The file has the thumbnail's name and ABytes as its content. Without AForce
+  (as a scan asks for a thumbnail that may be there already) it must come out
+  as a picture. }
+procedure TTestPictureFiles.CheckMadeAgain(const ABytes: TBytes; const AWhat: string);
+var
+  Meta: TAudioMetadata;
+  F: string;
+  B: TGfxBitmap;
+begin
+  WritePicture('cover.jpg', 600, 600, True);
+  F := AppCacheThumbsDir + 'thumb.jpg';
+  WriteFileBytes(F, ABytes);
+  AssertFalse(AWhat + ': not a whole thumbnail', ThumbnailIsWhole(F));
+  Meta := Default(TAudioMetadata);
+  GenerateAndCacheThumbnail(Meta, FDir + 'track.flac', 'thumb');
+  B := ImageFromFile(F, 0);
+  try
+    AssertNotNull(AWhat + ': a picture again', B);
+    AssertEquals(AWhat + ': at the thumbnail size', CACHE_THUMB_SIZE, B.Width);
+  finally
+    B.Free;
+  end;
+  AssertTrue(AWhat + ': whole now', ThumbnailIsWhole(F));
+end;
+
+procedure TTestPictureFiles.AnEmptyThumbnailIsMadeAgain;
+begin
+  CheckMadeAgain(nil, 'an empty file');
+end;
+
+procedure TTestPictureFiles.AThumbnailOfZerosIsMadeAgain;
+var
+  Zeros: TBytes;
+begin
+  Zeros := nil;
+  SetLength(Zeros, 12000);
+  CheckMadeAgain(Zeros, 'a file of zeros');
+end;
+
+{ a good thumbnail is not made again for a cover that changed: only a scan
+  that saw the music file change asks with AForce }
+procedure TTestPictureFiles.AWholeThumbnailIsLeftAlone;
+var
+  Meta: TAudioMetadata;
+  F: string;
+  Before, After: TBytes;
+begin
+  Thumbnail(600, 600).Free;
+  F := AppCacheThumbsDir + 'thumb.jpg';
+  Before := ReadFileBytes(F);
+  WritePicture('cover.jpg', 600, 200, True);
+  Meta := Default(TAudioMetadata);
+  GenerateAndCacheThumbnail(Meta, FDir + 'track.flac', 'thumb');
+  After := ReadFileBytes(F);
+  AssertEquals('The same length', Length(Before), Length(After));
+  AssertTrue('The same bytes', CompareMem(@Before[0], @After[0], Length(Before)));
+end;
+
+procedure TTestPictureFiles.WhatAWholeThumbnailIs;
+var
+  F: string;
+  Good, Half, Tail: TBytes;
+  Hold: TFileStream;
+begin
+  F := AppCacheThumbsDir + 'thumb.jpg';
+  AssertFalse('No file', ThumbnailIsWhole(F));
+  Thumbnail(600, 600).Free;
+  AssertTrue('A thumbnail as it is written', ThumbnailIsWhole(F));
+  Good := ReadFileBytes(F);
+
+  { only the first half reached the disk }
+  Half := Copy(Good, 0, Length(Good) div 2);
+  WriteFileBytes(F, Half);
+  AssertFalse('Cut off', ThumbnailIsWhole(F));
+
+  { the full length, the second half zeros }
+  Tail := Copy(Good, 0, Length(Good));
+  FillChar(Tail[Length(Tail) div 2], Length(Tail) - Length(Tail) div 2, 0);
+  WriteFileBytes(F, Tail);
+  AssertFalse('Zeros at the end', ThumbnailIsWhole(F));
+
+  { a file that another program holds is not a damaged file }
+  WriteFileBytes(F, Half);
+  Hold := TFileStream.Create(F, fmOpenReadWrite or fmShareExclusive);
+  try
+    AssertTrue('In use: left alone', ThumbnailIsWhole(F));
+  finally
+    Hold.Free;
+  end;
+
+  { what a scan asks (the file is not opened) and what the views ask }
+  AssertFalse('Cut off is neither missing nor empty', ThumbnailMissingOrEmpty(F));
+  AssertFalse('Cut off: not for showing', ThumbnailReady(F));
+  AssertFalse('and deleted, for the next scan to make it again', FileExists(F));
+  AssertTrue('Missing', ThumbnailMissingOrEmpty(F));
+  AssertFalse('Missing: not for showing', ThumbnailReady(F));
+  WriteFileBytes(F, nil);
+  AssertTrue('Empty', ThumbnailMissingOrEmpty(F));
+  WriteFileBytes(F, Good);
+  AssertFalse('Whole is neither', ThumbnailMissingOrEmpty(F));
+  AssertTrue('Whole: for showing', ThumbnailReady(F));
+  AssertTrue('and left in place', FileExists(F));
 end;
 
 initialization

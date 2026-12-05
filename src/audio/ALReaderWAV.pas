@@ -20,7 +20,8 @@ interface
 
 uses
   SysUtils, Classes,
-  AuAudioTypes;  // LongPath (paths of 260 characters and more)
+  AuAudioTypes,  // LongPath (paths of 260 characters and more)
+  ALAudioTypes;  // TChannelRoles
 
 type
   TWavReader = class
@@ -37,6 +38,9 @@ type
     FBlockAlign: integer;
     // Supports 32-bit IEEE Float WAVs (converted to 32-bit Int PCM)
     FIsFloat: boolean;
+    // Which speakers the channels are for, as the extensible form of the
+    // header says it (0: the header does not say)
+    FChannelMask: cardinal;
   public
     constructor Create(const FileName: string);
     destructor Destroy; override;
@@ -44,6 +48,10 @@ type
     function ReadData(Buffer: Pointer; Count: integer): integer;
     function GetProgress: double;
     procedure Seek(Percent: double);
+    // What each channel carries, from the channel mask of the header; nil
+    // when the header has none or the mask does not name as many channels as
+    // the file has
+    function Roles: TChannelRoles;
 
     property SampleRate: cardinal read FSampleRate;
     property Channels: word read FChannels;
@@ -174,8 +182,9 @@ begin
       end
       else if (AudioFormat = WAV_FORMAT_EXTENSIBLE) and (ChunkSize >= 40) then
       begin
-        // Skip cbSize (2), wValidBitsPerSample (2), dwChannelMask (4) -> 8 bytes
-        FFileStream.Seek(8, soFromCurrent);
+        // Skip cbSize (2) and wValidBitsPerSample (2); dwChannelMask follows
+        FFileStream.Seek(4, soFromCurrent);
+        FFileStream.ReadBuffer(FChannelMask, 4);
         // Read first 2 bytes of SubFormat GUID (0x0001 = PCM, 0x0003 = IEEE Float)
         FFileStream.ReadBuffer(SubFormatTag, 2);
         if SubFormatTag = WAV_FORMAT_PCM then
@@ -271,6 +280,11 @@ begin
     raise Exception.Create(ERR_DECODE_WAVINVALID);
 
   FFileStream.Position := FDataStart;
+end;
+
+function TWavReader.Roles: TChannelRoles;
+begin
+  Result := RolesOfChannelMask(FChannelMask, FChannels);
 end;
 
 destructor TWavReader.Destroy;

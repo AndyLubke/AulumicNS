@@ -191,6 +191,21 @@
         <UnitName Value="TestSettings"/>
       </Unit>
       <Unit>
+        <Filename Value="TestLog.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestLog"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestRemote.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestRemote"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestMonitorDpi.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestMonitorDpi"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestDataFolder.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestDataFolder"/>

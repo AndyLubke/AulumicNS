@@ -55,6 +55,8 @@ type
     FilePath   : string;
     Found      : Boolean;
     SampleRate : Integer;          // iojProbe only
+    // iojProbe only: the tag writer had the file, so it was not read
+    Busy       : Boolean;
     Meta       : TAudioMetadata;   // iojMeta only (plain copy, owned by the result)
     // iojProbe only: the next track's source when it was built
     // (Source = nil otherwise). Owned by the result: see FreePreparedNext.
@@ -119,7 +121,14 @@ type
 implementation
 
 uses
-  AuAudioTypes, Windows, uAppConsts, uMetaUtils, uDriveKeepAlive, uAudioUtils;
+  AuAudioTypes, Windows, uAppConsts, uMetaUtils, uDriveKeepAlive, uAudioUtils,
+  uFileLockRegistry;
+
+// The tag writer is changing this file: it is neither read nor kept open here
+function WriterHasFile(const APath: string): Boolean;
+begin
+  Result := Assigned(FileLockRegistry) and FileLockRegistry.IsFileBusy(APath);
+end;
 
 // Frees the prepared sources of AResults (nil is fine)
 procedure FreeResultSources(var AResults: TPlaybackIOResults);
@@ -446,7 +455,7 @@ begin
                 // cache, also while the drive sleeps. Read the start of the
                 // file for real, so the drive spins up here ("Opening...")
                 // and not later in the audio thread.
-                if not IsOpenSuperseded(Gen) then
+                if (not IsOpenSuperseded(Gen)) and (not WriterHasFile(Path)) then
                   WakeFile(Path);
                 Break;
               end;
@@ -459,7 +468,12 @@ begin
 
         iojProbe:
           begin
-            Res.Found := FileExists(LongPath(Path));
+            // A file the tag writer has is left alone: an open reader would
+            // hold up the writer's replace. The manager asks again once the
+            // file is let go.
+            Res.Busy := WriterHasFile(Path);
+            if not Res.Busy then
+              Res.Found := FileExists(LongPath(Path));
             if Res.Found and (not Terminated) then
             begin
               Meta           := ReadTrackMetadata(Path, False);
@@ -473,6 +487,16 @@ begin
                  (IsDSDFile(Path) = CurDSD) and
                  ((CurRate = 0) or (Meta.SampleRate = CurRate)) then
                 PrepareNextSource(PrepParams, Path, Res.Prepared);
+
+              // The writer took the file while it was read: the source that
+              // keeps it open goes at once
+              if WriterHasFile(Path) then
+              begin
+                FreePreparedNext(Res.Prepared);
+                Res.Busy       := True;
+                Res.Found      := False;
+                Res.SampleRate := 0;
+              end;
             end;
           end;
 

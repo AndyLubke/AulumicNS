@@ -20,7 +20,8 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, uPlaybackManager,
-  uAppConsts, uAppStrings, uAudioUtils, AuAudioTypes, uLibraryTypes, AuDebugQueue;
+  uAppConsts, uAppStrings, uAudioUtils, AuAudioTypes, uLibraryTypes, AuDebugQueue,
+  uFileLockRegistry, uPlaybackIOWorker, ALSourceFactory, TestHelpers, TestMemoryOutput;
 
 type
   TTestPlaybackQueue = class(TTestCase)
@@ -70,6 +71,25 @@ type
     function OneTrackLibrary(const APath: string; out ATrack: TTrackInfo): Boolean;
   end;
 
+  { TTestGaplessBusyFile: two tracks played through the manager into the
+    memory output, while the tag writer's file registry holds the second }
+  TTestGaplessBusyFile = class(TTestCase)
+  private
+    FManager: TPlaybackManager;
+    FRecorder: TMemoryOutputRecorder;
+    FDir: string;
+    procedure StartTwoTracks(out AFirst, ASecond: string);
+    function  PumpUntilNextIs(const APath: string; AMs: Cardinal): Boolean;
+    procedure Pump(AMs: Cardinal);
+    function  WriterPauseStep(const AFile: string): Boolean;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure TheNextTrackIsPreparedAgainWhenItsFileIsLetGo;
+    procedure TheIOWorkerLeavesABusyFileAlone;
+  end;
+
   { TTestSampleRateFamily }
   TTestSampleRateFamily = class(TTestCase)
   published
@@ -91,6 +111,9 @@ type
   end;
 
 implementation
+
+const
+  BUSY_TEST_FRAMES = 4096 * 6;   // the length of each track of TTestGaplessBusyFile
 
 function TrackFileName(AAlbum, ATrack: Integer): string;
 begin
@@ -785,8 +808,189 @@ begin
   end;
 end;
 
+{ TTestGaplessBusyFile }
+
+procedure TTestGaplessBusyFile.SetUp;
+begin
+  FDir      := CreateTestDir;
+  FRecorder := TMemoryOutputRecorder.Create;
+  FManager  := TPlaybackManager.Create;
+  FManager.Engine.OutputFactory := @FRecorder.CreateOutput;
+end;
+
+procedure TTestGaplessBusyFile.TearDown;
+begin
+  FreeAndNil(FManager);
+  FreeAndNil(FRecorder);
+  RemoveTestTree(FDir);
+end;
+
+procedure TTestGaplessBusyFile.StartTwoTracks(out AFirst, ASecond: string);
+var
+  C: TManagerConfig;
+begin
+  AFirst  := FDir + 'one.flac';
+  ASecond := FDir + 'two.flac';
+  WritePatternFlac(AFirst, BUSY_TEST_FRAMES);
+  WritePatternFlac(ASecond, BUSY_TEST_FRAMES, 44100, BUSY_TEST_FRAMES);
+
+  C := FManager.Config;
+  C.PCMBufferMs  := 20;
+  C.ToneBassHz   := 100;
+  C.ToneMidHz    := 1000;
+  C.ToneTrebleHz := 10000;
+  FManager.Config := C;
+
+  // the "device" stops asking after the first buffer, so the first track
+  // stays the playing one until GoOn
+  FRecorder.HoldAfterBuffers(1);
+  FManager.AddToQueue(AFirst, 'Album', 1, 'Test Playlist');
+  FManager.AddToQueue(ASecond, 'Album', 2, 'Test Playlist');
+  FManager.StartQueue(0);
+end;
+
+function TTestGaplessBusyFile.PumpUntilNextIs(const APath: string; AMs: Cardinal): Boolean;
+var
+  T: QWord;
+begin
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Result := SameText(FManager.QueuedNextFilePath, APath);
+    if not Result then
+      Sleep(5);
+  until Result or (GetTickCount64 - T > AMs);
+end;
+
+procedure TTestGaplessBusyFile.Pump(AMs: Cardinal);
+var
+  T: QWord;
+begin
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Sleep(5);
+  until GetTickCount64 - T > AMs;
+end;
+
+{ What the tag writer does on the UI thread before it changes AFile
+  (TMetadataCustodian.SyncPauseAudioForFile); True when it noted something
+  that makes its resume step prepare the next track again }
+function TTestGaplessBusyFile.WriterPauseStep(const AFile: string): Boolean;
+var
+  Cur: PQueueItem;
+begin
+  Result := FManager.ConsumePendingTrackSwap;
+  if (FManager.QueuedNextFilePath <> '') and SameFileName(FManager.QueuedNextFilePath, AFile) then
+  begin
+    FManager.ClearGaplessPreload;
+    Result := True;
+  end;
+  Cur := FManager.GetCurrentItem;
+  if Assigned(Cur) and SameFileName(Cur^.FilePath, AFile) then
+    Result := True;
+end;
+
+{ The tag writer takes the file of the next track while that track is being
+  looked at for the change without a gap: the writer's own steps note nothing
+  then (the manager names no next track yet), so the manager itself has to
+  prepare the track once the file is let go }
+procedure TTestGaplessBusyFile.TheNextTrackIsPreparedAgainWhenItsFileIsLetGo;
+var
+  First, Second: string;
+  T: QWord;
+  Held: Boolean;
+begin
+  StartTwoTracks(First, Second);
+  Held := False;
+  T := GetTickCount64;
+  while (not Held) and (GetTickCount64 - T < 5000) do
+  begin
+    FManager.Update;
+    Held := FRecorder.WaitUntilHeld(5);
+  end;
+  AssertTrue('The first track plays and the device holds', Held);
+  AssertTrue('The second track is prepared to follow', PumpUntilNextIs(Second, 5000));
+
+  // the next track is asked for anew, as after a tag save of the playing file
+  FManager.StopAfterCurrent := True;
+  FManager.StopAfterCurrent := False;
+  AssertEquals('The look at the next track is under way', '', FManager.QueuedNextFilePath);
+
+  FileLockRegistry.AcquireLock(Second);
+  try
+    AssertFalse('The writer notes nothing: no next track is named yet', WriterPauseStep(Second));
+    Pump(300);
+    AssertEquals('Nothing is prepared while the writer has the file', '', FManager.QueuedNextFilePath);
+  finally
+    FileLockRegistry.ReleaseLock(Second);
+  end;
+
+  AssertTrue('The next track is prepared again once its file is let go', PumpUntilNextIs(Second, 3000));
+
+  FRecorder.GoOn;
+  T := GetTickCount64;
+  while (FManager.State <> psStopped) and (GetTickCount64 - T < 10000) do
+  begin
+    FManager.Update;
+    Sleep(2);
+  end;
+  AssertTrue('Both tracks were played to the end', FManager.State = psStopped);
+  AssertEquals('One stream: the second track followed without a gap', 1, FRecorder.OpenCount);
+  AssertTrue('The samples of both tracks came out',
+    Length(FRecorder.Data) >= 2 * BUSY_TEST_FRAMES * 8);
+end;
+
+{ The worker that looks at the next track reads neither the tags nor the
+  sound of a file the tag writer has }
+procedure TTestGaplessBusyFile.TheIOWorkerLeavesABusyFileAlone;
+var
+  Worker: TPlaybackIOWorker;
+  Params: TNextPrepareParams;
+  Results: TPlaybackIOResults;
+  FileName: string;
+  T: QWord;
+  I: Integer;
+begin
+  FileName := FDir + 'busy.flac';
+  WritePatternFlac(FileName, 4096);
+  Params := Default(TNextPrepareParams);
+  Results := nil;
+  Worker := TPlaybackIOWorker.Create;
+  try
+    FileLockRegistry.AcquireLock(FileName);
+    try
+      Worker.RequestProbe(1, FileName, False, Params, 0, False);
+      T := GetTickCount64;
+      while (not Worker.FetchResults(Results)) and (GetTickCount64 - T < 5000) do
+        Sleep(5);
+    finally
+      FileLockRegistry.ReleaseLock(FileName);
+    end;
+    AssertEquals('One answer', 1, Length(Results));
+    AssertEquals('The file was not read', 0, Results[0].SampleRate);
+    AssertTrue('The answer says why', Results[0].Busy);
+
+    // the same file, let go: read as ever
+    Worker.RequestProbe(2, FileName, False, Params, 0, False);
+    T := GetTickCount64;
+    while (not Worker.FetchResults(Results)) and (GetTickCount64 - T < 5000) do
+      Sleep(5);
+    AssertEquals('One answer', 1, Length(Results));
+    AssertTrue('Found', Results[0].Found);
+    AssertFalse('Not busy', Results[0].Busy);
+    AssertEquals('Read', 44100, Results[0].SampleRate);
+  finally
+    for I := 0 to High(Results) do
+      FreePreparedNext(Results[I].Prepared);
+    Worker.Shutdown(3000);
+    Worker.Free;
+  end;
+end;
+
 initialization
   RegisterTest(TTestPlaybackQueue);
+  RegisterTest(TTestGaplessBusyFile);
   RegisterTest(TTestSampleRateFamily);
 
 end.

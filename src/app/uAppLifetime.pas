@@ -42,6 +42,16 @@ procedure EndProcessIfThreadsLeft;
   answers the second message without the window. }
 procedure CheckDataFolderAtStart;
 
+{ The settings file at the start, once a message window can be shown: when
+  another program held it while the settings were read, that is said (Try
+  again / Quit) until the file could be read. True then: the settings are
+  those of the file now, and the caller puts to work again what it took from
+  them. Quit raises EQuitAtStart.
+  The tool modes (ErrorBoxesOff) show no window and go on with the default
+  settings; nothing is written into the file. The debug build's
+  --test-in-use=quit / retry answers without the window. }
+function CheckSettingsFileAtStart: Boolean;
+
 implementation
 
 uses
@@ -97,6 +107,38 @@ begin
          BTN_TRY_AGAIN, BTN_QUIT, False, mbYes, mkWarning) <> mrYes then
       raise EQuitAtStart.Create('');
   until False;
+end;
+
+function CheckSettingsFileAtStart: Boolean;
+begin
+  Result := False;
+  if (AppSettings = nil) or not AppSettings.FileInUse then Exit;
+  repeat
+    {$IFDEF DEBUG}
+    if Application.HasOption('test-in-use') then
+    begin
+      AddLog(SafeFormat(FMT_LOG_SETTINGS_IN_USE, [AppSettings.IniPath]), False, True);
+      if Application.GetOptionValue('test-in-use') <> 'retry' then raise EQuitAtStart.Create('');
+    end
+    else
+    {$ENDIF}
+    if ErrorBoxesOff then
+    begin
+      AddLog(LOG_SETTINGS_IN_USE_TOOL, False, True);
+      Exit;
+    end
+    else
+    begin
+      AddLog(SafeFormat(FMT_LOG_SETTINGS_IN_USE, [AppSettings.IniPath]), False, True);
+      if ALMessageDlg(TITLE_FILE_IN_USE, SafeFormat(FMT_MSG_FILE_IN_USE, [FILE_IN_USE_SETTINGS, AppSettings.IniPath]),
+           BTN_TRY_AGAIN, BTN_QUIT, False, mbYes, mkWarning) <> mrYes then
+        raise EQuitAtStart.Create('');
+    end;
+    { (waits up to a second for the file itself) }
+    AppSettings.ReadFileAgain;
+  until not AppSettings.FileInUse;
+  AppSettings.Load;
+  Result := True;
 end;
 
 procedure FreeAppSingletons;

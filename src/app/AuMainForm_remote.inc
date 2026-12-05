@@ -1,0 +1,2034 @@
+{%MainUnit AuMainForm.pas}
+{ ==============================================================================
+  AulumicNS - AuMainForm_remote.inc
+  Copyright (C) 2026 André Lubke
+  Licensed under the GNU General Public License, version 3 (see LICENSE).
+
+  AuMainForm_remote.inc - TMainForm: the remote control's side of the main
+  window:
+    StartRemote, CheckRemote, RemoteTick, RunRemoteCommand, PushRemoteState,
+    the lists (RemoteMakeQueue, RemoteMakeLists, RemoteMakeListRows,
+    RemoteAnswer) and what a device does with them (RemoteQueuePlay,
+    RemoteQueueRemove, RemoteQueueRemoveAllBut, RemoteListPlay,
+    RemoteLibAction - one row, several, or all of a list but some);
+    in a debug build --remote-demo.
+  Everything here runs on the main thread, from the UI timer. A device's
+  command goes to the routines the main window's own buttons and keys use.
+  The queue of the remote is the play queue in its play order; it is the
+  playlist that plays, so a track taken out of it leaves that playlist, as
+  with the Delete key.
+  =============================================================================}
+
+{ The remote control at the start: who was let in comes from the settings,
+  and the server starts when it is switched on. Not in a tool mode: nothing
+  of a test run listens on the network. }
+procedure TMainForm.StartRemote;
+begin
+  RemoteAccess.LoadText(AppSettings.Data.RemoteCode, AppSettings.Data.RemoteDevices);
+  RemoteLink.SetThumbDir(AppCacheThumbsDir);
+  RemoteAppVersion := GetAppVersion;
+  RemoteAppBuilt := GetAppBuildDate;
+  FRemoteLoaded := True;
+  {$IFDEF DEBUG}
+  FRemoteDemo := Application.HasOption('remote-demo');
+  if FRemoteDemo then
+  begin
+    FRemoteDemoNow := Default(TRemoteNow);
+    FRemoteDemoNow.HasTrack := True;
+    FRemoteDemoNow.Rating := 4;
+    FRemoteDemoNow.Favourite := True;
+    FRemoteDemoNow.Volume := 620;
+    { made-up settings: three tone presets, the second one in use }
+    SetLength(FRemoteDemoNow.Presets, 3);
+    FRemoteDemoNow.Presets[0] := 'Evening';
+    FRemoteDemoNow.Presets[1] := 'Late night';
+    FRemoteDemoNow.Presets[2] := 'Speech';
+    FRemoteDemoNow.PresetVer := 1;
+    FRemoteDemoNow.PresetText := 'Late night';
+    FRemoteDemoNow.ToneOn := True;
+    FRemoteDemoNow.ReplayGain := 2;
+    FRemoteDemoQList := 0;
+    FRemoteDemoQ := Copy(RemoteDemoListRows(0));
+    FRemoteDemoQVer := 1;
+    FRemoteDemoLVer := 1;
+    RemoteDemoShow(0);
+  end;
+  {$ENDIF}
+  if AppSettings.Data.RemoteEnabled and not ErrorBoxesOff then
+    RemoteApply(True, AppSettings.Data.RemotePort);
+end;
+
+{ the server's state goes into the log when it changes }
+procedure TMainForm.CheckRemote;
+var
+  State: TRemoteState;
+begin
+  State := RemoteState;
+  if Ord(State) = FRemoteSeen then Exit;
+  FRemoteSeen := Ord(State);
+  case State of
+    rsRunning: AddLog(Format('[Remote] The remote control is running at %s', [RemoteAddressText(RemoteServerPort)]));
+    rsPortInUse, rsFailed: AddLog('[Remote] Error: the remote control did not start. ' + RemoteError);
+    rsOff: AddLog('[Remote] The remote control is off.');
+  end;
+end;
+
+{ wrong codes: a pause that began goes into the log, with the address }
+procedure TMainForm.CheckRemotePauses;
+var
+  Peer: string;
+begin
+  Peer := RemoteAccess.TakePauseNote;
+  if Peer = '' then Exit;
+  if Peer = 'all' then
+    AddLog(Format('[Remote] Warning: many wrong codes from several addresses. No code is taken for %d s.', [REMOTE_PAUSE_SEC]))
+  else
+    AddLog(Format('[Remote] Warning: %d wrong codes from %s. No code is taken from there for %d s.',
+      [REMOTE_TRIES, Peer, REMOTE_PAUSE_SEC]));
+end;
+
+{ The remote control while it runs, from the UI timer: what the devices asked
+  for is done, and they get the player's state - at once after a command,
+  else four times a second (the text only goes out when it changed). }
+procedure TMainForm.RemoteTick;
+const
+  PUSH_MS = 250;
+  HELD_MAX = 16;
+  PENDING_MAX = 128;
+  { a question can mean a whole list made again, a change a playlist stored:
+    so many of each at one tick, the rest at the next ones - the window
+    stays alive whatever a device sends }
+  QUESTIONS_PER_TICK = 4;
+  QUESTIONS = [rcQueueRows, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp, rcLibFind];
+  CHANGES = [rcQueuePlay, rcQueueRemove, rcListPlay, rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcQueueRemoveSome,
+    rcLibAll, rcQueueRemoveAll];
+  SOUND = [rcTone, rcPreset, rcReplayGain];
+  TRACK = [rcPlayPause, rcNext, rcPrev, rcSeek];
+var
+  Got, Cmds: TRemoteCommands;
+  C: TRemoteCommand;
+  I, N, Asked, Done: Integer;
+  Blocked, Waiting, DidChange: Boolean;
+begin
+  { a command can open a window that handles messages (a drive that is
+    waited for): the timer then comes here again }
+  if FRemoteBusy or (RemoteState <> rsRunning) then Exit;
+  FRemoteBusy := True;
+  try
+    CheckRemotePauses;
+    Got := RemoteLink.Take;
+    { what changes the playlists or the sound waits while a window of the
+      program is open or a drive is waited for, as files handed over by
+      Explorer do: the playlist would be switched underneath it }
+    Blocked := (Application.ModalLevel > 0) or InputBlocked or DriveWaitShowing;
+    { ... and while the program takes no input itself (a drive is waited
+      for, a track is being started) nothing starts or changes a track: the
+      program's own keys and buttons cannot either }
+    Waiting := InputBlocked or DriveWaitShowing;
+    { what waits: first what was held, then what is left from the ticks
+      before, then the new commands }
+    Cmds := nil;
+    if not Blocked then
+    begin
+      Cmds := FRemoteHeld;
+      FRemoteHeld := nil;
+    end;
+    N := Length(Cmds);
+    SetLength(Cmds, N + Length(FRemotePending) + Length(Got));
+    for I := 0 to High(FRemotePending) do Cmds[N + I] := FRemotePending[I];
+    N := N + Length(FRemotePending);
+    for I := 0 to High(Got) do Cmds[N + I] := Got[I];
+    if Length(Cmds) > PENDING_MAX then SetLength(Cmds, PENDING_MAX);
+    FRemotePending := nil;
+    Asked := 0;
+    DidChange := False;
+    Done := 0;
+    for I := 0 to High(Cmds) do
+    begin
+      if FShuttingDown or (FPlayback = nil) then Exit;
+      C := Cmds[I];
+      if Blocked and (C.Kind in CHANGES + SOUND) then
+      begin
+        if Length(FRemoteHeld) < HELD_MAX then
+        begin
+          SetLength(FRemoteHeld, Length(FRemoteHeld) + 1);
+          FRemoteHeld[High(FRemoteHeld)] := C;
+        end;
+        Inc(Done);
+        Continue;
+      end;
+      if Waiting and (C.Kind in TRACK) then
+      begin
+        { passed over: a Next carried out half a minute later would surprise }
+        Inc(Done);
+        Continue;
+      end;
+      if C.Kind in QUESTIONS then
+      begin
+        if Asked >= QUESTIONS_PER_TICK then Break;
+        Inc(Asked);
+      end
+      else if C.Kind in CHANGES then
+      begin
+        if DidChange then Break;
+        DidChange := True;
+      end;
+      Inc(Done);
+      RunRemoteCommand(C);
+      if C.Kind in QUESTIONS + CHANGES then KeepWindowAlive;
+    end;
+    { what did not get its turn waits for the next tick }
+    SetLength(FRemotePending, Length(Cmds) - Done);
+    for I := Done to High(Cmds) do FRemotePending[I - Done] := Cmds[I];
+    if (Length(Got) = 0) and (Done = 0) and (GetTickCount64 - FRemotePushTick < PUSH_MS) then Exit;
+    FRemotePushTick := GetTickCount64;
+    PushRemoteState;
+  finally
+    FRemoteBusy := False;
+  end;
+end;
+
+{ a command of a device: the routines the main window's own buttons use }
+procedure TMainForm.RunRemoteCommand(const ACmd: TRemoteCommand);
+var
+  Primary, Fallback: string;
+begin
+  {$IFDEF DEBUG}
+  if FRemoteDemo then
+  begin
+    RemoteDemoCommand(ACmd);
+    Exit;
+  end;
+  {$ENDIF}
+  case ACmd.Kind of
+    rcPlayPause: PlayPause;
+    rcNext: NextTrack;
+    rcPrev: PrevTrack;
+    rcSeek:
+      if (FPlayback.State in [psPlaying, psPaused]) and (FPlayback.GetDuration > 0) then
+      begin
+        FPlayback.Seek(EnsureRange(ACmd.Value / REMOTE_SEEK_MAX, 0, 0.999));
+        FLastPlaySec := -2;
+      end;
+    rcVolume:
+      if not IsVolumeLocked then
+      begin
+        AppSettings.Data.Volume := EnsureRange(ACmd.Value, 0, 1000);
+        AppSettings.Data.Muted := False;
+        UpdateVolumeUI;
+      end;
+    rcRate:
+      if (FPlayingPath <> '') and (UserStatsManager <> nil) then
+      begin
+        { a library track has two keys; a file outside the library the key
+          of its tags }
+        if (FLibrary <> nil) and FLibrary.TrackStatsKeys(FPlayingPath, Primary, Fallback) then
+          UserStatsManager.SetRatingOf(Primary, Fallback, EnsureRange(ACmd.Value, 0, REMOTE_RATING_MAX))
+        else
+          UserStatsManager.SetRating(UserStatsManager.GenerateFingerprint(FCurrentMeta.AlbumArtist,
+            FCurrentMeta.Album, FCurrentMeta.Title), EnsureRange(ACmd.Value, 0, REMOTE_RATING_MAX));
+        FPl.RefreshRatings;
+      end;
+    rcHeart: BannerHeart(nil);
+    rcQueueRows, rcLists, rcListRows: RemoteAnswer(ACmd);
+    rcQueuePlay: RemoteQueuePlay(ACmd.Value);
+    rcQueueRemove: RemoteQueueRemove([ACmd.Value]);
+    rcQueueRemoveSome: RemoteQueueRemove(ACmd.Rows);
+    rcQueueRemoveAll: RemoteQueueRemoveAllBut(ACmd.Value, ACmd.Rows);
+    rcListPlay: RemoteListPlay(ACmd.Value, ACmd.Value2, ACmd.Value3);
+    rcLibOpen, rcLibRows, rcLibUp, rcLibFind: RemoteLibAnswer(ACmd);
+    rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcLibAll: RemoteLibAction(ACmd);
+    rcTone, rcPreset, rcReplayGain, rcShuffle, rcRepeat, rcStopAfter: RemoteSetting(ACmd);
+  end;
+end;
+
+{ A setting changed on a device: by the routines the menus and the Tone
+  Control window use, so the window, the buttons and the settings file
+  follow. The tone control, a preset and ReplayGain wait while a window of
+  the program is open (RemoteTick): Preferences would write its own older
+  values back. }
+procedure TMainForm.RemoteSetting(const ACmd: TRemoteCommand);
+var
+  T: TToneState;
+  L: TTonePresets;
+  I: Integer;
+begin
+  case ACmd.Kind of
+    rcTone:
+      begin
+        T := ToneStateFromSettings;
+        T.DirectMode := ACmd.Value = 0;
+        ApplyToneState(T, True);
+      end;
+    rcPreset:
+      begin
+        { the list the device saw; another one: nothing (it sees the new one) }
+        if ACmd.Value <> FRemotePresetVer then Exit;
+        L := AppSettings.Data.TonePresets;
+        T := ToneStateFromSettings;
+        if ACmd.Value2 = 0 then
+        begin
+          { Flat: all bands to 0 dB, frequencies and widths stay }
+          T.BassDB := 0;
+          T.LowMidDB := 0;
+          T.MidDB := 0;
+          T.HighMidDB := 0;
+          T.TrebleDB := 0;
+        end
+        else if ACmd.Value2 <= Length(L) then ApplyTonePreset(L[ACmd.Value2 - 1], T)
+        else Exit;
+        ApplyToneState(T, True);
+      end;
+    rcReplayGain:
+      if AppSettings.Data.Audio.ReplayGainMode <> ACmd.Value then
+      begin
+        AppSettings.Data.Audio.ReplayGainMode := EnsureRange(ACmd.Value, 0, High(REPLAYGAIN_OPTIONS));
+        AddLog('[Remote] ReplayGain: ' + REPLAYGAIN_OPTIONS[AppSettings.Data.Audio.ReplayGainMode].DisplayName);
+        UpdateManagerConfig;
+        { as Preferences does it: the playing track starts again with it }
+        if (FPlayback <> nil) and (FPlayback.State <> psStopped) then
+        begin
+          FPlayback.RestartCurrent;
+          FRateShown := False;
+        end;
+      end;
+    rcShuffle:
+      for I := 1 to Ord(High(TShuffleMode)) do
+        if Ord(FPlayback.ShuffleMode) <> ACmd.Value then FPlayback.ToggleShuffle;
+    rcRepeat:
+      for I := 1 to Ord(High(TRepeatMode)) do
+        if Ord(FPlayback.RepeatMode) <> ACmd.Value then FPlayback.ToggleRepeat;
+    rcStopAfter:
+      FPlayback.StopAfterCurrent := ACmd.Value = 1;
+  end;
+end;
+
+{ the settings the Settings tab shows }
+procedure TMainForm.RemoteFillSettings(var N: TRemoteNow);
+var
+  T: TToneState;
+  L: TTonePresets;
+  I, K: Integer;
+  Sig: string;
+begin
+  T := ToneStateFromSettings;
+  L := AppSettings.Data.TonePresets;
+  N.ToneOn := not T.DirectMode;
+  N.ToneDsd := FIsCurrentDoP;
+  K := MatchTonePreset(L, T);
+  if K >= 0 then N.PresetText := L[K].Name
+  else if not ToneAnyGain(T) then N.PresetText := TONE_PRESET_FLAT
+  else N.PresetText := TONE_PRESET_CUSTOM;
+  SetLength(N.Presets, Length(L));
+  Sig := '';
+  for I := 0 to High(L) do
+  begin
+    N.Presets[I] := L[I].Name;
+    Sig := Sig + L[I].Name + #1;
+  end;
+  { a preset is asked for by its place: the list gets a new number when it
+    changes }
+  if Sig <> FRemotePresetSig then
+  begin
+    FRemotePresetSig := Sig;
+    if FRemotePresetVer >= REMOTE_NUMBER_MAX then FRemotePresetVer := 0;
+    Inc(FRemotePresetVer);
+  end;
+  N.PresetVer := FRemotePresetVer;
+  N.ReplayGain := AppSettings.Data.Audio.ReplayGainMode;
+  if FPlayback <> nil then
+  begin
+    N.Shuffle := Ord(FPlayback.ShuffleMode);
+    N.RepeatMode := Ord(FPlayback.RepeatMode);
+    N.StopAfter := FPlayback.StopAfterCurrent;
+  end;
+end;
+
+{ the player as the devices show it. The cover is the picture the banner
+  shows, made smaller: it is in memory with the track, no file is read. }
+procedure TMainForm.PushRemoteState;
+const
+  COVER_SIDE = 640;
+var
+  N: TRemoteNow;
+  Info: TNowInfo;
+  St: PUserTrackStats;
+  P: PStoredPlaylist;
+  Dur: Double;
+  Key, Jpeg: string;
+  B: TGfxBitmap;
+  Bytes: TBytes;
+  I: Integer;
+  Sum: Cardinal;
+begin
+  {$IFDEF DEBUG}
+  if FRemoteDemo then
+  begin
+    RemoteDemoPush;
+    Exit;
+  end;
+  {$ENDIF}
+  N := Default(TRemoteNow);
+  Info := NowInfo;
+  N.HasTrack := Info.HasTrack;
+  N.Volume := EnsureRange(AppSettings.Data.Volume, 0, 1000);
+  N.VolumeFixed := IsVolumeLocked;
+  N.Muted := AppSettings.Data.Muted and not N.VolumeFixed;
+  Key := '';
+  if Info.HasTrack then
+  begin
+    N.Playing := FPlayback.State = psPlaying;
+    N.Title := Info.Title;
+    if N.Title = '' then N.Title := ExtractFileName(CueRealFile(FPlayingPath));
+    N.Artist := Info.Artist;
+    N.Album := Info.Album;
+    N.Source := Info.Source;
+    case FBanner.Badge of
+      bbBitPerfect: N.Signal := REMOTE_SIGNAL_BITPERFECT;
+      bbProcessed: N.Signal := REMOTE_SIGNAL_CHANGED;
+    end;
+    { the banner's rate line, only where it says what is done: for a
+      bit-perfect stream it would repeat the badge }
+    if FBanner.Badge = bbProcessed then N.SignalLine := FBanner.RateText;
+    St := TrackStats(FPlayingPath, FCurrentMeta);
+    if St <> nil then N.Rating := EnsureRange(St^.Rating, 0, REMOTE_RATING_MAX);
+    N.Favourite := FBanner.Favorite;
+    Dur := FPlayback.GetDuration;
+    if Dur > 0 then
+    begin
+      N.DurSec := Round(Dur);
+      N.PosSec := Trunc(FPlayback.GetProgress * Dur);
+    end;
+    { which picture: its length and a checksum of its bytes (made once per
+      track: the tracks of an album bring the same picture again and again) }
+    if (Length(Info.Cover) > 0) and (Pointer(Info.Cover) = Pointer(FRemoteCoverBytes)) then Key := FRemoteCoverKey
+    else if Length(Info.Cover) > 0 then
+    begin
+      FRemoteCoverBytes := Info.Cover;
+      Sum := 2166136261;
+      {$push}{$R-}{$Q-}
+      for I := 0 to High(Info.Cover) do Sum := (Sum xor Info.Cover[I]) * 16777619;
+      {$pop}
+      Key := IntToStr(Length(Info.Cover)) + '-' + IntToHex(Sum, 8);
+    end;
+  end;
+  if Key = '' then FRemoteCoverBytes := nil;
+  if Key <> FRemoteCoverKey then
+  begin
+    FRemoteCoverKey := Key;
+    Jpeg := '';
+    if Key <> '' then
+    begin
+      B := ImageFromBytes(Info.Cover, COVER_SIDE);
+      if B <> nil then
+      try
+        Bytes := BitmapToBytes(B, True);
+        if Length(Bytes) > 0 then SetString(Jpeg, PAnsiChar(@Bytes[0]), Length(Bytes));
+      finally
+        DisposeBitmap(B);
+      end;
+    end;
+    RemoteLink.SetCover(Jpeg);
+  end;
+  N.CoverId := RemoteLink.CoverId;
+
+  { the queue and the playlists: made again only while a device is there to
+    see them (a large queue takes a moment) }
+  if RemoteDeviceCount > 0 then
+  begin
+    RemoteMakeQueue;
+    RemoteCheckLists;
+    RemoteLibCheck;
+  end;
+  N.QueueVer := FRemoteQVer;
+  N.QueueCount := Length(FRemoteQRows);
+  N.QueueSec := FRemoteQSec;
+  N.QueuePos := -1;
+  N.QueueNext := -1;
+  if (FPlayback.State <> psStopped) and (N.QueueCount > 0) then
+  begin
+    N.QueuePos := FPlayback.CurrentIndex;
+    N.QueueNext := FPlayback.NextIndex;
+  end;
+  if N.QueueCount > 0 then
+  begin
+    N.QueueName := FPlayingPl;
+    P := nil;
+    if FPlaylists <> nil then P := FPlaylists.Find(FPlayingPl);
+    N.QueueAuto := (P <> nil) and (P^.Kind = pkAuto);
+  end;
+  N.ListsVer := FRemoteLVer;
+  N.LibVer := FRemoteLibVer;
+  N.CanAdd := RemoteCanAdd(N.CanNext);
+  RemoteFillSettings(N);
+  RemoteLink.SetState(RemoteStateJson(N));
+end;
+
+{ ---- the lists ---- }
+
+function TMainForm.RemoteLibChange: Integer;
+begin
+  if FLibrary = nil then Result := 0 else Result := FLibrary.ChangeCount;
+end;
+
+{ a row of a library track }
+procedure RemoteRowOfTrack(const T: TTrackInfo; var ARow: TRemoteRow);
+begin
+  ARow.Title := T.Title;
+  if ARow.Title = '' then ARow.Title := ChangeFileExt(ExtractFileName(CueRealFile(T.FilePath)), '');
+  ARow.Sub := RemoteSubText(T.Artist, T.Album);
+  ARow.Seconds := TimeStrToSecs(T.DurationStr);
+end;
+
+{ a row of a playlist pane's entry }
+function RemoteRowOfEntry(const E: TPlEntry): TRemoteRow;
+begin
+  Result := Default(TRemoteRow);
+  Result.Id := E.Id;
+  Result.Title := E.Title;
+  Result.Sub := RemoteSubText(E.Artist, E.Album);
+  Result.Seconds := E.Seconds;
+  Result.Path := E.FilePath;
+end;
+
+{ the list of playlists and the rows of a playlist were made from these: a
+  change anywhere counts their version up (the page then asks again) }
+procedure TMainForm.RemoteCheckLists;
+var
+  Sig: string;
+begin
+  if FPlaylists = nil then Exit;
+  Sig := IntToStr(FPlaylists.Revision) + '|' + IntToStr(RemoteLibChange) + '|'
+    + IntToStr(FRemotePlEdits) + '|' + FPlayingPl;
+  if Sig = FRemoteLSig then Exit;
+  FRemoteLSig := Sig;
+  if FRemoteLVer = High(Integer) then FRemoteLVer := 1 else Inc(FRemoteLVer);
+end;
+
+{ the entries of the playlist that plays, for the files of the queue that are
+  not in the library: as the pane holds them when it is shown, else as they
+  are stored. The table gives a file (in small letters) its place + 1. }
+function TMainForm.RemotePlayingEntries(out AKnown: TRemoteRows): TObject;
+var
+  Seen: TFPDataHashTable;
+  P: PStoredPlaylist;
+  T: TTrackInfo;
+  I, N: Integer;
+  Key: string;
+begin
+  AKnown := nil;
+  N := 0;
+  if SameText(FShownPl, FPlayingPl) then
+  begin
+    SetLength(AKnown, FPl.EntryCount);
+    for I := 0 to FPl.EntryCount - 1 do AKnown[I] := RemoteRowOfEntry(FPl.Entry(I));
+    N := FPl.EntryCount;
+  end
+  else if FPlaylists <> nil then
+  begin
+    P := FPlaylists.Find(FPlayingPl);
+    if P <> nil then
+    begin
+      N := Length(P^.Entries);
+      SetLength(AKnown, N);
+      for I := 0 to N - 1 do
+      begin
+        T := TrackFromEntry(P^.Entries[I]);
+        AKnown[I] := Default(TRemoteRow);
+        AKnown[I].Path := T.FilePath;
+        RemoteRowOfTrack(T, AKnown[I]);
+      end;
+    end;
+  end;
+  Seen := TFPDataHashTable.CreateWith(N * 2 + 97, @RSHash);
+  for I := 0 to N - 1 do
+  begin
+    Key := LowerCase(AKnown[I].Path);
+    if Seen.Items[Key] = nil then Seen.Items[Key] := Pointer(PtrUInt(I + 1));
+  end;
+  Result := Seen;
+end;
+
+{ The queue's rows in the play order, made again when the queue, the library
+  or the shown playlist changed. A library track's row comes from its record,
+  any other from the playlist; no file is read. }
+procedure TMainForm.RemoteMakeQueue;
+var
+  Sig: string;
+  Rows, Known: TRemoteRows;
+  Seen: TFPDataHashTable;
+  Q: PQueueItem;
+  T: TTrackInfo;
+  I, N, K: Integer;
+begin
+  Sig := IntToStr(FPlayback.QueueRevision) + '|' + IntToStr(FPlayback.QueueCount) + '|'
+    + IntToStr(RemoteLibChange) + '|' + IntToStr(FRemotePlEdits) + '|' + FPlayingPl;
+  if Sig = FRemoteQSig then Exit;
+  FRemoteQSig := Sig;
+  if FRemoteQVer = High(Integer) then FRemoteQVer := 1 else Inc(FRemoteQVer);
+  Rows := nil;
+  SetLength(Rows, FPlayback.QueueCount);
+  Known := nil;
+  Seen := nil;
+  N := 0;
+  try
+    I := 0;
+    while True do
+    begin
+      Q := FPlayback.QueueItemAt(I);
+      if Q = nil then Break;
+      Inc(I);
+      if (I and 1023) = 0 then KeepWindowAlive;
+      if N >= Length(Rows) then SetLength(Rows, N + 256);
+      Rows[N] := Default(TRemoteRow);
+      Rows[N].Id := Q^.TrackId;
+      Rows[N].Path := Q^.FilePath;
+      if LibLookup(Q^.FilePath, T) then RemoteRowOfTrack(T, Rows[N])
+      else
+      begin
+        if Seen = nil then Seen := TFPDataHashTable(RemotePlayingEntries(Known));
+        K := Integer(PtrUInt(Seen.Items[LowerCase(Q^.FilePath)]));
+        if K > 0 then
+        begin
+          Rows[N].Title := Known[K - 1].Title;
+          Rows[N].Sub := Known[K - 1].Sub;
+          Rows[N].Seconds := Known[K - 1].Seconds;
+        end
+        else
+          Rows[N].Title := ChangeFileExt(ExtractFileName(CueRealFile(Q^.FilePath)), '');
+      end;
+      Inc(N);
+    end;
+  finally
+    Seen.Free;
+  end;
+  SetLength(Rows, N);
+  FRemoteQRows := Rows;
+  FRemoteQSec := RemoteRowsSeconds(Rows);
+end;
+
+{ the playlists, then the auto-playlists, as the program's menus list them,
+  each with the number of its tracks (an auto-playlist's is counted from the
+  library) }
+procedure TMainForm.RemoteMakeLists;
+var
+  Names: TStringList;
+  P: PStoredPlaylist;
+  L: TTrackList;
+  I, N: Integer;
+begin
+  RemoteCheckLists;
+  if FRemoteLItemsVer = FRemoteLVer then Exit;
+  FRemoteLItemsVer := FRemoteLVer;
+  FRemoteLItems := nil;
+  if FPlaylists = nil then Exit;
+  Names := TStringList.Create;
+  try
+    FPlaylists.GetNames(Names);
+    SetLength(FRemoteLItems, Names.Count);
+    N := 0;
+    for I := 0 to Names.Count - 1 do
+    begin
+      P := FPlaylists.Find(Names[I]);
+      if P = nil then Continue;
+      FRemoteLItems[N] := Default(TRemoteListItem);
+      FRemoteLItems[N].Name := P^.Name;
+      FRemoteLItems[N].Auto := P^.Kind = pkAuto;
+      FRemoteLItems[N].Playing := (FPlayback <> nil) and (FPlayback.QueueCount > 0) and SameText(P^.Name, FPlayingPl);
+      if SameText(P^.Name, FShownPl) then FRemoteLItems[N].Count := FPl.EntryCount
+      else if P^.Kind <> pkAuto then FRemoteLItems[N].Count := Length(P^.Entries)
+      else if FLibrary <> nil then
+      begin
+        KeepWindowAlive;
+        L := TTrackList.Create;
+        try
+          FLibrary.GetTracksByQuery(P^.Query, L, True);
+          FRemoteLItems[N].Count := L.Count;
+        finally
+          L.Free;
+        end;
+      end;
+      Inc(N);
+    end;
+    SetLength(FRemoteLItems, N);
+  finally
+    Names.Free;
+  end;
+end;
+
+{ The rows of the playlist at place AList of the list of playlists, in the
+  order the program shows it: the pane's own when it is the one on screen,
+  else from a pane that is never shown and filled the same way. False when
+  there is no such playlist. }
+function TMainForm.RemoteMakeListRows(AList: Integer): Boolean;
+var
+  PlName: string;
+  P: PStoredPlaylist;
+  Host: TForm;
+  Pane: TPlaylistPane;
+  I, Keep: Integer;
+begin
+  Result := False;
+  RemoteMakeLists;
+  if (AList < 0) or (AList > High(FRemoteLItems)) then Exit;
+  Result := True;
+  PlName := FRemoteLItems[AList].Name;
+  if SameText(FRemoteRowsName, PlName) and (FRemoteRowsVer = FRemoteLVer) then Exit;
+  { one of the few made last (another device looks at it) }
+  for I := 0 to High(FRemoteRowsKept) do
+    if (FRemoteRowsKept[I].Ver = FRemoteLVer) and (FRemoteRowsKept[I].Name <> '')
+      and SameText(FRemoteRowsKept[I].Name, PlName) then
+    begin
+      FRemoteRows := FRemoteRowsKept[I].Rows;
+      FRemoteRowsName := PlName;
+      FRemoteRowsVer := FRemoteLVer;
+      FRemoteRowsSec := FRemoteRowsKept[I].Sec;
+      FRemoteRowsKept[I].Used := GetTickCount64;
+      Exit;
+    end;
+  FRemoteRows := nil;
+  if SameText(PlName, FShownPl) then
+  begin
+    SetLength(FRemoteRows, FPl.EntryCount);
+    for I := 0 to FPl.EntryCount - 1 do FRemoteRows[I] := RemoteRowOfEntry(FPl.Entry(I));
+  end
+  else
+  begin
+    P := FPlaylists.Find(PlName);
+    if P <> nil then
+    begin
+      Host := TForm.CreateNew(nil);
+      try
+        Host.SetBounds(0, 0, 800, 600);
+        Pane := TPlaylistPane.Create(Host);
+        Pane.Parent := Host;
+        Pane.SetBounds(0, 0, 800, 600);
+        Pane.OnLookup := @LibLookup;
+        FillPlaylistPane(Pane, P);
+        SetLength(FRemoteRows, Pane.EntryCount);
+        for I := 0 to Pane.EntryCount - 1 do FRemoteRows[I] := RemoteRowOfEntry(Pane.Entry(I));
+      finally
+        Host.Free;
+      end;
+    end;
+  end;
+  FRemoteRowsName := PlName;
+  FRemoteRowsVer := FRemoteLVer;
+  FRemoteRowsSec := RemoteRowsSeconds(FRemoteRows);
+  { kept in the place of the one used longest ago }
+  Keep := 0;
+  for I := 1 to High(FRemoteRowsKept) do
+    if FRemoteRowsKept[I].Used < FRemoteRowsKept[Keep].Used then Keep := I;
+  FRemoteRowsKept[Keep].Name := PlName;
+  FRemoteRowsKept[Keep].Ver := FRemoteLVer;
+  FRemoteRowsKept[Keep].Sec := FRemoteRowsSec;
+  FRemoteRowsKept[Keep].Rows := FRemoteRows;
+  FRemoteRowsKept[Keep].Used := GetTickCount64;
+end;
+
+{ a device's question, answered to that device }
+procedure TMainForm.RemoteAnswer(const ACmd: TRemoteCommand);
+begin
+  case ACmd.Kind of
+    rcQueueRows:
+      begin
+        RemoteMakeQueue;
+        RemoteLink.Reply(ACmd.Conn, RemoteQueueJson(FRemoteQVer, ACmd.Value, FRemoteQRows));
+      end;
+    rcLists:
+      begin
+        RemoteMakeLists;
+        RemoteLink.Reply(ACmd.Conn, RemoteListsJson(FRemoteLVer, FRemoteLItems));
+      end;
+    rcListRows:
+      begin
+        RemoteCheckLists;
+        if (ACmd.Value <> FRemoteLVer) or not RemoteMakeListRows(ACmd.Value2) then
+          RemoteLink.Reply(ACmd.Conn, RemoteListGoneJson(ACmd.Value2))
+        else
+          RemoteLink.Reply(ACmd.Conn, RemoteListJson(FRemoteLVer, ACmd.Value2, ACmd.Value3,
+            FRemoteLItems[ACmd.Value2], FRemoteRowsSec, FRemoteRows));
+      end;
+  end;
+end;
+
+{ a track of the queue played: the queue stays as it is, playing goes on
+  from there (as a double-click on it in the playlist) }
+procedure TMainForm.RemoteQueuePlay(AId: Integer);
+var
+  I: Integer;
+begin
+  I := FPlayback.QueueOriginalIndexOf(AId);
+  if I >= 0 then StartQueueAt(I);
+end;
+
+{ Items taken out of the queue (ADrop: one flag for each item of the queue as
+  it was filled) leave the playlist that plays, as with the Delete key; never
+  from an auto-playlist. A playlist on screen does it through its pane
+  (stored, the queue follows); one that is not is changed in the store and
+  the queue is given without the tracks - all of them in one go. }
+procedure TMainForm.RemoteQueueDrop(const ADrop: array of Boolean);
+var
+  P: PStoredPlaylist;
+  Q, NewQ: PQueueItem;
+  Ids: TIntArray;
+  Entries, Old: TPlaylistEntries;
+  QPaths, EPaths: array of string;
+  EntryDrop: TRemoteFlags;
+  L: TList;
+  I, K, N: Integer;
+
+  { ascending: the pane sorts what it gets by insertion, quick only for
+    numbers that already rise }
+  procedure SortIds(ALo, AHi: Integer);
+  var
+    Lo, Hi, Mid, T: Integer;
+  begin
+    while ALo < AHi do
+    begin
+      Lo := ALo;
+      Hi := AHi;
+      Mid := Ids[ALo + (AHi - ALo) div 2];
+      repeat
+        while Ids[Lo] < Mid do Inc(Lo);
+        while Ids[Hi] > Mid do Dec(Hi);
+        if Lo <= Hi then
+        begin
+          T := Ids[Lo];
+          Ids[Lo] := Ids[Hi];
+          Ids[Hi] := T;
+          Inc(Lo);
+          Dec(Hi);
+        end;
+      until Lo > Hi;
+      if Hi - ALo < AHi - Lo then
+      begin
+        SortIds(ALo, Hi);
+        ALo := Lo;
+      end
+      else
+      begin
+        SortIds(Lo, AHi);
+        AHi := Hi;
+      end;
+    end;
+  end;
+
+begin
+  if (FPlaylists = nil) or (Length(ADrop) <> FPlayback.QueueCount) then Exit;
+  P := FPlaylists.Find(FPlayingPl);
+  if (P = nil) or (P^.Kind = pkAuto) then Exit;
+  N := 0;
+  for K := 0 to High(ADrop) do
+    if ADrop[K] then Inc(N);
+  if N = 0 then Exit;
+  if SameText(FShownPl, FPlayingPl) then
+  begin
+    Ids := nil;
+    SetLength(Ids, N);
+    I := 0;
+    for K := 0 to High(ADrop) do
+      if ADrop[K] then
+      begin
+        Q := FPlayback.QueueOriginalItemAt(K);
+        if Q = nil then Exit;
+        Ids[I] := Q^.TrackId;
+        Inc(I);
+      end;
+    SortIds(0, High(Ids));
+    FPl.RemoveEntriesById(Ids);
+    Exit;
+  end;
+  QPaths := nil;
+  SetLength(QPaths, Length(ADrop));
+  for K := 0 to High(ADrop) do
+  begin
+    Q := FPlayback.QueueOriginalItemAt(K);
+    if Q = nil then Exit;
+    QPaths[K] := Q^.FilePath;
+  end;
+  Old := P^.Entries;
+  EPaths := nil;
+  SetLength(EPaths, Length(Old));
+  for K := 0 to High(Old) do EPaths[K] := Old[K].FilePath;
+  { which copy of a file each one is, when the playlist holds it more than
+    once; an item the playlist has no entry for: nothing is taken out }
+  if not RemoteEntriesToDrop(QPaths, EPaths, ADrop, EntryDrop) then Exit;
+  Entries := nil;
+  SetLength(Entries, Length(Old) - N);
+  I := 0;
+  for K := 0 to High(Old) do
+    if not EntryDrop[K] then
+    begin
+      Entries[I] := Old[K];
+      Inc(I);
+    end;
+  L := TList.Create;
+  try
+    for K := 0 to High(ADrop) do
+    begin
+      if ADrop[K] then Continue;
+      Q := FPlayback.QueueOriginalItemAt(K);
+      New(NewQ);
+      NewQ^ := Q^;
+      L.Add(NewQ);
+    end;
+    FPlaylists.SetEntries(P, Entries);
+    FPlayback.SyncQueue(L);   // takes the items
+  finally
+    L.Free;
+  end;
+end;
+
+{ Tracks taken out of the queue by their entry numbers; never the playing
+  track. }
+procedure TMainForm.RemoteQueueRemove(const AIds: array of Integer);
+var
+  Cur: PQueueItem;
+  Drop: array of Boolean;
+  I, K: Integer;
+begin
+  if Length(AIds) = 0 then Exit;
+  Cur := FPlayback.GetCurrentItem;
+  Drop := nil;
+  SetLength(Drop, FPlayback.QueueCount);
+  for I := 0 to High(AIds) do
+  begin
+    if (Cur <> nil) and (Cur^.TrackId = AIds[I]) then Continue;
+    K := FPlayback.QueueOriginalIndexOf(AIds[I]);
+    if (K >= 0) and (K <= High(Drop)) then Drop[K] := True;
+  end;
+  RemoteQueueDrop(Drop);
+end;
+
+{ Every track of the queue taken out but the playing one and the entries
+  AKeep (rising numbers). The device saw the queue in the version AVer: in
+  another one "all" would be other tracks, so nothing is done. }
+procedure TMainForm.RemoteQueueRemoveAllBut(AVer: Integer; const AKeep: array of Integer);
+var
+  Cur, Q: PQueueItem;
+  Drop: array of Boolean;
+  K, Lo, Hi, Mid: Integer;
+  Kept: Boolean;
+begin
+  RemoteMakeQueue;
+  if AVer <> FRemoteQVer then Exit;
+  Cur := FPlayback.GetCurrentItem;
+  Drop := nil;
+  SetLength(Drop, FPlayback.QueueCount);
+  for K := 0 to High(Drop) do
+  begin
+    Q := FPlayback.QueueOriginalItemAt(K);
+    if Q = nil then Exit;
+    if (Cur <> nil) and (Q^.TrackId = Cur^.TrackId) then Continue;
+    Kept := False;
+    Lo := 0;
+    Hi := High(AKeep);
+    while Lo <= Hi do
+    begin
+      Mid := Lo + (Hi - Lo) div 2;
+      if AKeep[Mid] = Q^.TrackId then
+      begin
+        Kept := True;
+        Break;
+      end;
+      if AKeep[Mid] < Q^.TrackId then Lo := Mid + 1 else Hi := Mid - 1;
+    end;
+    Drop[K] := not Kept;
+  end;
+  RemoteQueueDrop(Drop);
+end;
+{ A playlist played from one of its tracks, as a double-click on it does:
+  the program shows that playlist and plays it. The track is known by its
+  place in the rows the device got, checked against its file. }
+procedure TMainForm.RemoteListPlay(AVer, AList, AIndex: Integer);
+var
+  PlName, Path: string;
+  E: Integer;
+begin
+  RemoteCheckLists;
+  if (AVer <> FRemoteLVer) or (FRemoteLItemsVer <> FRemoteLVer) or (AList < 0) or (AList > High(FRemoteLItems)) then Exit;
+  PlName := FRemoteLItems[AList].Name;
+  Path := '';
+  if SameText(FRemoteRowsName, PlName) and (FRemoteRowsVer = AVer) and (AIndex >= 0) and (AIndex <= High(FRemoteRows)) then
+    Path := FRemoteRows[AIndex].Path;
+  ShowPlaylist(PlName);
+  if not SameText(FShownPl, PlName) then Exit;
+  E := AIndex;
+  if (Path <> '') and ((E < 0) or (E >= FPl.EntryCount) or not SameText(FPl.Entry(E).FilePath, Path)) then
+    E := FPl.IndexOfFile(Path, E);
+  if (E >= 0) and (E < FPl.EntryCount) then PlayEntry(E);
+end;
+
+{ ---- the library ---- }
+
+{ The lists of the library were made from the library's records and from
+  which groups the tree shows: a change counts their version up and the
+  hidden pane's tree is built again (its places are found again by their
+  names). }
+procedure TMainForm.RemoteLibCheck;
+var
+  Sig: string;
+begin
+  Sig := IntToStr(RemoteLibChange) + '|' + IntToStr(Ord(AppSettings.Data.ShowLibArtist))
+    + IntToStr(Ord(AppSettings.Data.ShowLibComposer)) + IntToStr(Ord(AppSettings.Data.ShowLibAlbum))
+    + IntToStr(Ord(AppSettings.Data.ShowLibGenre));
+  if Sig = FRemoteLibSig then Exit;
+  FRemoteLibSig := Sig;
+  if FRemoteLibVer = High(Integer) then FRemoteLibVer := 1 else Inc(FRemoteLibVer);
+  FRemoteTilesKey := '';
+  FRemoteFoundKey := '';
+  if FRemoteLibPane <> nil then FRemoteLibPane.Populate;
+end;
+
+{ The library pane of the remote: never shown, filled from the same library
+  as the one on screen. Its tree gives the levels as the program lists them,
+  its tiles the albums in the program's orders; it writes no setting. }
+function TMainForm.RemoteLibPane: TLibraryPane;
+begin
+  if FRemoteLibPane = nil then
+  begin
+    FRemoteLibHost := TForm.CreateNew(nil);
+    FRemoteLibHost.SetBounds(0, 0, 800, 600);
+    FRemoteLibPane := TLibraryPane.Create(FRemoteLibHost);
+    FRemoteLibPane.Parent := FRemoteLibHost;
+    FRemoteLibPane.SetBounds(0, 0, 800, 600);
+    FRemoteLibPane.Tiles.OnSortChange := nil;
+    FRemoteLibPane.Tiles.OnClearScope := nil;
+    FRemoteLibPane.Tiles.OnCrumbClick := nil;
+    FRemoteLibPane.Init(FLibrary, False);
+  end;
+  Result := FRemoteLibPane;
+end;
+
+{ the number of the list for this place or search: the one it has, or a new
+  one (the oldest list goes when there are many) }
+function TMainForm.RemoteLibListId(const APlace, AQuery: string): Integer;
+const
+  LISTS_KEPT = 64;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FRemoteLibs) do
+    if (FRemoteLibs[I].Place = APlace) and (FRemoteLibs[I].Query = AQuery) then Exit(FRemoteLibs[I].Id);
+  if Length(FRemoteLibs) >= LISTS_KEPT then
+  begin
+    for I := 0 to High(FRemoteLibs) - 1 do FRemoteLibs[I] := FRemoteLibs[I + 1];
+    SetLength(FRemoteLibs, Length(FRemoteLibs) - 1);
+  end;
+  if FRemoteLibNext >= REMOTE_NUMBER_MAX then FRemoteLibNext := 0;
+  Inc(FRemoteLibNext);
+  SetLength(FRemoteLibs, Length(FRemoteLibs) + 1);
+  FRemoteLibs[High(FRemoteLibs)].Id := FRemoteLibNext;
+  FRemoteLibs[High(FRemoteLibs)].Place := APlace;
+  FRemoteLibs[High(FRemoteLibs)].Query := AQuery;
+  Result := FRemoteLibNext;
+end;
+
+function TMainForm.RemoteLibListOf(ALid: Integer; out APlace, AQuery: string): Boolean;
+var
+  I: Integer;
+begin
+  APlace := '';
+  AQuery := '';
+  for I := 0 to High(FRemoteLibs) do
+    if FRemoteLibs[I].Id = ALid then
+    begin
+      APlace := FRemoteLibs[I].Place;
+      AQuery := FRemoteLibs[I].Query;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+{ the node of a place with its children loaded (nil: the top, or a place
+  that is gone) }
+function TMainForm.RemoteLibNode(const APlace: string): TAuTreeNode;
+begin
+  Result := nil;
+  if APlace = '' then Exit;
+  Result := RemoteLibPane.Tree.NodeAtPath(APlace, True);
+  if Result <> nil then RemoteLibPane.Tree.Expand(Result);
+end;
+
+{ the hidden pane's tiles show the albums of this place or search in the
+  order of AView - as the pane on screen makes its tiles: a search gives the
+  albums of the tracks found, the top and a group all albums, any other
+  place its own tracks (a virtual folder those it leads to) }
+procedure TMainForm.RemoteLibTiles(const APlace, AQuery: string; AView: Integer);
+var
+  Key: string;
+  Pane: TLibraryPane;
+  L, MTrk: TTrackList;
+  Found, MArt, MAlb, MGen, MFld: TStringList;
+  N: TAuTreeNode;
+  A: TAuTreeNodeArray;
+  I: Integer;
+begin
+  Pane := RemoteLibPane;
+  Key := APlace + #2 + AQuery + #2 + IntToStr(RemoteViewSort(AView)) + #2
+    + IntToStr(Ord(RemoteViewReverse(AView))) + #2 + IntToStr(FRemoteLibVer);
+  if Key = FRemoteTilesKey then Exit;
+  FRemoteTilesKey := Key;
+  Pane.Tiles.Sort := TTileSort(RemoteViewSort(AView));
+  Pane.Tiles.Reverse := RemoteViewReverse(AView);
+  if FLibrary = nil then
+  begin
+    Pane.Tiles.SetTracks(nil, nil, '', '', '', False);
+    Exit;
+  end;
+  L := TTrackList.Create;
+  MTrk := TTrackList.Create;
+  Found := TStringList.Create;
+  MArt := TStringList.Create;
+  MAlb := TStringList.Create;
+  MGen := TStringList.Create;
+  MFld := TStringList.Create;
+  try
+    Found.UseLocale := False;
+    Found.CaseSensitive := True;
+    Found.Sorted := True;
+    Found.Duplicates := dupIgnore;
+    if AQuery <> '' then
+    begin
+      FLibrary.SearchLibrary(AQuery, MArt, MAlb, MGen, MFld, MTrk);
+      for I := 0 to MTrk.Count - 1 do Found.Add(MTrk[I]^.FilePath);
+      KeepWindowAlive;
+      FLibrary.GetAlbumsOfTracks(MTrk, L);
+      Pane.Tiles.SetTracks(L, Found, AQuery, '', '', False);
+    end
+    else
+    begin
+      N := RemoteLibNode(APlace);
+      if (N <> nil) and (Pane.NodeType(N) = lntTrack) then N := N.Parent;
+      if (N = nil) or (Pane.NodeType(N) = lntCategory) then FLibrary.GetAllTracks(L)
+      else
+      begin
+        A := nil;
+        SetLength(A, 1);
+        A[0] := N;
+        Pane.CollectTracks(A, L);
+      end;
+      Pane.Tiles.SetTracks(L, nil, '', '', '', False);
+    end;
+  finally
+    MFld.Free;
+    MGen.Free;
+    MAlb.Free;
+    MArt.Free;
+    Found.Free;
+    MTrk.Free;
+    L.Free;
+  end;
+end;
+
+{ the tracks a search finds, as rows }
+procedure TMainForm.RemoteLibSearch(const AQuery: string);
+var
+  Key: string;
+  MTrk: TTrackList;
+  MArt, MAlb, MGen, MFld: TStringList;
+  I, Keep: Integer;
+begin
+  Key := AQuery + #2 + IntToStr(FRemoteLibVer);
+  if Key = FRemoteFoundKey then Exit;
+  FRemoteFoundKey := Key;
+  { one of the few searches made last (another device's) }
+  for I := 0 to High(FRemoteFoundKept) do
+    if FRemoteFoundKept[I].Key = Key then
+    begin
+      FRemoteFound := FRemoteFoundKept[I].Rows;
+      FRemoteFoundPaths := FRemoteFoundKept[I].Paths;
+      FRemoteFoundKept[I].Used := GetTickCount64;
+      Exit;
+    end;
+  FRemoteFound := nil;
+  FRemoteFoundPaths := nil;
+  if FLibrary = nil then Exit;
+  MTrk := TTrackList.Create;
+  MArt := TStringList.Create;
+  MAlb := TStringList.Create;
+  MGen := TStringList.Create;
+  MFld := TStringList.Create;
+  try
+    FLibrary.SearchLibrary(AQuery, MArt, MAlb, MGen, MFld, MTrk);
+    SetLength(FRemoteFound, MTrk.Count);
+    SetLength(FRemoteFoundPaths, MTrk.Count);
+    for I := 0 to MTrk.Count - 1 do
+    begin
+      FRemoteFound[I] := Default(TRemoteLibRow);
+      FRemoteFound[I].Kind := REMOTE_LIB_TRACK;
+      FRemoteFound[I].Caption := MTrk[I]^.Title;
+      if FRemoteFound[I].Caption = '' then
+        FRemoteFound[I].Caption := ChangeFileExt(ExtractFileName(CueRealFile(MTrk[I]^.FilePath)), '');
+      FRemoteFound[I].Sub := RemoteSubText(MTrk[I]^.Artist, MTrk[I]^.Album);
+      FRemoteFound[I].Count := 1;
+      FRemoteFoundPaths[I] := MTrk[I]^.FilePath;
+    end;
+    Keep := 0;
+    for I := 1 to High(FRemoteFoundKept) do
+      if FRemoteFoundKept[I].Used < FRemoteFoundKept[Keep].Used then Keep := I;
+    FRemoteFoundKept[Keep].Key := Key;
+    FRemoteFoundKept[Keep].Rows := FRemoteFound;
+    FRemoteFoundKept[Keep].Paths := FRemoteFoundPaths;
+    FRemoteFoundKept[Keep].Used := GetTickCount64;
+  finally
+    MFld.Free;
+    MGen.Free;
+    MAlb.Free;
+    MArt.Free;
+    MTrk.Free;
+  end;
+end;
+
+{ what a node of the tree is, for the page's picture of it }
+function RemoteKindOfNode(APane: TLibraryPane; N: TAuTreeNode): Integer;
+begin
+  case APane.NodeType(N) of
+    lntCategory: Result := REMOTE_LIB_GROUP;
+    lntArtist: Result := REMOTE_LIB_ARTIST;
+    lntGenre: Result := REMOTE_LIB_GENRE;
+    lntComposer: Result := REMOTE_LIB_COMPOSER;
+    lntTrack: Result := REMOTE_LIB_TRACK;
+    lntFolder: if APane.IsVirtualLink(N) then Result := REMOTE_LIB_LINK else Result := REMOTE_LIB_FOLDER;
+  else
+    Result := REMOTE_LIB_ALBUM;
+  end;
+end;
+
+{ a piece of a library list, for the device that asked }
+procedure TMainForm.RemoteLibReply(AConn, ALid, AView, AFrom: Integer);
+var
+  Place, Query: string;
+  Pane: TLibraryPane;
+  N, C: TAuTreeNode;
+  Rows: TRemoteLibRows;
+  Path: TRemoteNames;
+  Parts: TStringList;
+  T: PLibTile;
+  I, Count, Last: Integer;
+begin
+  RemoteLibCheck;
+  if not RemoteLibListOf(ALid, Place, Query) then
+  begin
+    RemoteLink.Reply(AConn, RemoteLibGoneJson(ALid));
+    Exit;
+  end;
+  Pane := RemoteLibPane;
+  if AFrom < 0 then AFrom := 0;
+  Rows := nil;
+  Count := 0;
+  if RemoteViewTiles(AView) then
+  begin
+    RemoteLibTiles(Place, Query, AView);
+    Count := Pane.Tiles.TileCount;
+    Last := Min(Count, AFrom + REMOTE_ROWS_PAGE) - 1;
+    if Last >= AFrom then SetLength(Rows, Last - AFrom + 1);
+    for I := AFrom to Last do
+    begin
+      T := Pane.Tiles.Tile(I);
+      Rows[I - AFrom] := Default(TRemoteLibRow);
+      if T = nil then Continue;
+      Rows[I - AFrom].Caption := T^.Title;
+      Rows[I - AFrom].Sub := T^.Artist;
+      Rows[I - AFrom].Count := T^.PathCount;
+      Rows[I - AFrom].Found := T^.Found;
+      Rows[I - AFrom].Hash := GenerateAlbumHash(T^.RawArtist, T^.RawAlbum, T^.FolderDir);
+    end;
+  end
+  else if Query <> '' then
+  begin
+    RemoteLibSearch(Query);
+    Count := Length(FRemoteFound);
+    Last := Min(Count, AFrom + REMOTE_ROWS_PAGE) - 1;
+    if Last >= AFrom then SetLength(Rows, Last - AFrom + 1);
+    for I := AFrom to Last do Rows[I - AFrom] := FRemoteFound[I];
+  end
+  else
+  begin
+    N := RemoteLibNode(Place);
+    if Place = '' then Count := Pane.Tree.RootCount
+    else if N <> nil then Count := N.Count;
+    Last := Min(Count, AFrom + REMOTE_ROWS_PAGE) - 1;
+    if Last >= AFrom then SetLength(Rows, Last - AFrom + 1);
+    for I := AFrom to Last do
+    begin
+      if Place = '' then C := Pane.Tree.Roots(I) else C := N[I];
+      Rows[I - AFrom] := Default(TRemoteLibRow);
+      Rows[I - AFrom].Kind := RemoteKindOfNode(Pane, C);
+      Rows[I - AFrom].Caption := C.Caption;
+      Rows[I - AFrom].HasChildren := C.CanExpand;
+    end;
+  end;
+  Path := nil;
+  if Place <> '' then
+  begin
+    Parts := TStringList.Create;
+    try
+      Parts.Delimiter := #1;
+      Parts.StrictDelimiter := True;
+      Parts.DelimitedText := Place;
+      SetLength(Path, Parts.Count);
+      for I := 0 to Parts.Count - 1 do Path[I] := Parts[I];
+    finally
+      Parts.Free;
+    end;
+  end;
+  RemoteLink.Reply(AConn, RemoteLibJson(ALid, AView, FRemoteLibVer, AFrom, Count, Path, Query, Rows));
+end;
+
+{ a device's question about the library }
+procedure TMainForm.RemoteLibAnswer(const ACmd: TRemoteCommand);
+var
+  Place, Query: string;
+  N: TAuTreeNode;
+  I, P: Integer;
+begin
+  Place := '';
+  Query := '';
+  RemoteLibCheck;
+  case ACmd.Kind of
+    rcLibRows: RemoteLibReply(ACmd.Conn, ACmd.Value, ACmd.Value2, ACmd.Value3);
+    rcLibFind: RemoteLibReply(ACmd.Conn, RemoteLibListId('', Trim(ACmd.Text)), ACmd.Value, 0);
+    rcLibOpen:
+      begin
+        { list 0 is the top of the library; else the row of a level of the tree }
+        if ACmd.Value = 0 then
+        begin
+          RemoteLibReply(ACmd.Conn, RemoteLibListId('', ''), ACmd.Value3, 0);
+          Exit;
+        end;
+        if not RemoteLibListOf(ACmd.Value, Place, Query) or (Query <> '') then
+        begin
+          RemoteLink.Reply(ACmd.Conn, RemoteLibGoneJson(ACmd.Value));
+          Exit;
+        end;
+        { a row seen in another version of the library may be another one
+          now: the list as it is, and the device chooses again }
+        if ACmd.Value4 <> FRemoteLibVer then
+        begin
+          RemoteLibReply(ACmd.Conn, ACmd.Value, ACmd.Value3, 0);
+          Exit;
+        end;
+        N := RemoteLibNode(Place);
+        if Place = '' then
+        begin
+          if ACmd.Value2 >= RemoteLibPane.Tree.RootCount then Exit;
+          N := RemoteLibPane.Tree.Roots(ACmd.Value2);
+        end
+        else
+        begin
+          if (N = nil) or (ACmd.Value2 >= N.Count) then Exit;
+          N := N[ACmd.Value2];
+        end;
+        if not N.CanExpand then Exit;
+        RemoteLibReply(ACmd.Conn, RemoteLibListId(RemoteLibPane.Tree.NodePath(N), ''), ACmd.Value3, 0);
+      end;
+    rcLibUp:
+      begin
+        if not RemoteLibListOf(ACmd.Value, Place, Query) then
+        begin
+          RemoteLink.Reply(ACmd.Conn, RemoteLibGoneJson(ACmd.Value));
+          Exit;
+        end;
+        { a search leads back to the top; a place loses its last names }
+        if Query <> '' then Place := ''
+        else
+          for I := 1 to ACmd.Value2 do
+          begin
+            P := LastDelimiter(#1, Place);
+            if P = 0 then
+            begin
+              Place := '';
+              Break;
+            end;
+            Place := Copy(Place, 1, P - 1);
+          end;
+        RemoteLibReply(ACmd.Conn, RemoteLibListId(Place, ''), ACmd.Value3, 0);
+      end;
+  end;
+end;
+
+{ the tracks of the rows ARows of a list as a device sees it in AView: a
+  tile's album, a track a search found, or a row of the tree with all below
+  it. Every row must be one the page offers this for, or nothing is given.
+  AAllBut: every row of the list but ARows (rising numbers, maybe none).
+  AName: the name of the row when it is one. }
+function TMainForm.RemoteLibCollect(ALid, AView: Integer; const ARows: array of Integer; AAllBut: Boolean;
+  AList: TTrackList; out AName: string): Boolean;
+var
+  Place, Query: string;
+  Pane: TLibraryPane;
+  N, C: TAuTreeNode;
+  A: TAuTreeNodeArray;
+  T: PLibTile;
+  Tr: TTrackInfo;
+  Paths: array of string;
+  First: TRemoteFlags;
+  All, Rest: TTrackList;
+  Gone: TStringList;
+  I, K, R, At: Integer;
+
+  { R is one of ARows }
+  function Named(ARow: Integer): Boolean;
+  var
+    Lo, Hi, Mid: Integer;
+  begin
+    Lo := 0;
+    Hi := High(ARows);
+    while Lo <= Hi do
+    begin
+      Mid := Lo + (Hi - Lo) div 2;
+      if ARows[Mid] = ARow then Exit(True);
+      if ARows[Mid] < ARow then Lo := Mid + 1 else Hi := Mid - 1;
+    end;
+    Result := False;
+  end;
+
+  procedure AddTile(ARow: Integer);
+  var
+    P: Integer;
+  begin
+    AName := T^.Title;
+    for P := 0 to T^.PathCount - 1 do
+      if FLibrary.TryGetTrack(T^.Paths[P], Tr) then AList.Add(Tr);
+    if (ARow and 255) = 0 then KeepWindowAlive;
+  end;
+
+begin
+  Result := False;
+  AName := '';
+  RemoteLibCheck;
+  if (FLibrary = nil) or ((Length(ARows) = 0) and not AAllBut) or not RemoteLibListOf(ALid, Place, Query) then Exit;
+  for K := 0 to High(ARows) do
+    if ARows[K] < 0 then Exit;
+  Pane := RemoteLibPane;
+  if RemoteViewTiles(AView) then
+  begin
+    RemoteLibTiles(Place, Query, AView);
+    if AAllBut then
+    begin
+      if (Length(ARows) > 0) and (ARows[High(ARows)] >= Pane.Tiles.TileCount) then Exit;
+      for R := 0 to Pane.Tiles.TileCount - 1 do
+      begin
+        if Named(R) then Continue;
+        T := Pane.Tiles.Tile(R);
+        if T = nil then Exit;
+        AddTile(R);
+      end;
+    end
+    else
+      for K := 0 to High(ARows) do
+      begin
+        T := Pane.Tiles.Tile(ARows[K]);
+        if T = nil then Exit;
+        AddTile(K);
+      end;
+  end
+  else if Query <> '' then
+  begin
+    RemoteLibSearch(Query);
+    if AAllBut then
+    begin
+      if (Length(ARows) > 0) and (ARows[High(ARows)] > High(FRemoteFound)) then Exit;
+      for R := 0 to High(FRemoteFound) do
+        if not Named(R) and FLibrary.TryGetTrack(FRemoteFoundPaths[R], Tr) then AList.Add(Tr);
+    end
+    else
+      for K := 0 to High(ARows) do
+      begin
+        R := ARows[K];
+        if R > High(FRemoteFound) then Exit;
+        AName := FRemoteFound[R].Caption;
+        if FLibrary.TryGetTrack(FRemoteFoundPaths[R], Tr) then AList.Add(Tr);
+      end;
+  end
+  else
+  begin
+    N := RemoteLibNode(Place);
+    if (Place <> '') and (N = nil) then Exit;
+    A := nil;
+    if AAllBut then
+    begin
+      { the top of the tree holds only the groups: the page offers none }
+      if N = nil then Exit;
+      if (Length(ARows) > 0) and (ARows[High(ARows)] >= N.Count) then Exit;
+      if Pane.NodeType(N) <> lntCategory then
+      begin
+        { a level below a row is what that row leads to: taken as a whole in
+          one go, not row by row (a row that is a folder is a walk over the
+          library), and what the rows left out lead to is taken away again }
+        SetLength(A, 1);
+        A[0] := N;
+        Pane.CollectTracks(A, AList);
+        if (Length(ARows) > 0) and (AList.Count > 0) then
+        begin
+          SetLength(A, Length(ARows));
+          for K := 0 to High(ARows) do A[K] := N[ARows[K]];
+          Rest := TTrackList.Create;
+          Gone := TStringList.Create;
+          All := TTrackList.Create;
+          try
+            Pane.CollectTracks(A, Rest);
+            Gone.UseLocale := False;
+            Gone.CaseSensitive := True;
+            Gone.Sorted := True;
+            Gone.Duplicates := dupIgnore;
+            for I := 0 to Rest.Count - 1 do Gone.Add(LowerCase(Rest[I]^.FilePath));
+            All.AddList(AList);
+            AList.Clear;
+            for I := 0 to All.Count - 1 do
+              if not Gone.Find(LowerCase(All[I]^.FilePath), At) then AList.Add(All[I]^);
+          finally
+            All.Free;
+            Gone.Free;
+            Rest.Free;
+          end;
+        end;
+      end
+      else
+      begin
+        { a group (all artists ...): its rows one by one }
+        SetLength(A, N.Count);
+        I := 0;
+        for R := 0 to N.Count - 1 do
+          if not Named(R) then
+          begin
+            A[I] := N[R];
+            Inc(I);
+          end;
+        SetLength(A, I);
+        Pane.CollectTracks(A, AList);
+      end;
+    end
+    else
+    begin
+      SetLength(A, Length(ARows));
+      for K := 0 to High(ARows) do
+      begin
+        R := ARows[K];
+        if Place = '' then
+        begin
+          if R >= Pane.Tree.RootCount then Exit;
+          C := Pane.Tree.Roots(R);
+        end
+        else
+        begin
+          if R >= N.Count then Exit;
+          C := N[R];
+        end;
+        { not a whole group (all artists, all albums): the page offers none }
+        if Pane.NodeType(C) = lntCategory then Exit;
+        AName := C.Caption;
+        A[K] := C;
+      end;
+      Pane.CollectTracks(A, AList);
+    end;
+  end;
+  { several rows have no one name, and a track that two of them lead to (a
+    piece under each of its composers) is given once }
+  if (Length(ARows) > 1) or AAllBut then
+  begin
+    AName := '';
+    Paths := nil;
+    SetLength(Paths, AList.Count);
+    for I := 0 to AList.Count - 1 do Paths[I] := AList[I]^.FilePath;
+    First := RemoteFirstOfEach(Paths);
+    K := 0;
+    for I := 0 to High(First) do
+      if First[I] then Inc(K);
+    if K < AList.Count then
+    begin
+      All := TTrackList.Create;
+      try
+        All.AddList(AList);
+        AList.Clear;
+        for I := 0 to All.Count - 1 do
+          if First[I] then AList.Add(All[I]^);
+      finally
+        All.Free;
+      end;
+    end;
+  end;
+  Result := AList.Count > 0;
+end;
+{ tracks can be added to the queue: it comes from a playlist that takes
+  tracks. ACanNext: also right behind the playing track - not with shuffle
+  (what follows is then not what lies behind it) and not in a playlist that
+  is shown in another order than it was filled (it places tracks itself). }
+function TMainForm.RemoteCanAdd(out ACanNext: Boolean): Boolean;
+var
+  P: PStoredPlaylist;
+  SM: TPlSortMode;
+  Rev, Sorted: Boolean;
+begin
+  ACanNext := False;
+  Result := False;
+  if (FPlayback = nil) or (FPlaylists = nil) or (FPlayback.QueueCount = 0) then Exit;
+  P := FPlaylists.Find(FPlayingPl);
+  if (P = nil) or (P^.Kind = pkAuto) then Exit;
+  Result := True;
+  if (FPlayback.ShuffleMode <> smOff) or (FPlayback.State = psStopped) or (FPlayback.GetCurrentItem = nil) then Exit;
+  if SameText(FShownPl, FPlayingPl) then Sorted := FPl.SortActive
+  else if PlGroupMode(P) = gmFlat then Sorted := P^.FlatSort <> ''
+  else
+  begin
+    DecodeSort(P^.SortMode, SM, Rev);
+    Sorted := (SM <> psAdded) or Rev;
+  end;
+  ACanNext := not Sorted;
+end;
+
+{ Tracks into the playlist that plays, at its end or (ANext) behind the
+  playing track. A playlist on screen takes them through its pane (stored,
+  the queue follows); one that is not gets them into its stored entries and
+  the queue at the same place. }
+procedure TMainForm.RemoteAddTracks(AList: TTrackList; ANext: Boolean);
+var
+  P: PStoredPlaylist;
+  Cur, Q, NewQ: PQueueItem;
+  Entries, Old: TPlaylistEntries;
+  L: TList;
+  CanNext: Boolean;
+  I, K, At, MaxId: Integer;
+begin
+  if (AList.Count = 0) or not RemoteCanAdd(CanNext) then Exit;
+  if ANext and not CanNext then Exit;
+  P := FPlaylists.Find(FPlayingPl);
+  Cur := FPlayback.GetCurrentItem;
+  if SameText(FShownPl, FPlayingPl) then
+  begin
+    At := -1;
+    if ANext and (Cur <> nil) then
+    begin
+      K := FPl.IndexOfId(Cur^.TrackId);
+      if K >= 0 then At := K + 1;
+    end;
+    FPl.AddTracks(AList, At);
+    Exit;
+  end;
+  Old := P^.Entries;
+  At := Length(Old);
+  { the queue was made from these entries in their order: the playing
+    track's place is the same in both }
+  if ANext and (Cur <> nil) and (FPlayback.QueueCount = Length(Old)) then
+  begin
+    K := FPlayback.QueueOriginalIndexOf(Cur^.TrackId);
+    if K >= 0 then At := K + 1;
+  end;
+  Entries := nil;
+  SetLength(Entries, Length(Old) + AList.Count);
+  for I := 0 to At - 1 do Entries[I] := Old[I];
+  for I := 0 to AList.Count - 1 do Entries[At + I] := uPlaylistRows.EntryFromTrack(AList[I]^);
+  for I := At to High(Old) do Entries[I + AList.Count] := Old[I];
+  MaxId := 0;
+  for I := 0 to FPlayback.QueueCount - 1 do
+  begin
+    Q := FPlayback.QueueOriginalItemAt(I);
+    if (Q <> nil) and (Q^.TrackId > MaxId) then MaxId := Q^.TrackId;
+  end;
+  L := TList.Create;
+  try
+    if FPlayback.QueueCount <> Length(Old) then At := FPlayback.QueueCount;
+    for I := 0 to FPlayback.QueueCount do
+    begin
+      if I = At then
+        for K := 0 to AList.Count - 1 do
+        begin
+          New(NewQ);
+          NewQ^.FilePath := AList[K]^.FilePath;
+          NewQ^.Album := LowerCase(AList[K]^.Album + '|' + ExcludeTrailingPathDelimiter(ExtractFilePath(AList[K]^.FilePath)));
+          NewQ^.TrackId := MaxId + K + 1;
+          NewQ^.SourceID := FPlayingPl;
+          L.Add(NewQ);
+        end;
+      Q := FPlayback.QueueOriginalItemAt(I);
+      if Q = nil then Continue;
+      New(NewQ);
+      NewQ^ := Q^;
+      L.Add(NewQ);
+    end;
+    FPlaylists.SetEntries(P, Entries);
+    FPlayback.SyncQueue(L);   // takes the items
+  finally
+    L.Free;
+  end;
+end;
+
+{ how many tracks the playlist that plays has }
+function TMainForm.RemotePlayingCount: Integer;
+var
+  P: PStoredPlaylist;
+begin
+  Result := 0;
+  if SameText(FShownPl, FPlayingPl) then Exit(FPl.EntryCount);
+  if FPlaylists = nil then Exit;
+  P := FPlaylists.Find(FPlayingPl);
+  if P <> nil then Result := Length(P^.Entries);
+end;
+
+{ what a device does with a row of the library, or with several: play them
+  now (as Play in the library: the Default playlist is emptied, filled and
+  played), put them behind the playing track, or add them to the queue. The
+  tracks go in the order of the rows. The device hears what was done. }
+procedure TMainForm.RemoteLibAction(const ACmd: TRemoteCommand);
+var
+  L: TTrackList;
+  What, Note: string;
+  CanNext: Boolean;
+  Kind: TRemoteCmdKind;
+  Rows: TRemoteNumbers;
+begin
+  L := TTrackList.Create;
+  try
+    Note := '';
+    RemoteLibCheck;
+    Kind := RemoteLibActionOf(ACmd, Rows);
+    { the rows were seen in another version of the library: they may be
+      other albums now, so nothing is done with them }
+    if ACmd.Value4 <> FRemoteLibVer then Note := 'The library changed. Choose again.'
+    else if not RemoteLibCollect(ACmd.Value, ACmd.Value2, Rows, RemoteAllBut(ACmd), L, What) then Note := 'Nothing to play there.'
+    else
+      case Kind of
+        rcLibPlay:
+          begin
+            LibPlayTracks(L);
+            if What <> '' then Note := 'Playing ' + What
+            else if L.Count = 1 then Note := 'Playing 1 track'
+            else Note := Format('Playing %d tracks', [L.Count]);
+          end;
+        rcLibNext, rcLibAdd:
+          if not RemoteCanAdd(CanNext) or ((Kind = rcLibNext) and not CanNext) then
+            Note := 'Not possible now.'
+          else if not RemoteAddAllowed(L.Count, RemotePlayingCount) then
+            Note := Format('Too many tracks at once (%d). Add a smaller part.', [L.Count])
+          else
+          begin
+            RemoteAddTracks(L, Kind = rcLibNext);
+            if L.Count = 1 then Note := '1 track ' else Note := IntToStr(L.Count) + ' tracks ';
+            if Kind = rcLibNext then Note := Note + 'will play next'
+            else Note := Note + 'added to the queue';
+          end;
+      end;
+    if (Note <> '') and (ACmd.Conn > 0) then RemoteLink.Reply(ACmd.Conn, RemoteNoteJson(Note));
+  finally
+    L.Free;
+  end;
+end;
+
+{$IFDEF DEBUG}
+{ ---- --remote-demo: the remote control shows and changes made-up playlists
+  and a made-up queue of the demo library; nothing is played and nothing of
+  the player is touched ---- }
+const
+  REMOTE_DEMO_TITLES: array[0..2] of string =
+    ('Blue Hour', 'Sleeper Car', 'Concerto No. 2 "Tide": II. Adagio');
+  REMOTE_DEMO_SOURCES: array[0..2] of string =
+    ('FLAC  •  16 bit / 44.1 kHz', 'FLAC  •  24 bit / 96 kHz', 'FLAC  •  24 bit / 192 kHz');
+  REMOTE_DEMO_SIGNALS: array[0..2] of Integer =
+    (REMOTE_SIGNAL_BITPERFECT, REMOTE_SIGNAL_CHANGED, REMOTE_SIGNAL_BITPERFECT);
+  REMOTE_DEMO_LINES: array[0..2] of string = ('', 'Resample: 192 kHz', '');
+  { the albums of the made-up rows, with the cover of the demo library each has }
+  REMOTE_DEMO_ARTISTS: array[0..2] of string =
+    ('The Example Quartet', 'The Example Quartet', 'Northbound Chamber Orchestra');
+  REMOTE_DEMO_ALBUM_NAMES: array[0..2] of string = ('First Light', 'Night Train', 'Seasons in Blue');
+  REMOTE_DEMO_COVERS: array[0..2] of Integer = (0, 1, 3);
+  REMOTE_DEMO_WORDS: array[0..15] of string = ('Quiet Harbour', 'Sunday Waltz', 'Lamplighter',
+    'First Light', 'Night Train', 'Sleeper Car', 'Low Tide', 'Moon Pool', 'After Hours', 'Salt in the Air',
+    'Ropes and Rain', 'Blue Hour', 'Northern Lights', 'Paper Boats', 'Slow River', 'Last Ferry');
+  { name, tracks, auto-playlist: in the order of the program's menus }
+  REMOTE_DEMO_LISTS = 5;
+  REMOTE_DEMO_LIST_NAMES: array[0..REMOTE_DEMO_LISTS - 1] of string =
+    ('Default Playlist', 'Evening', 'Everything', 'Favourites', 'Recently added');
+  REMOTE_DEMO_LIST_COUNTS: array[0..REMOTE_DEMO_LISTS - 1] of Integer = (12, 8, 45000, 40, 250);
+  REMOTE_DEMO_LIST_AUTO: array[0..REMOTE_DEMO_LISTS - 1] of Boolean = (False, False, False, True, True);
+
+function TMainForm.RemoteDemoListItems: TRemoteListItems;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, REMOTE_DEMO_LISTS);
+  for I := 0 to REMOTE_DEMO_LISTS - 1 do
+  begin
+    Result[I].Name := REMOTE_DEMO_LIST_NAMES[I];
+    Result[I].Count := REMOTE_DEMO_LIST_COUNTS[I];
+    Result[I].Auto := REMOTE_DEMO_LIST_AUTO[I];
+    Result[I].Playing := I = FRemoteDemoQList;
+  end;
+end;
+
+{ the rows of made-up playlist AList (the last one asked for is kept); the
+  album of a row is in its Path as its number }
+function TMainForm.RemoteDemoListRows(AList: Integer): TRemoteRows;
+var
+  I, G: Integer;
+begin
+  if FRemoteDemoRowsN = AList + 1 then Exit(FRemoteDemoRows);
+  Result := nil;
+  if (AList < 0) or (AList >= REMOTE_DEMO_LISTS) then Exit;
+  SetLength(Result, REMOTE_DEMO_LIST_COUNTS[AList]);
+  for I := 0 to High(Result) do
+  begin
+    if (AList = 0) and (I < 3) then
+    begin
+      G := I;
+      Result[I].Title := REMOTE_DEMO_TITLES[I];
+    end
+    else
+    begin
+      G := (I div 8 + AList) mod 3;
+      Result[I].Title := REMOTE_DEMO_WORDS[(I * 5 + AList * 3) mod 16];
+      if I >= 16 then Result[I].Title := Result[I].Title + ' ' + IntToStr(I div 16 + 1);
+    end;
+    Result[I].Id := I + 1;
+    Result[I].Sub := RemoteSubText(REMOTE_DEMO_ARTISTS[G], REMOTE_DEMO_ALBUM_NAMES[G]);
+    Result[I].Seconds := 140 + (I * 37 + AList * 11) mod 320;
+    Result[I].Path := IntToStr(G);
+  end;
+  FRemoteDemoRows := Result;
+  FRemoteDemoRowsN := AList + 1;
+end;
+
+{ the made-up track at place ATrack of the made-up queue }
+procedure TMainForm.RemoteDemoShow(ATrack: Integer);
+var
+  Bytes: TBytes;
+  Jpeg, A, B: string;
+  G: Integer;
+begin
+  if Length(FRemoteDemoQ) = 0 then Exit;
+  ATrack := ((ATrack mod Length(FRemoteDemoQ)) + Length(FRemoteDemoQ)) mod Length(FRemoteDemoQ);
+  FRemoteDemoTrack := ATrack;
+  G := StrToIntDef(FRemoteDemoQ[ATrack].Path, 0);
+  FRemoteDemoNow.Title := FRemoteDemoQ[ATrack].Title;
+  FRemoteDemoNow.Artist := REMOTE_DEMO_ARTISTS[G];
+  FRemoteDemoNow.Album := REMOTE_DEMO_ALBUM_NAMES[G];
+  FRemoteDemoNow.Source := REMOTE_DEMO_SOURCES[G];
+  FRemoteDemoNow.DurSec := FRemoteDemoQ[ATrack].Seconds;
+  FRemoteDemoNow.Signal := REMOTE_DEMO_SIGNALS[G];
+  FRemoteDemoNow.SignalLine := REMOTE_DEMO_LINES[G];
+  Bytes := DemoAlbumCover(REMOTE_DEMO_COVERS[G], 640, A, B);
+  Jpeg := '';
+  if Length(Bytes) > 0 then SetString(Jpeg, PAnsiChar(@Bytes[0]), Length(Bytes));
+  FRemoteDemoNow.CoverId := RemoteLink.SetCover(Jpeg);
+  FRemoteDemoPos := 0;
+  FRemoteDemoAt := GetTickCount64;
+end;
+
+procedure TMainForm.RemoteDemoCommand(const ACmd: TRemoteCommand);
+var
+  I, K, N, At: Integer;
+  Items: TRemoteListItems;
+  Rows, Add: TRemoteRows;
+  L: TTrackList;
+  What, Note: string;
+  Kind: TRemoteCmdKind;
+  Picked: TRemoteNumbers;
+  Keep: TRemoteRows;
+  Gone: Boolean;
+begin
+  case ACmd.Kind of
+    { the library is the real one (a scratch copy has the demo library);
+      what is done with a row, or with several, changes the made-up queue }
+    rcLibOpen, rcLibRows, rcLibUp, rcLibFind: RemoteLibAnswer(ACmd);
+    rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcLibAll:
+      begin
+        L := TTrackList.Create;
+        try
+          RemoteLibCheck;
+          Kind := RemoteLibActionOf(ACmd, Picked);
+          if ACmd.Value4 <> FRemoteLibVer then Note := 'The library changed. Choose again.'
+          else if not RemoteLibCollect(ACmd.Value, ACmd.Value2, Picked, RemoteAllBut(ACmd), L, What) then Note := 'Nothing to play there.'
+          else if (Kind <> rcLibPlay) and REMOTE_DEMO_LIST_AUTO[FRemoteDemoQList] then Note := 'Not possible now.'
+          else if (Kind <> rcLibPlay) and not RemoteAddAllowed(L.Count, Length(FRemoteDemoQ)) then
+            Note := Format('Too many tracks at once (%d). Add a smaller part.', [L.Count])
+          else
+          begin
+            Add := nil;
+            SetLength(Add, L.Count);
+            for I := 0 to L.Count - 1 do
+            begin
+              Add[I] := Default(TRemoteRow);
+              RemoteRowOfTrack(L[I]^, Add[I]);
+              Add[I].Path := IntToStr(I mod 3);
+            end;
+            if Kind = rcLibPlay then
+            begin
+              FRemoteDemoQ := Add;
+              FRemoteDemoQList := 0;
+              Inc(FRemoteDemoLVer);
+              At := 0;
+              if What <> '' then Note := 'Playing ' + What
+              else if L.Count = 1 then Note := 'Playing 1 track'
+              else Note := Format('Playing %d tracks', [L.Count]);
+            end
+            else
+            begin
+              if Kind = rcLibNext then At := Min(FRemoteDemoTrack + 1, Length(FRemoteDemoQ))
+              else At := Length(FRemoteDemoQ);
+              K := Length(FRemoteDemoQ);
+              SetLength(FRemoteDemoQ, K + Length(Add));
+              for I := K - 1 downto At do FRemoteDemoQ[I + Length(Add)] := FRemoteDemoQ[I];
+              for I := 0 to High(Add) do FRemoteDemoQ[At + I] := Add[I];
+              if L.Count = 1 then Note := '1 track ' else Note := IntToStr(L.Count) + ' tracks ';
+              if Kind = rcLibNext then Note := Note + 'will play next' else Note := Note + 'added to the queue';
+            end;
+            for I := 0 to High(FRemoteDemoQ) do FRemoteDemoQ[I].Id := I + 1;
+            Inc(FRemoteDemoQVer);
+            if Kind = rcLibPlay then
+            begin
+              RemoteDemoShow(0);
+              FRemoteDemoNow.Playing := True;
+            end;
+          end;
+          if ACmd.Conn > 0 then RemoteLink.Reply(ACmd.Conn, RemoteNoteJson(Note));
+        finally
+          L.Free;
+        end;
+      end;
+    rcPlayPause:
+      begin
+        if FRemoteDemoNow.Playing then
+          FRemoteDemoPos := FRemoteDemoPos + (GetTickCount64 - FRemoteDemoAt) / 1000;
+        FRemoteDemoAt := GetTickCount64;
+        FRemoteDemoNow.Playing := not FRemoteDemoNow.Playing;
+      end;
+    rcNext: RemoteDemoShow(FRemoteDemoTrack + 1);
+    rcPrev: RemoteDemoShow(FRemoteDemoTrack - 1);
+    rcSeek:
+      begin
+        FRemoteDemoPos := ACmd.Value / REMOTE_SEEK_MAX * FRemoteDemoNow.DurSec;
+        FRemoteDemoAt := GetTickCount64;
+      end;
+    rcVolume: FRemoteDemoNow.Volume := ACmd.Value;
+    rcRate: FRemoteDemoNow.Rating := ACmd.Value;
+    rcHeart: FRemoteDemoNow.Favourite := not FRemoteDemoNow.Favourite;
+    rcTone: FRemoteDemoNow.ToneOn := ACmd.Value = 1;
+    rcPreset:
+      if ACmd.Value = FRemoteDemoNow.PresetVer then
+      begin
+        if ACmd.Value2 = 0 then FRemoteDemoNow.PresetText := TONE_PRESET_FLAT
+        else if ACmd.Value2 <= Length(FRemoteDemoNow.Presets) then
+          FRemoteDemoNow.PresetText := FRemoteDemoNow.Presets[ACmd.Value2 - 1];
+      end;
+    rcReplayGain: FRemoteDemoNow.ReplayGain := ACmd.Value;
+    rcShuffle: FRemoteDemoNow.Shuffle := ACmd.Value;
+    rcRepeat: FRemoteDemoNow.RepeatMode := ACmd.Value;
+    rcStopAfter: FRemoteDemoNow.StopAfter := ACmd.Value = 1;
+    rcQueueRows:
+      RemoteLink.Reply(ACmd.Conn, RemoteQueueJson(FRemoteDemoQVer, ACmd.Value, FRemoteDemoQ));
+    rcLists:
+      RemoteLink.Reply(ACmd.Conn, RemoteListsJson(FRemoteDemoLVer, RemoteDemoListItems));
+    rcListRows:
+      if (ACmd.Value <> FRemoteDemoLVer) or (ACmd.Value2 >= REMOTE_DEMO_LISTS) then
+        RemoteLink.Reply(ACmd.Conn, RemoteListGoneJson(ACmd.Value2))
+      else
+      begin
+        Items := RemoteDemoListItems;
+        Rows := RemoteDemoListRows(ACmd.Value2);
+        RemoteLink.Reply(ACmd.Conn, RemoteListJson(FRemoteDemoLVer, ACmd.Value2, ACmd.Value3,
+          Items[ACmd.Value2], RemoteRowsSeconds(Rows), Rows));
+      end;
+    rcQueuePlay:
+      for I := 0 to High(FRemoteDemoQ) do
+        if FRemoteDemoQ[I].Id = ACmd.Value then
+        begin
+          RemoteDemoShow(I);
+          FRemoteDemoNow.Playing := True;
+          Break;
+        end;
+    rcQueueRemove:
+      if not REMOTE_DEMO_LIST_AUTO[FRemoteDemoQList] then
+        for I := 0 to High(FRemoteDemoQ) do
+          if (FRemoteDemoQ[I].Id = ACmd.Value) and (I <> FRemoteDemoTrack) then
+          begin
+            for K := I to High(FRemoteDemoQ) - 1 do FRemoteDemoQ[K] := FRemoteDemoQ[K + 1];
+            SetLength(FRemoteDemoQ, Length(FRemoteDemoQ) - 1);
+            if I < FRemoteDemoTrack then Dec(FRemoteDemoTrack);
+            Inc(FRemoteDemoQVer);
+            Break;
+          end;
+    { several at once: every entry named leaves but the playing one - or,
+      for all of the queue as it was seen, every entry that is not named }
+    rcQueueRemoveSome, rcQueueRemoveAll:
+      if not REMOTE_DEMO_LIST_AUTO[FRemoteDemoQList]
+        and ((ACmd.Kind = rcQueueRemoveSome) or (ACmd.Value = FRemoteDemoQVer)) then
+      begin
+        Keep := nil;
+        SetLength(Keep, Length(FRemoteDemoQ));
+        K := 0;
+        At := FRemoteDemoTrack;
+        for I := 0 to High(FRemoteDemoQ) do
+        begin
+          Gone := False;
+          if I <> FRemoteDemoTrack then
+          begin
+            for N := 0 to High(ACmd.Rows) do
+              if ACmd.Rows[N] = FRemoteDemoQ[I].Id then
+              begin
+                Gone := True;
+                Break;
+              end;
+            if ACmd.Kind = rcQueueRemoveAll then Gone := not Gone;
+          end;
+          if Gone then
+          begin
+            if I < FRemoteDemoTrack then Dec(At);
+            Continue;
+          end;
+          Keep[K] := FRemoteDemoQ[I];
+          Inc(K);
+        end;
+        if K < Length(FRemoteDemoQ) then
+        begin
+          SetLength(Keep, K);
+          FRemoteDemoQ := Keep;
+          FRemoteDemoTrack := At;
+          Inc(FRemoteDemoQVer);
+        end;
+      end;
+    rcListPlay:
+      if (ACmd.Value = FRemoteDemoLVer) and (ACmd.Value2 < REMOTE_DEMO_LISTS) then
+      begin
+        Rows := RemoteDemoListRows(ACmd.Value2);
+        if ACmd.Value3 > High(Rows) then Exit;
+        FRemoteDemoQ := Copy(Rows);
+        FRemoteDemoQList := ACmd.Value2;
+        Inc(FRemoteDemoQVer);
+        Inc(FRemoteDemoLVer);
+        RemoteDemoShow(ACmd.Value3);
+        FRemoteDemoNow.Playing := True;
+      end;
+  end;
+end;
+
+procedure TMainForm.RemoteDemoPush;
+var
+  P: Double;
+begin
+  P := FRemoteDemoPos;
+  if FRemoteDemoNow.Playing then P := P + (GetTickCount64 - FRemoteDemoAt) / 1000;
+  { the end of the track: the next one, as an album plays on }
+  if P >= FRemoteDemoNow.DurSec then
+  begin
+    RemoteDemoShow(FRemoteDemoTrack + 1);
+    P := 0;
+  end;
+  FRemoteDemoNow.PosSec := Trunc(P);
+  FRemoteDemoNow.QueueVer := FRemoteDemoQVer;
+  FRemoteDemoNow.QueueCount := Length(FRemoteDemoQ);
+  FRemoteDemoNow.QueueSec := RemoteRowsSeconds(FRemoteDemoQ);
+  FRemoteDemoNow.QueuePos := FRemoteDemoTrack;
+  FRemoteDemoNow.QueueNext := -1;
+  if Length(FRemoteDemoQ) > 1 then FRemoteDemoNow.QueueNext := (FRemoteDemoTrack + 1) mod Length(FRemoteDemoQ);
+  FRemoteDemoNow.QueueName := REMOTE_DEMO_LIST_NAMES[FRemoteDemoQList];
+  FRemoteDemoNow.QueueAuto := REMOTE_DEMO_LIST_AUTO[FRemoteDemoQList];
+  FRemoteDemoNow.ListsVer := FRemoteDemoLVer;
+  if RemoteDeviceCount > 0 then RemoteLibCheck;
+  FRemoteDemoNow.LibVer := FRemoteLibVer;
+  FRemoteDemoNow.CanAdd := (Length(FRemoteDemoQ) > 0) and not REMOTE_DEMO_LIST_AUTO[FRemoteDemoQList];
+  FRemoteDemoNow.CanNext := FRemoteDemoNow.CanAdd;
+  RemoteLink.SetState(RemoteStateJson(FRemoteDemoNow));
+end;
+{$ENDIF}

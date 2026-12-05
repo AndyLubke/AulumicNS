@@ -40,6 +40,10 @@ function WriteSilentFlac(const AFile: string; ARate, ABits, AChannels: Integer;
 function WriteDemoBookletPdf(const AFile: string; const AJpeg: TBytes; AJpegW, AJpegH: Integer;
   APages: TStrings): Boolean;
 
+{ the cover of an album of the demo library (AIndex 0 ..) as a JPEG file of
+  ASize x ASize, with the album's artist and name }
+function DemoAlbumCover(AIndex, ASize: Integer; out AArtist, AAlbum: string): TBytes;
+
 const
   DEMO_FLAC_BLOCK = 4096;
 
@@ -470,18 +474,14 @@ begin
   Result := (Cardinal(A) shl 24) or (RGB and $FFFFFF);
 end;
 
-{ the album's cover as JPEG bytes (Size x Size) }
-function MakeCover(const A: TDemoAlbum; Size: Integer; const AFile: string; out ABytes: TBytes): Boolean;
+{ the album's cover as a picture (Size x Size); the caller disposes of it }
+function CoverBitmap(const A: TDemoAlbum; Size: Integer): TGfxBitmap;
 var
-  B: TGfxBitmap;
   G: TGfx;
   K, X, Y, R: Single;
   I: Integer;
-  FS: TFileStream;
 begin
-  Result := False;
-  ABytes := nil;
-  B := nil;
+  Result := nil;
   G := TGfx.CreateBitmap(Size, Size);
   try
     K := Size / 100;
@@ -544,10 +544,40 @@ begin
     G.FillRect(0, 74 * K, Size, 26 * K, Argb($000000, 70));
     G.Text(A.Artist, 7 * K, 77 * K, 86 * K, 7 * K, GetFont(4.6 * K), Argb($FFFFFF, 220), 0, 1);
     G.Text(A.Album, 7 * K, 84 * K, 86 * K, 12 * K, GetFont(8.2 * K, True), Argb($FFFFFF), 0, 1);
-    B := G.ToBitmap;
+    Result := G.ToBitmap;
   finally
     G.Free;
   end;
+end;
+
+function DemoAlbumCover(AIndex, ASize: Integer; out AArtist, AAlbum: string): TBytes;
+var
+  B: TGfxBitmap;
+begin
+  Result := nil;
+  AIndex := AIndex mod Length(ALBUMS);
+  if AIndex < 0 then AIndex := 0;
+  AArtist := ALBUMS[AIndex].Artist;
+  AAlbum := ALBUMS[AIndex].Album;
+  B := CoverBitmap(ALBUMS[AIndex], ASize);
+  if B = nil then Exit;
+  try
+    Result := BitmapToBytes(B, True);
+  finally
+    DisposeBitmap(B);
+  end;
+end;
+
+{ the album's cover as JPEG bytes (Size x Size), also written to AFile }
+function MakeCover(const A: TDemoAlbum; Size: Integer; const AFile: string; out ABytes: TBytes): Boolean;
+var
+  B: TGfxBitmap;
+  FS: TFileStream;
+begin
+  Result := False;
+  ABytes := nil;
+  B := CoverBitmap(A, Size);
+  if B = nil then Exit;
   try
     ForceDirectories(ExtractFileDir(AFile));
     if not SaveBitmapJpeg(B, AFile) then Exit;

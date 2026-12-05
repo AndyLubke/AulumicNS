@@ -22,12 +22,18 @@ unit TestSettings;
   The settings as a first start has them (DefaultData), and what "Reset this
   page" of Preferences puts back: the settings of that page and no others,
   never the output device, the volume lock or the Last.fm key.
+
+  The settings file in a temporary folder: a save that fails, a file cut
+  off, held by another program or written by another version, the save of
+  a change once it has come to rest; and the question of Scan now in
+  Preferences before a folder leaves the library.
   =============================================================================}
 
 interface
 
 uses
-  Classes, SysUtils, IniFiles, fpcunit, testregistry, uSettingsManager, AuPrefs, TestHelpers;
+  Classes, SysUtils, IniFiles, Forms, fpcunit, testregistry, uSettingsManager, uTonePresets, uLibraryManager, AuForms,
+  AuPrefs, TestHelpers;
 
 type
   TTestLastFmKeyFile = class(TTestCase)
@@ -58,6 +64,42 @@ type
   published
     procedure ASaveThatFailsSaysSoAndWhy;
     procedure TheFileIsReadAgainAfterWaitingForAnotherCopy;
+    procedure ACutOffFileLosesToItsBackup;
+    procedure AFailedSaveIsNotWrittenInPlaceAtTheEnd;
+    procedure ASaveKeepsWhatThisVersionDoesNotKnow;
+    procedure ASettingsFileInUseAtTheStartIsNotAnError;
+    procedure AValueOfALaterBuildIsKeptAsItWasRead;
+    procedure AFileOfAnEarlierVersionGetsItsBuildKeyFirst;
+    procedure AChangeIsSavedOnceItHasSettled;
+  end;
+
+  { Scan now in Preferences > Library applies the folder list at once: a
+    folder that would leave the library that way is asked about first }
+  TTestPrefsFolders = class(TTestCase)
+  private
+    FDir: string;
+    FLib: TLibraryManager;
+    FScans: Integer;
+    procedure TakeFolders(AFolders: TStrings; FullRebuild: Boolean);
+    function StoredFolders: string;
+    procedure ClickScanWith(const AFolders: array of string);
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure WhichFoldersAListTakesOut;
+    procedure ScanAsksBeforeAFolderLeavesTheLibrary;
+  end;
+
+  { A setting that is changed elsewhere while Preferences is open }
+  TTestPrefsOpen = class(TTestCase)
+  private
+    FKept: TAppSettingsData;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure TheResampleAnswerSurvivesOkOfAnOpenDialog;
   end;
 
   TTestWindowFit = class(TTestCase)
@@ -85,6 +127,7 @@ type
     procedure AResetTouchesOnlyItsPage;
     procedure AResetKeepsDeviceVolumeLockAndKey;
     procedure TheShortcutsPageHasNothingToReset;
+    procedure EveryPageHasItsTopicInTheHelp;
   end;
 
 implementation
@@ -143,6 +186,8 @@ begin
   D.Audio.PCMBufferMs := 1000;
   D.Audio.DSDBufferMs := 1000;
   D.CheckUpdatesAtStart := True;
+  D.RemoteEnabled := True;
+  D.RemotePort := 9000;
   D.ShowLibComposer := True;
   D.DefaultHeaderFormat := '[%year% • ]%album%';
   CopyPageDefaults(PREFS_RESAMPLER, Def, D);
@@ -150,7 +195,7 @@ begin
   AssertEquals(Def.Audio.ResampleQuality, D.Audio.ResampleQuality);
   AssertEquals('The Output page is untouched', 1000, D.Audio.PCMBufferMs);
   AssertEquals('The DSD page', 1000, D.Audio.DSDBufferMs);
-  AssertTrue('The System page', D.CheckUpdatesAtStart);
+  AssertTrue('The Network page', D.CheckUpdatesAtStart);
   AssertTrue('The Appearance page', D.ShowLibComposer);
   AssertEquals('The Playlists page', '[%year% • ]%album%', D.DefaultHeaderFormat);
   CopyPageDefaults(PREFS_OUTPUT, Def, D);
@@ -159,7 +204,13 @@ begin
   CopyPageDefaults(PREFS_DSD, Def, D);
   AssertEquals(Def.Audio.DSDBufferMs, D.Audio.DSDBufferMs);
   CopyPageDefaults(PREFS_SYSTEM, Def, D);
+  AssertTrue('Not with the System page', D.CheckUpdatesAtStart);
+  AssertFalse('The remote control is off unless it is switched on', Def.RemoteEnabled);
+  AssertTrue('Not with the System page either', D.RemoteEnabled);
+  CopyPageDefaults(PREFS_NETWORK, Def, D);
   AssertFalse(D.CheckUpdatesAtStart);
+  AssertFalse('The remote control', D.RemoteEnabled);
+  AssertEquals('Its port', Def.RemotePort, D.RemotePort);
   CopyPageDefaults(PREFS_APPEARANCE, Def, D);
   AssertFalse(D.ShowLibComposer);
   CopyPageDefaults(PREFS_PLAYLISTS, Def, D);
@@ -178,7 +229,11 @@ begin
   D.AsioDriverID := 'a driver';
   D.Audio.VolumeLocked := not Def.Audio.VolumeLocked;
   D.LastFmApiKey := 'a key';
+  D.RemoteCode := '135790';
+  D.RemoteDevices := 'a device line';
   for P := PREFS_LIBRARY to PREFS_SHORTCUTS do CopyPageDefaults(P, Def, D);
+  AssertEquals('The code of the remote control', '135790', D.RemoteCode);
+  AssertEquals('Its devices', 'a device line', D.RemoteDevices);
   AssertEquals('The output interface', 1, D.OutputApi);
   AssertEquals('The device', 'a device', D.WasapiDeviceID);
   AssertEquals('The driver', 'a driver', D.AsioDriverID);
@@ -190,9 +245,29 @@ procedure TTestSettingsDefaults.TheShortcutsPageHasNothingToReset;
 var
   P: Integer;
 begin
-  for P := PREFS_LIBRARY to PREFS_SYSTEM do AssertTrue(PageHasSettings(P));
+  for P := PREFS_LIBRARY to PREFS_NETWORK do AssertTrue(PageHasSettings(P));
   AssertFalse(PageHasSettings(PREFS_SHORTCUTS));
   AssertFalse(PageHasSettings(-1));
+end;
+
+{ the help button of Preferences and F1 open the help at a heading named
+  by PrefsPageTopic: each page's heading must be in the help text as it is }
+procedure TTestSettingsDefaults.EveryPageHasItsTopicInTheHelp;
+var
+  Help: TStringList;
+  P: Integer;
+begin
+  Help := TStringList.Create;
+  try
+    { the test program is in Tests\lib\<target>, the help text in help }
+    Help.LoadFromFile(ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\..\help\AulumicNS_help.md'));
+    for P := 0 to PREFS_PAGE_COUNT - 1 do
+      AssertTrue('the help has no heading ' + PrefsPageTopic(P), Help.IndexOf('## ' + PrefsPageTopic(P)) >= 0);
+    AssertEquals('1. Library page', PrefsPageTopic(PREFS_LIBRARY));
+    AssertEquals('10. Shortcuts page', PrefsPageTopic(PREFS_SHORTCUTS));
+  finally
+    Help.Free;
+  end;
 end;
 
 const
@@ -388,6 +463,618 @@ begin
   end;
 end;
 
+procedure WriteLines(const AFile: string; const ALines: array of string);
+var
+  SL: TStringList;
+  I: Integer;
+begin
+  SL := TStringList.Create;
+  try
+    for I := 0 to High(ALines) do SL.Add(ALines[I]);
+    SL.SaveToFile(AFile);
+  finally
+    SL.Free;
+  end;
+end;
+
+function FileText(const AFile: string): string;
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(AFile);
+    Result := SL.Text;
+  finally
+    SL.Free;
+  end;
+end;
+
+function SamplePreset(const AName: string): TTonePreset;
+begin
+  Result := Default(TTonePreset);
+  TAssert.AssertTrue(TonePresetFromText('3,0,0,0,-2;100,300,1000,3000,10000;0,0,0,0,0;' + AName, Result));
+end;
+
+{ a window for Save to take its place from }
+function PlainWindow: TForm;
+begin
+  Result := TForm.CreateNew(nil);
+  Result.SetBounds(100, 80, 1200, 800);
+end;
+
+{ The settings file holds only its first lines - a write in place that was
+  interrupted - and the backup is complete: the backup is read, and the cut
+  file never takes the backup's place }
+procedure TTestSettingsStore.ACutOffFileLosesToItsBackup;
+var
+  S: TAppSettings;
+  W: TForm;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  W := PlainWindow;
+  try
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      SetLength(S.Data.TonePresets, 1);
+      S.Data.TonePresets[0] := SamplePreset('Evening');
+      AssertTrue(S.Save(W));
+      AssertTrue('Twice: the backup is the complete file too', S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertTrue(FileExists(F + '.bak'));
+    WriteLines(F, ['[Main]', 'SettingsOfBuild=28', 'ModificationVersion=2', '[Window]']);
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertEquals('The presets of the backup', 1, Length(S.Data.TonePresets));
+      AssertEquals('Evening', S.Data.TonePresets[0].Name);
+    finally
+      S.Free;
+    end;
+    { a cut file with no good backup beside it is read as far as it goes, and
+      a save does not make it the backup }
+    WriteLines(F, ['[Main]', 'SettingsOfBuild=28', 'ModificationVersion=2', '[Window]']);
+    WriteLines(F + '.bak', ['kept']);
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertEquals('The backup is not replaced by a cut file', 'kept', Trim(FileText(F + '.bak')));
+  finally
+    W.Free;
+  end;
+end;
+
+{ A save whose temporary file cannot be written leaves the settings file as
+  it was - also when the settings are freed afterwards (no write in place) }
+procedure TTestSettingsStore.AFailedSaveIsNotWrittenInPlaceAtTheEnd;
+var
+  S: TAppSettings;
+  W: TForm;
+  F, Before: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  W := PlainWindow;
+  try
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      S.Data.Volume := 500;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    Before := FileText(F);
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      S.Data.Volume := 700;
+      { a folder where the temporary file would be }
+      AssertTrue(CreateDir(F + '.tmp'));
+      AssertFalse('The save fails', S.Save(W));
+      AssertTrue(S.SaveFailed);
+    finally
+      S.Free;
+    end;
+    RemoveDir(F + '.tmp');
+    AssertEquals('The file is as it was', Before, FileText(F));
+  finally
+    W.Free;
+  end;
+end;
+
+{ Sections and keys this version does not know - written by a later one -
+  are still in the file after a save, and a preset that was deleted is gone }
+procedure TTestSettingsStore.ASaveKeepsWhatThisVersionDoesNotKnow;
+var
+  S: TAppSettings;
+  Seen: TMemIniFile;
+  W: TForm;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  W := PlainWindow;
+  try
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      SetLength(S.Data.TonePresets, 2);
+      S.Data.TonePresets[0] := SamplePreset('Evening');
+      S.Data.TonePresets[1] := SamplePreset('Night');
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    Seen := TMemIniFile.Create(F);
+    try
+      Seen.WriteString('Future', 'Key', '1');
+      Seen.WriteString('Audio', 'CrossfeedLevel', '3');
+      Seen.UpdateFile;
+    finally
+      Seen.Free;
+    end;
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertEquals(2, Length(S.Data.TonePresets));
+      SetLength(S.Data.TonePresets, 1);
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    Seen := TMemIniFile.Create(F);
+    try
+      AssertEquals('The unknown section', '1', Seen.ReadString('Future', 'Key', ''));
+      AssertEquals('The unknown key of a known section', '3', Seen.ReadString('Audio', 'CrossfeedLevel', ''));
+      AssertTrue('The preset that stayed', Seen.ValueExists('TonePresets', 'Preset1'));
+      AssertFalse('The preset that was deleted', Seen.ValueExists('TonePresets', 'Preset2'));
+      AssertFalse('A key no longer stored', Seen.ValueExists('UI', 'PrefsPage'));
+    finally
+      Seen.Free;
+    end;
+    AssertTrue('The end marker is the last line',
+      Copy(TrimRight(FileText(F)), Length(TrimRight(FileText(F))) - 9, 10) = 'Complete=1');
+  finally
+    W.Free;
+  end;
+end;
+
+{ Another program holds the settings file while the program starts: no
+  error, the file is not written while it is held, and it is read once it
+  is free }
+procedure TTestSettingsStore.ASettingsFileInUseAtTheStartIsNotAnError;
+var
+  S: TAppSettings;
+  Hold: TFileStream;
+  W: TForm;
+  F, Before: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  W := PlainWindow;
+  try
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      S.Data.Volume := 500;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    Before := FileText(F);
+    Hold := TFileStream.Create(F, fmOpenRead or fmShareExclusive);
+    try
+      S := TAppSettings.CreateFor(F);
+    except
+      Hold.Free;
+      raise;
+    end;
+    try
+      try
+        S.Load;
+        AssertTrue('Known as in use', S.FileInUse);
+        S.Data.Volume := 900;
+        AssertTrue('Held: no failed save', S.Save(W));
+        AssertFalse(S.SaveFailed);
+        S.ReadFileAgain;
+        AssertTrue('Still in use', S.FileInUse);
+      finally
+        Hold.Free;
+      end;
+      AssertEquals('Nothing was written', Before, FileText(F));
+      S.ReadFileAgain;
+      AssertFalse('Free again', S.FileInUse);
+      S.Load;
+      AssertEquals('As the file holds it', 500, S.Data.Volume);
+    finally
+      S.Free;
+    end;
+  finally
+    W.Free;
+  end;
+end;
+
+{ A later build wrote the file, with a choice this build does not have: the
+  value is read as a default and goes back into the file as it was - unless
+  it is changed here. A file of this build's own gets no such care. }
+procedure TTestSettingsStore.AValueOfALaterBuildIsKeptAsItWasRead;
+
+  procedure PutIntoFile(const AFile, ABuild: string);
+  var
+    Ini: TMemIniFile;
+  begin
+    Ini := TMemIniFile.Create(AFile);
+    try
+      Ini.WriteString('Main', 'SettingsOfBuild', ABuild);
+      Ini.WriteString('Library', 'CueCodePage', '99999');
+      Ini.WriteString('Audio', 'TargetRate44Family', '123456');
+      Ini.UpdateFile;
+    finally
+      Ini.Free;
+    end;
+  end;
+
+  function InFile(const AFile, ASection, AKey: string): string;
+  var
+    Ini: TMemIniFile;
+  begin
+    Ini := TMemIniFile.Create(AFile);
+    try
+      Result := Ini.ReadString(ASection, AKey, '');
+    finally
+      Ini.Free;
+    end;
+  end;
+
+var
+  S: TAppSettings;
+  W: TForm;
+  F: string;
+  KeptBuild: Integer;
+begin
+  F := FDir + 'AulumicNS.ini';
+  KeptBuild := SettingsWriterBuild;
+  W := PlainWindow;
+  try
+    SettingsWriterBuild := 28;
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertEquals('The file names its build', '28', InFile(F, 'Main', 'SettingsOfBuild'));
+
+    PutIntoFile(F, '30');
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertEquals('Read as a value this build has', 0, S.Data.CueCodePage);
+      S.Data.Volume := 640;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertEquals('Kept as read', '99999', InFile(F, 'Library', 'CueCodePage'));
+    AssertEquals('Kept as read', '123456', InFile(F, 'Audio', 'TargetRate44Family'));
+    AssertEquals('What was changed is written', '640', InFile(F, 'Audio', 'MasterVolume'));
+    AssertEquals('The file stays one of the later build', '30', InFile(F, 'Main', 'SettingsOfBuild'));
+
+    { a second start of the earlier build: still kept; a value set here wins }
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      S.Data.CueCodePage := 1252;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertEquals('Set here', '1252', InFile(F, 'Library', 'CueCodePage'));
+    AssertEquals('Still as read', '123456', InFile(F, 'Audio', 'TargetRate44Family'));
+
+    { the same values in a file of this build are mistakes, and are put right }
+    PutIntoFile(F, '28');
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    AssertEquals('0', InFile(F, 'Library', 'CueCodePage'));
+  finally
+    SettingsWriterBuild := KeptBuild;
+    W.Free;
+  end;
+end;
+
+{ A settings file of a version that wrote no build key: the first save puts
+  the key at the top, so that a cut anywhere below it shows, and keeps the
+  values }
+procedure TTestSettingsStore.AFileOfAnEarlierVersionGetsItsBuildKeyFirst;
+var
+  S: TAppSettings;
+  SL: TStringList;
+  W: TForm;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  WriteLines(F, ['[Main]', 'ModificationVersion=2', '', '[Window]', 'Left=10', '', '[Audio]', 'MasterVolume=400',
+    'HeadroomMerged=1']);
+  W := PlainWindow;
+  try
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertEquals('Read: no backup took its place', 400, S.Data.Volume);
+      AssertTrue(S.Save(W));
+    finally
+      S.Free;
+    end;
+    SL := TStringList.Create;
+    try
+      SL.LoadFromFile(F);
+      AssertEquals('[Main]', SL[0]);
+      AssertEquals('The key is the first one', 'SettingsOfBuild=', Copy(SL[1], 1, 16));
+      AssertEquals('The marker is the last line', 'Complete=1', SL[SL.Count - 1]);
+      AssertEquals('[End]', SL[SL.Count - 2]);
+    finally
+      SL.Free;
+    end;
+    S := TAppSettings.CreateFor(F);
+    try
+      S.Load;
+      AssertEquals(400, S.Data.Volume);
+    finally
+      S.Free;
+    end;
+  finally
+    W.Free;
+  end;
+end;
+
+{ A setting changed while the program runs - a tone preset saved in the Tone
+  Control - is in the file once it has stayed the same for two looks, without
+  the save of the exit; a value that still changes is not written at every
+  look, and a save that failed is not tried again at this pace }
+procedure TTestSettingsStore.AChangeIsSavedOnceItHasSettled;
+var
+  S, Seen: TAppSettings;
+  F, Before: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertFalse('As read: nothing to save', S.ChangedSinceSave);
+    AssertFalse(S.SaveWhenSettled);
+    AssertFalse('No file is written for nothing', FileExists(F));
+
+    SetLength(S.Data.TonePresets, 1);
+    S.Data.TonePresets[0] := SamplePreset('Evening');
+    AssertTrue(S.ChangedSinceSave);
+    AssertFalse('Seen for the first time', S.SaveWhenSettled);
+    S.Data.Volume := 610;
+    AssertFalse('Changed again since', S.SaveWhenSettled);
+    AssertTrue('The same at two looks: saved', S.SaveWhenSettled);
+    AssertFalse(S.ChangedSinceSave);
+    AssertFalse('Nothing more to save', S.SaveWhenSettled);
+
+    Seen := TAppSettings.CreateFor(F);
+    try
+      Seen.Load;
+      AssertEquals('The preset is in the file', 1, Length(Seen.Data.TonePresets));
+      AssertEquals('Evening', Seen.Data.TonePresets[0].Name);
+      AssertEquals(610, Seen.Data.Volume);
+    finally
+      Seen.Free;
+    end;
+
+    Before := FileText(F);
+    AssertTrue(CreateDir(F + '.tmp'));
+    S.Data.Volume := 620;
+    AssertFalse(S.SaveWhenSettled);
+    AssertFalse('The save fails', S.SaveWhenSettled);
+    AssertTrue(S.SaveFailed);
+    RemoveDir(F + '.tmp');
+    AssertFalse('Not tried again at every look', S.SaveWhenSettled);
+    AssertEquals(Before, FileText(F));
+    AssertTrue('The save that is asked for writes it', S.SaveValues);
+    AssertFalse(S.SaveFailed);
+    AssertFalse(S.ChangedSinceSave);
+  finally
+    S.Free;
+  end;
+end;
+
+{ ---- the library folders of Preferences ---- }
+
+var
+  TakeOutAnswer: Boolean;
+  TakeOutAsked: string;
+
+function AnswerTakeOut(const AFolders: string): Boolean;
+begin
+  TakeOutAsked := AFolders;
+  Result := TakeOutAnswer;
+end;
+
+procedure TTestPrefsFolders.SetUp;
+var
+  SL: TStringList;
+begin
+  FDir := CreateTestDir;
+  FLib := TLibraryManager.Create(FDir + 'library.adb');
+  SL := TStringList.Create;
+  try
+    SL.Add('M:\Music');
+    SL.Add('N:\Classical');
+    FLib.SetScanFolders(SL);
+  finally
+    SL.Free;
+  end;
+  FScans := 0;
+  TakeOutAsked := '';
+  PrefsAskTakeOut := @AnswerTakeOut;
+end;
+
+procedure TTestPrefsFolders.TearDown;
+begin
+  PrefsAskTakeOut := nil;
+  FLib.Free;
+  RemoveTestTree(FDir);
+end;
+
+{ what the main window does with the dialog's list at Scan now }
+procedure TTestPrefsFolders.TakeFolders(AFolders: TStrings; FullRebuild: Boolean);
+begin
+  FLib.SetScanFolders(AFolders);
+  Inc(FScans);
+end;
+
+function TTestPrefsFolders.StoredFolders: string;
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    FLib.GetScanFolders(SL);
+    SL.Delimiter := '|';
+    SL.StrictDelimiter := True;
+    Result := SL.DelimitedText;
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure TTestPrefsFolders.ClickScanWith(const AFolders: array of string);
+var
+  SL: TStringList;
+  F: TAuForm;
+  I: Integer;
+begin
+  SL := TStringList.Create;
+  try
+    for I := 0 to High(AFolders) do SL.Add(AFolders[I]);
+    F := CreatePrefsForm(nil, SL, 0);
+    try
+      PrefsClickScan(F, FLib, @TakeFolders);
+    finally
+      F.Free;
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+{ ---- Preferences open while a setting changes elsewhere ---- }
+
+procedure TTestPrefsOpen.SetUp;
+begin
+  FKept := AppSettings.Data;
+end;
+
+procedure TTestPrefsOpen.TearDown;
+begin
+  AppSettings.Data := FKept;
+end;
+
+{ Preferences is open while a track at a rate the DAC refuses starts: the
+  window "Sample rate not supported" comes over it and is answered with a
+  rate. The dialog's OK writes every setting from its controls - the answer
+  must be among them, for the family it was given for, and the other
+  family's rate stays what it was }
+procedure TTestPrefsOpen.TheResampleAnswerSurvivesOkOfAnOpenDialog;
+var
+  Folders: TStringList;
+  F: TAuForm;
+begin
+  AppSettings.Data.Audio.ResamplePCM := False;
+  AppSettings.Data.Audio.TargetSampleRate44 := 176400;
+  AppSettings.Data.Audio.TargetSampleRate48 := 192000;
+  Folders := TStringList.Create;
+  F := CreatePrefsForm(nil, Folders, 1);
+  try
+    ChooseResampleRate(96000, F);
+    AssertTrue('The answer is at work', AppSettings.Data.Audio.ResamplePCM);
+    AssertEquals(96000, AppSettings.Data.Audio.TargetSampleRate48);
+    PrefsStoreValues(F);
+    AssertTrue('Resampling is still on after OK', AppSettings.Data.Audio.ResamplePCM);
+    AssertEquals('The chosen rate is still the target after OK', 96000, AppSettings.Data.Audio.TargetSampleRate48);
+    AssertEquals('The other family keeps its rate', 176400, AppSettings.Data.Audio.TargetSampleRate44);
+
+    // an answer for the other family, in the same open dialog
+    ChooseResampleRate(88200, F);
+    PrefsStoreValues(F);
+    AssertEquals(88200, AppSettings.Data.Audio.TargetSampleRate44);
+    AssertEquals(96000, AppSettings.Data.Audio.TargetSampleRate48);
+  finally
+    F.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsFolders.WhichFoldersAListTakesOut;
+
+  function Gone(const AStored, AEdited: array of string): string;
+  var
+    A, B: TStringList;
+    I: Integer;
+  begin
+    A := TStringList.Create;
+    B := TStringList.Create;
+    try
+      for I := 0 to High(AStored) do A.Add(AStored[I]);
+      for I := 0 to High(AEdited) do B.Add(AEdited[I]);
+      Result := StringReplace(FoldersTakenOut(A, B), sLineBreak, '|', [rfReplaceAll]);
+    finally
+      B.Free;
+      A.Free;
+    end;
+  end;
+
+begin
+  AssertEquals('The same list', '', Gone(['M:\Music', 'N:\Classical'], ['M:\Music', 'N:\Classical']));
+  AssertEquals('A folder more', '', Gone(['M:\Music'], ['M:\Music', 'N:\Classical']));
+  AssertEquals('One removed', 'N:\Classical', Gone(['M:\Music', 'N:\Classical'], ['M:\Music']));
+  AssertEquals('All removed', 'M:\Music|N:\Classical', Gone(['M:\Music', 'N:\Classical'], []));
+  AssertEquals('Taken over by the folder above it', '', Gone(['M:\Music\Jazz', 'M:\Music\Rock'], ['m:\music']));
+  AssertEquals('A name that only begins the same', 'M:\Music', Gone(['M:\Music'], ['M:\Mus']));
+  AssertEquals('Replaced by a folder inside it', 'M:\Music', Gone(['M:\Music'], ['M:\Music\Jazz']));
+end;
+
+{ A folder is taken off the list in the dialog, then Scan now is clicked:
+  answered with no, nothing is applied and nothing scanned - Cancel then
+  leaves the library with both folders. A list that only adds is not asked
+  about. }
+procedure TTestPrefsFolders.ScanAsksBeforeAFolderLeavesTheLibrary;
+begin
+  TakeOutAnswer := False;
+  ClickScanWith(['M:\Music']);
+  AssertEquals('Asked about the folder that would leave', 'N:\Classical', TakeOutAsked);
+  AssertEquals('Both folders are still stored', 'M:\Music|N:\Classical', StoredFolders);
+  AssertEquals('No scan', 0, FScans);
+
+  TakeOutAsked := '';
+  ClickScanWith(['M:\Music', 'N:\Classical', 'O:\New']);
+  AssertEquals('A list that only adds is not asked about', '', TakeOutAsked);
+  AssertEquals('M:\Music|N:\Classical|O:\New', StoredFolders);
+  AssertEquals(1, FScans);
+
+  TakeOutAnswer := True;
+  ClickScanWith(['M:\Music']);
+  AssertEquals('N:\Classical' + sLineBreak + 'O:\New', TakeOutAsked);
+  AssertEquals('Answered with yes: applied', 'M:\Music', StoredFolders);
+  AssertEquals(2, FScans);
+end;
+
 { ---- window positions ---- }
 
 const
@@ -458,5 +1145,7 @@ initialization
   RegisterTest(TTestWindowFit);
   RegisterTest(TTestLastFmKeyFile);
   RegisterTest(TTestSettingsStore);
+  RegisterTest(TTestPrefsFolders);
+  RegisterTest(TTestPrefsOpen);
 
 end.

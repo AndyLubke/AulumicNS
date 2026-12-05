@@ -71,6 +71,12 @@ type
   thread then tries again, lowers a DSD rate or asks about resampling. }
 function WasapiOpenFailure(AError: HRESULT): TOutputOpenResult;
 
+{ The buffer duration, in 100 ns units, of AFrames frames at ARate: what
+  Initialize is asked for again after it refused a duration as not aligned
+  and the device named the size it wants. The exact value rounded to the
+  nearest unit, once (0 for a rate of 0). }
+function AlignedBufferDuration(AFrames, ARate: Cardinal): Int64;
+
 implementation
 
 uses
@@ -100,6 +106,14 @@ begin
   else
     Result := oorFormatUnsupported;
 end;
+
+function AlignedBufferDuration(AFrames, ARate: Cardinal): Int64;
+begin
+  if ARate = 0 then
+    Exit(0);
+  Result := Trunc((10000000.0 * AFrames / ARate) + 0.5);
+end;
+
 function TWasapiOutput.Open(const ADeviceId: string; ARate: Cardinal; AChannels: Word;
   AIsDoP: Boolean; ABufferMs: Integer; out AError: HRESULT;
   out AErrorText: string): TOutputOpenResult;
@@ -139,7 +153,7 @@ var
       BFC := 0;
       if Succeeded(AC.GetBufferSize(BFC)) and (BFC > 0) then
       begin
-        ADuration := Round((10000000.0 * BFC / WfxExt.Format.nSamplesPerSec) + 0.5);
+        ADuration := AlignedBufferDuration(BFC, WfxExt.Format.nSamplesPerSec);
         AC := nil;
         Dev.Activate(IID_IAudioClient, CLSCTX_ALL, nil, IUnknown(AC));
         if Assigned(AC) then

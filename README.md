@@ -18,6 +18,7 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - A resampler you can leave off, or set up in detail (quality, phase, bandwidth, anti-aliasing).
 - PCM to DSD, for a DAC that treats DSD differently from PCM: all music can go out as DSD64 to DSD512.
 - A full screen view and a mini player.
+- A remote control for a phone, tablet or another computer on the home network, in its web browser: what plays, the queue, the library, the playlists and some settings, also several items or a whole list at once. No app to install; off until it is switched on in Preferences > Network.
 - ReplayGain (EBU R128) with a built-in scanner, and automatic headroom against clipping.
 - A five-band tone control that shows its curve.
 
@@ -54,7 +55,8 @@ Aulumic does one thing: it plays your own music files, unchanged, on Windows. So
 - **Other lossless formats (APE, WavPack):** not at present.
 - **SACD ISO images:** not played. DSD plays from DSF and DFF files.
 - **Streaming services (Qobuz, Tidal, Spotify) and internet radio:** no. The services only open their catalogues to programs with a contract, and Aulumic plays files, not streams.
-- **Network playback (UPnP / DLNA) and remote control apps:** no. The music has to be in folders the PC can reach; a network share or NAS is fine.
+- **Network playback (UPnP / DLNA):** no. The music has to be in folders the PC can reach; a network share or NAS is fine. A phone or tablet can control Aulumic in its browser, but the sound always comes from the PC.
+- **Remote control from outside the home:** no. The remote control works on the home network only, over plain http.
 - **Multichannel output:** no. Lossless files with more than two channels play as a stereo mix; an AAC file with more than two channels is not played.
 - **Shared mode and plugins:** Aulumic takes the audio device exclusively, which is what makes bit-perfect playback possible, so other programs are silent on that device while it plays. There are no VST plugins and no room correction.
 - **Linux and macOS:** Windows 10 and 11 only. The output and the whole user interface are built on Windows itself.
@@ -72,7 +74,7 @@ Take `AulumicNS-<version>-win64.zip` from the **Releases** page of this reposito
 - Aulumic is portable: it keeps its settings and library in the folders `Data` and `Cache` next to the program file. If it can't write there, it uses `%APPDATA%\AulumicNS`.
 - To remove it, delete the folder.
 
-**New versions:** Aulumic can check for itself: Main menu > About > Check for updates, or at every start when that is switched on in Preferences > System > Internet. To get an email from GitHub whenever a new version is released, sign in to GitHub, open this repository and choose **Watch > Custom > Releases**. Without a GitHub account, the releases can be followed in a feed reader at `https://github.com/AndyLubke/AulumicNS/releases.atom`.
+**New versions:** Aulumic can check for itself: Main menu > About > Check for updates, or at every start when that is switched on in Preferences > Network. To get an email from GitHub whenever a new version is released, sign in to GitHub, open this repository and choose **Watch > Custom > Releases**. Without a GitHub account, the releases can be followed in a feed reader at `https://github.com/AndyLubke/AulumicNS/releases.atom`.
 
 ## First steps
 
@@ -84,7 +86,11 @@ Press F1 for the help.
 
 ### Artist biographies
 
-Artist Info shows the introduction of the artist's Wikipedia article, without any set-up. With a Last.fm API key the text comes from Last.fm, which knows more artists. Since December 2026 Last.fm gives biographies only to keys whose owner has a Pro subscription (paid); with one, create an API account at [last.fm/api](https://www.last.fm/api) and paste the key into Preferences > System > Internet. A key without Pro gets Wikipedia's text.
+Artist Info shows the introduction of the artist's Wikipedia article, without any set-up. With a Last.fm API key the text comes from Last.fm, which knows more artists. Since December 2026 Last.fm gives biographies only to keys whose owner has a Pro subscription (paid); with one, create an API account at [last.fm/api](https://www.last.fm/api) and paste the key into Preferences > Network. A key without Pro gets Wikipedia's text.
+
+### Remote control
+
+Switch it on in Preferences > Network, open the address shown there on the phone or tablet (or scan its QR code) and enter the code once. The first time, Windows asks whether Aulumic may use the network: allow it for private networks only. The remote control answers only devices on the home network.
 
 ## Support
 

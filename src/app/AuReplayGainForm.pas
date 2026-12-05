@@ -449,7 +449,7 @@ begin
   FStats.Caption := '';
   FBtnStop.Enabled := True;
   FThread := TReplayGainThread.Create(AGroups, AForce, FLibrary);
-  { Preferences > Volume > ReplayGain scan }
+  { Preferences > Volume, ReplayGain scan }
   FThread.ThreadCount := AppSettings.Data.RGScanThreads;
   FThread.OnProgress := @ShowProgress;
   FThread.OnResults := @TakeResults;

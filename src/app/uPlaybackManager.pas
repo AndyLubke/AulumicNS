@@ -120,6 +120,9 @@ type
     FGaplessGeneration : Integer;   // Current gapless probe request
     FProbePath         : string;    // Next track being probed
     FProbeTrackId      : Integer;
+    // The track that follows was not prepared because the tag writer had its
+    // file ('' = no such track): Update prepares it when the file is let go
+    FGaplessBusyPath   : string;
     // The started track's tags / cover are read on the I/O worker
     FMetaGeneration    : Integer;   // Current track-info request
     FMetaPending       : Boolean;   // Waiting for the started track's info
@@ -194,6 +197,7 @@ type
     procedure ProcessIOResults;
     procedure ContinuePlayCurrent(const AFilePath: string; AFound: Boolean);
     function  ResolveGaplessNext(out ANextItem: PQueueItem): Boolean;
+    function  NextInQueue(out ANextItem: PQueueItem): Boolean;
     procedure ApplyGaplessProbe(const AFilePath: string; AFound: Boolean; ASampleRate: Integer;
       var APrep: TPreparedNext);
     procedure CancelBackgroundIO;
@@ -251,6 +255,11 @@ type
     function  QueueCount: Integer;
     // The entry at AIndex of the play order (nil outside it)
     function  QueueItemAt(AIndex: Integer): PQueueItem;
+    // The entry at AIndex in the order the queue was given (nil outside it),
+    // and the place there of the entry with ATrackId (-1: none) - the
+    // place StartQueue takes
+    function  QueueOriginalItemAt(AIndex: Integer): PQueueItem;
+    function  QueueOriginalIndexOf(ATrackId: Integer): Integer;
     // The place in the play order of the track that follows the current one
     // by itself (-1: none, as on the last track or with StopAfterCurrent)
     function  NextIndex: Integer;
@@ -454,6 +463,23 @@ begin
     Result := PQueueItem(FPlayQueue[AIndex])
   else
     Result := nil;
+end;
+
+function TPlaybackManager.QueueOriginalItemAt(AIndex: Integer): PQueueItem;
+begin
+  if (AIndex >= 0) and (AIndex < FOriginalQueue.Count) then
+    Result := PQueueItem(FOriginalQueue[AIndex])
+  else
+    Result := nil;
+end;
+
+function TPlaybackManager.QueueOriginalIndexOf(ATrackId: Integer): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to FOriginalQueue.Count - 1 do
+    if PQueueItem(FOriginalQueue[I])^.TrackId = ATrackId then Exit(I);
+  Result := -1;
 end;
 
 function TPlaybackManager.NextIndex: Integer;
@@ -1142,6 +1168,7 @@ begin
   FOpenPending  := False;
   FProbePath    := '';
   FProbeTrackId := 0;
+  FGaplessBusyPath := '';
   if Assigned(FIOWorker) then
     FIOWorker.CancelAll;
 end;
@@ -1168,9 +1195,13 @@ begin
           if (Results[I].Generation = FGaplessGeneration) and
              ((FState = psPlaying) or (FState = psPaused)) then
           begin
+            // The tag writer had the file, so it was not read: asked again
+            // (at once when the file is free by now, else when it is let go)
+            if Results[I].Busy then
+              UpdateGapless
             // The probe compares with the current track's sample
             // rate, which is only known once its info has arrived
-            if FMetaPending then
+            else if FMetaPending then
               FProbeDeferred := True
             else
               ApplyGaplessProbe(Results[I].FilePath, Results[I].Found,
@@ -1704,6 +1735,21 @@ end;
 // Selects the next gapless candidate (UI thread). Returns False
 // (after disabling gapless preload) when there is no usable next track.
 function TPlaybackManager.ResolveGaplessNext(out ANextItem: PQueueItem): Boolean;
+begin
+  Result := NextInQueue(ANextItem);
+
+  // Do not pre-open a next file that is locked by the tagger
+  if Result and Assigned(FileLockRegistry) and
+     FileLockRegistry.IsFileBusy(ANextItem^.FilePath) then
+  begin
+    ANextItem := nil;
+    Result    := False;
+  end;
+end;
+
+// The track the queue lets follow the current one by itself, whether or not
+// its file can be opened right now
+function TPlaybackManager.NextInQueue(out ANextItem: PQueueItem): Boolean;
 var
   NextIdx: Integer;
 begin
@@ -1737,16 +1783,7 @@ begin
     Exit;
 
   ANextItem := PQueueItem(FPlayQueue[NextIdx]);
-
-  // Do not pre-open a next file that is locked by the tagger
-  if (not Assigned(ANextItem)) or
-     (Assigned(FileLockRegistry) and FileLockRegistry.IsFileBusy(ANextItem^.FilePath)) then
-  begin
-    ANextItem := nil;
-    Exit;
-  end;
-
-  Result := True;
+  Result    := Assigned(ANextItem);
 end;
 
 // First half of the gapless preload (UI thread). The existence
@@ -1769,14 +1806,19 @@ begin
     ConsumePendingTrackSwap;
 
   Inc(FGaplessGeneration);
-  FProbePath    := '';
-  FProbeTrackId := 0;
+  FProbePath       := '';
+  FProbeTrackId    := 0;
+  FGaplessBusyPath := '';
 
   if not ResolveGaplessNext(NextItem) then
   begin
     FQueuedNextFilePath := '';
     FQueuedNextTrackId  := 0;
     FAudioEngine.SetNextFile('');
+    // A track follows, but the tag writer has its file: Update prepares it
+    // once the file is let go
+    if NextInQueue(NextItem) then
+      FGaplessBusyPath := NextItem^.FilePath;
     Exit;
   end;
 
@@ -2137,7 +2179,11 @@ begin
     WasPaused := FState = psPaused;
     TrackEnded;
     if WasPaused and FOpenPending then FOpenPaused := True;
-  end;
+  end
+  // The tag writer has let the next track's file go: it is prepared now
+  else if (FGaplessBusyPath <> '') and
+          not (Assigned(FileLockRegistry) and FileLockRegistry.IsFileBusy(FGaplessBusyPath)) then
+    UpdateGapless;
 end;
 
 // Opens the engine error dialog queued by Update, from the message

@@ -106,6 +106,9 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    { called before the DPI of the window changes, while every control still
+      has its old size: for what must be carried over (a scroll position) }
+    procedure DpiChanging; virtual;
     { called after the DPI of the window changed: lay out again and repaint }
     procedure DpiChanged; virtual;
     { paints the control and its children into G (screenshots, previews):
@@ -749,6 +752,7 @@ type
     FScroll: TAuScrollBar;
     FContentHeight: Integer;
     FPendingPos: Integer;             // where ScrollTo wanted to go before the box had its size (0: nowhere)
+    FCarriedPos: Integer;             // the position across a change of the DPI (0: none)
     procedure ScrollChanged(Sender: TObject);
     procedure SetContentHeight(V: Integer);
   protected
@@ -761,6 +765,8 @@ type
     procedure ScaleCached(K: Double); override;
   public
     constructor Create(AOwner: TComponent); override;
+    procedure DpiChanging; override;
+    procedure DpiChanged; override;
     procedure Relayout;
     { scrolls as little as needed to show C with AMargin (unscaled) around it }
     procedure ScrollIntoView(C: TControl; AMargin: Integer = 8);
@@ -1394,6 +1400,10 @@ begin
 end;
 
 procedure TAuControl.ScaleCached(K: Double);
+begin
+end;
+
+procedure TAuControl.DpiChanging;
 begin
 end;
 
@@ -3394,6 +3404,7 @@ end;
 
 procedure TAuMemo.UpdateBarAsync(Data: PtrInt);
 begin
+  UseDpiOf(Self);
   FBarQueued := False;
   UpdateBar;
   Invalidate;
@@ -4923,6 +4934,31 @@ end;
 procedure TAuScrollBox.ScaleCached(K: Double);
 begin
   FContentHeight := Round(FContentHeight * K);
+  FCarriedPos := Round(FCarriedPos * K);
+end;
+
+{ The content gets the new scaling, so the same part of it lies at another
+  number of pixels: the position is taken before any size changes (a layout
+  on the way would cut it to what the old content allows in the new view)
+  and put back, scaled, when the box has its new size. }
+procedure TAuScrollBox.DpiChanging;
+begin
+  inherited DpiChanging;
+  FCarriedPos := FScroll.GlideTarget;
+end;
+
+procedure TAuScrollBox.DpiChanged;
+var
+  P: Integer;
+begin
+  inherited DpiChanged;
+  P := FCarriedPos;
+  FCarriedPos := 0;
+  if P > 0 then
+  begin
+    FScroll.Position := P;
+    FContent.Top := -FScroll.Position;
+  end;
 end;
 
 function TAuScrollBox.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
@@ -5268,6 +5304,7 @@ end;
 
 procedure TAuSplitter.CaptureLost(Data: PtrInt);
 begin
+  UseDpiOf(Self);
   if FDrag and HandleAllocated and (Windows.GetCapture <> Handle) then
   begin
     FTouchFrom := 0;

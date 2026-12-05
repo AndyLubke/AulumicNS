@@ -33,6 +33,18 @@ function SettingsAdjust(aNum, aMin, aMax : integer) : integer;
   remembered one (0 = ADefW / ADefH), at most 92 % of the work area at the
   current scaling }
 procedure ToolWindowSize(ARememberedW, ARememberedH, ADefW, ADefH: Integer; out W, H: Integer);
+{ the same for a work area of AAreaW x AAreaH pixels at the scaling AScale }
+procedure ToolWindowSizeFor(AAreaW, AAreaH: Integer; AScale: Double;
+  ARememberedW, ARememberedH, ADefW, ADefH: Integer; out W, H: Integer);
+{ The main window's remembered rectangle (pixels) for a start at another
+  scaling than the one it was stored at: its size follows the scaling, is at
+  least AMinW x AMinH, and the whole is put onto a monitor again. Nothing
+  changes when the two scalings are the same or one of them is not known. }
+procedure RescaleRememberedWindow(const AAreas: array of TRect; AStoredDpi, ANowDpi, AMinW, AMinH: Integer;
+  var ALeft, ATop, AWidth, AHeight: Integer);
+{ A window's left or top edge as it is stored: the one value that means "no
+  place remembered" is stored as the pixel beside it. }
+function PlaceToStore(AValue: Integer): Integer;
 // Tone settings written with three bands - the Mid
 // setting goes to the band that has its frequency among the five (below
 // 800 Hz: low mid, from 3 kHz: high mid), and the Mid band is flat at 1 kHz
@@ -64,6 +76,7 @@ type
     WinTop              : integer;
     WinWidth            : integer;
     WinHeight           : integer;
+    WinDpi              : integer;   // the scaling the size was stored at (0: not known)
     WinState            : TWindowState;
     TopPanelHeight      : integer;
     LeftPanelWidth      : integer;
@@ -124,6 +137,13 @@ type
     CheckUpdatesAtStart : Boolean;
     // The version the user chose not to be told about at start ('' = none)
     SkippedVersion      : string;
+    // The remote control (a web page served on the home network): the switch,
+    // the port, the code a new device is asked for, and the devices that
+    // were let in - one line each, as TRemoteAccess.DevicesText writes them
+    RemoteEnabled       : Boolean;
+    RemotePort          : Integer;
+    RemoteCode          : string;
+    RemoteDevices       : string;
 
     // --- APPEARANCE, OUTPUT & OTHER STATE ---
     ThemeMode           : integer;   // 0 dark, 1 light, 2 follow Windows (DarkMode follows it)
@@ -168,9 +188,21 @@ type
     FIniFile: TMemIniFile;
     FSaveFailed: Boolean;
     FSaveError: string;
+    FInUse: Boolean;
+    FFileBuild: Integer;        // the highest build that has written the file (0: none says)
+    FFromNewer: Boolean;        // that is a later build than this one
+    FLoaded: TMemIniFile;       // then: the file as it was read ...
+    FBaseline: TMemIniFile;     // ... and its values as this build writes them
+    FSavedText: string;         // ValuesText of the settings as read or as saved last
+    FSeenText: string;          // ValuesText at the last SaveWhenSettled
     function AtomicSaveIniFile: Boolean;
     procedure SanitizeValues;
     procedure LoadTonePresets;
+    procedure ReadValues;
+    procedure NoteLoaded;
+    procedure WriteValues(AIni: TMemIniFile);
+    function ValuesText: string;
+    procedure KeepNewerValues;
   public
     Data : TAppSettingsData;
 
@@ -189,10 +221,26 @@ type
     // False when the settings file could not be written (it is then as it
     // was; SaveError says why, and a log line is written)
     function    Save(AForm: TForm): Boolean;
+    // The window's state and place into Data, as Save does first
+    procedure   TakeWindow(AForm: TForm);
+    // Save without looking at a window
+    function    SaveValues: Boolean;
+    // The settings differ from what the file holds since it was read or saved
+    function    ChangedSinceSave: Boolean;
+    // To be called at a steady pace (the main window's timer): saves once
+    // the settings have changed and were the same at two calls in a row, so
+    // a value that is still being dragged is not written at every step.
+    // True when it saved. Nothing while the last save has failed (that one
+    // is tried again by its own rule) or the file is held.
+    function    SaveWhenSettled: Boolean;
     // The last Save could not write the settings file, and why
     property    SaveFailed: Boolean read FSaveFailed;
     property    SaveError: string read FSaveError;
     property    IniPath: string read FIniPath;
+    // Another program held the settings file when it was to be read: the
+    // settings are the defaults, and no save writes the file until
+    // ReadFileAgain has read it
+    property    FileInUse: Boolean read FInUse;
     // Audio.OutputApi / DeviceID from OutputApi and the device
     // of that interface (WasapiDeviceID / AsioDriverID)
     procedure   SyncOutputDevice;
@@ -200,19 +248,32 @@ type
 
 var
   AppSettings: TAppSettings;
+  { The build number of this program (the fourth part of its version). A
+    settings file says which build wrote it; one of a later build keeps the
+    values this build cannot take. }
+  SettingsWriterBuild: Integer = 0;
 
 implementation
 
-uses Windows, uAppStrings, uAppConsts, ALAudioTypes, uOSUtils, Math, AuTheme, uPlaylistFormat, uUpdateCheck, AuLog;
+uses Windows, StrUtils, uAppStrings, uAppConsts, ALAudioTypes, uOSUtils, Math, AuTheme, uPlaylistFormat, uUpdateCheck,
+  uVersionHelper, AuLog;
 
 const
   SEC_MAIN              = 'Main';
+  { The first key of the file: the highest build that has written it. A file
+    that has this key ends with the section [End] and its key Complete=1; one
+    that has the key and not that end was cut off. }
+  KEY_SETTINGS_BUILD    = 'SettingsOfBuild';
+  SEC_END               = 'End';
+  KEY_END_COMPLETE      = 'Complete';
   SEC_WINDOW            = 'Window';
   SEC_AUDIO             = 'Audio';
   SEC_LIBRARY           = 'Library';
   SEC_UI                = 'UI';
   SEC_ADVANCED          = 'Advanced';
   SEC_TONE_PRESETS      = 'TonePresets';   // Preset1 .. : one preset per key
+  SEC_REMOTE            = 'Remote';
+  SEC_REMOTE_DEVICES    = 'RemoteDevices';   // Device1 .. : one device per key
   KEY_TONE_PRESET       = 'Preset';
 
   KEY_MOD_VERSION       = 'ModificationVersion';
@@ -221,6 +282,7 @@ const
   KEY_WIN_TOP           = 'Top';
   KEY_WIN_WIDTH         = 'Width';
   KEY_WIN_HEIGHT        = 'Height';
+  KEY_WIN_DPI           = 'SizeDpi';
   KEY_WIN_STATE         = 'WindowState';
   KEY_PANEL_TOP         = 'TopPanelHeight';
   KEY_PANEL_LEFT        = 'LeftPanelWidth';
@@ -299,6 +361,14 @@ const
   KEY_LASTFM_API_KEY      = 'LastFmAPIKey';
   KEY_CHECK_UPDATES       = 'CheckUpdatesAtStart';
   KEY_SKIPPED_VERSION     = 'SkippedVersion';
+  KEY_REMOTE_ENABLED      = 'Enabled';
+  KEY_REMOTE_PORT         = 'Port';
+  KEY_REMOTE_CODE         = 'Code';
+  KEY_REMOTE_DEVICE       = 'Device';
+  REMOTE_PORT_DEFAULT     = 8080;
+  REMOTE_PORT_MIN         = 1024;
+  REMOTE_PORT_MAX         = 65535;
+  REMOTE_DEVICES_MAX      = 16;
 
   KEY_TONE_DIRECT         = 'ToneDirect';
   KEY_TONE_BASS           = 'ToneBass';
@@ -496,7 +566,34 @@ begin
   end;
 end;
 
+procedure RescaleRememberedWindow(const AAreas: array of TRect; AStoredDpi, ANowDpi, AMinW, AMinH: Integer;
+  var ALeft, ATop, AWidth, AHeight: Integer);
+begin
+  if (AStoredDpi < 48) or (ANowDpi < 48) or (AStoredDpi = ANowDpi) then Exit;
+  AWidth := MulDiv(AWidth, ANowDpi, AStoredDpi);
+  AHeight := MulDiv(AHeight, ANowDpi, AStoredDpi);
+  if AWidth < AMinW then AWidth := AMinW;
+  if AHeight < AMinH then AHeight := AMinH;
+  FitWindowToWorkAreas(AAreas, ALeft, ATop, AWidth, AHeight);
+end;
+
+function PlaceToStore(AValue: Integer): Integer;
+begin
+  Result := AValue;
+  if Result = VAL_UNINITIALIZED_POS then Dec(Result);
+end;
+
 procedure ToolWindowSize(ARememberedW, ARememberedH, ADefW, ADefH: Integer; out W, H: Integer);
+var
+  AreaW, AreaH: Integer;
+  Scale: Single;
+begin
+  OpeningWorkArea(AreaW, AreaH, Scale);
+  ToolWindowSizeFor(AreaW, AreaH, Scale, ARememberedW, ARememberedH, ADefW, ADefH, W, H);
+end;
+
+procedure ToolWindowSizeFor(AAreaW, AAreaH: Integer; AScale: Double;
+  ARememberedW, ARememberedH, ADefW, ADefH: Integer; out W, H: Integer);
 var
   K: Double;
 begin
@@ -510,21 +607,26 @@ begin
     W := ADefW;
     H := ADefH;
   end;
-  K := UIScale;
+  K := AScale;
   if K <= 0 then K := 1;
   { (the title bar of about 40 px is outside H) }
-  W := Min(W, Round(Screen.WorkAreaWidth * 0.92 / K));
-  H := Min(H, Round(Screen.WorkAreaHeight * 0.92 / K) - 40);
+  W := Min(W, Round(AAreaW * 0.92 / K));
+  H := Min(H, Round(AAreaH * 0.92 / K) - 40);
 end;
 
-// True when the file exists, is not empty and contains at least one [Section]
-// header. A file truncated or zero-filled by a crash / power loss fails this
-// check, so it is never loaded and never copied over the backup.
+// True when the file exists and holds settings to its end: at least one
+// [Section] header, and - when its build key says that it has an end marker -
+// that marker as its last lines. A file emptied, zero-filled or cut off by a
+// crash / power loss fails this check, so it is never copied over the backup
+// and loses to a good backup when it is read.
 function IniFileLooksValid(const APath: string): Boolean;
 var
-  SL : TStringList;
-  I  : Integer;
-  S  : string;
+  SL          : TStringList;
+  I           : Integer;
+  S           : string;
+  LastSection : string;
+  LastLine    : string;
+  HasBuildKey : Boolean;
 begin
   Result := False;
   if not FileExists(APath) then
@@ -534,15 +636,27 @@ begin
   try
     try
       SL.LoadFromFile(APath);
-      for I := 0 to SL.Count - 1 do
-      begin
-        S := Trim(SL[I]);
-        if (Length(S) > 2) and (S[1] = '[') and (S[Length(S)] = ']') then
-          Exit(True);
-      end;
     except
-      Result := False;
+      Exit;
     end;
+    LastSection := '';
+    LastLine    := '';
+    HasBuildKey := False;
+    for I := 0 to SL.Count - 1 do
+    begin
+      S := Trim(SL[I]);
+      if S = '' then
+        Continue;
+      LastLine := S;
+      if (Length(S) > 2) and (S[1] = '[') and (S[Length(S)] = ']') then
+        LastSection := S
+      else if SameText(Copy(S, 1, Length(KEY_SETTINGS_BUILD) + 1), KEY_SETTINGS_BUILD + '=') then
+        HasBuildKey := True;
+    end;
+    if LastSection = '' then
+      Exit;
+    Result := (not HasBuildKey) or
+      (SameText(LastSection, '[' + SEC_END + ']') and SameText(LastLine, KEY_END_COMPLETE + '=1'));
   finally
     SL.Free;
   end;
@@ -697,42 +811,66 @@ end;
 // The settings file as it is on the disk now. The backup takes its place first
 // when the file is missing OR damaged (empty / truncated by a crash); the
 // backup itself is kept (copied, not moved).
-function OpenIniFile(const AIniPath: string): TMemIniFile;
+// A file that cannot be read - another program holds it - gives empty
+// settings that belong to no file, and AInUse.
+function OpenIniFile(const AIniPath: string; out AInUse: Boolean): TMemIniFile;
 begin
+  AInUse := False;
   if IniNeedsItsBackup(AIniPath, AIniPath + '.bak') then
   try
     CopyFileAtomic(AIniPath + '.bak', AIniPath);
   except
     // silent fail
   end;
-  Result := TMemIniFile.Create(AIniPath);
+  try
+    Result := TMemIniFile.Create(AIniPath);
+  except
+    Result := TMemIniFile.Create('');
+    AInUse := True;
+  end;
+end;
+
+// Frees AIni without letting it write: its own destructor writes changes
+// that were not saved straight into its file, without a temporary file - a
+// save that failed would then end in a file cut off by the next crash.
+procedure FreeUnwritten(var AIni: TMemIniFile);
+begin
+  if AIni = nil then
+    Exit;
+  AIni.Rename('', False);
+  FreeAndNil(AIni);
 end;
 
 procedure TAppSettings.ReadFileAgain;
 var
-  Fresh: TMemIniFile;
+  Fresh : TMemIniFile;
+  InUse : Boolean;
 begin
-  try
-    Fresh := OpenIniFile(FIniPath);
-  except
+  Fresh := OpenIniFile(FIniPath, InUse);
+  if InUse and not FInUse then
+  begin
     // a file that cannot be read now: what was read before stays
+    FreeUnwritten(Fresh);
     Exit;
   end;
-  FIniFile.Free;
+  FreeUnwritten(FIniFile);
   FIniFile := Fresh;
+  FInUse   := InUse;
 end;
 
 constructor TAppSettings.CreateFor(const AIniPath: string);
 begin
   FIniPath              := AIniPath;
-  FIniFile              := OpenIniFile(FIniPath);
+  FIniFile              := OpenIniFile(FIniPath, FInUse);
   Data.LibraryFontSize  := FONT_LISTDEFAULTSIZE;
   Data.PlayListFontSize := FONT_LISTDEFAULTSIZE;
 end;
 
 destructor TAppSettings.Destroy;
 begin
-  FIniFile.Free;
+  FreeUnwritten(FIniFile);
+  FLoaded.Free;
+  FBaseline.Free;
   inherited Destroy;
 end;
 
@@ -762,7 +900,7 @@ begin
   // an empty settings file: every key gives its default
   FIniFile := TMemIniFile.Create('');
   try
-    Load;
+    ReadValues;
     Result := Data;
   finally
     FIniFile.Free;
@@ -772,9 +910,17 @@ begin
 end;
 
 procedure TAppSettings.Load;
+begin
+  ReadValues;
+  NoteLoaded;
+end;
+
+procedure TAppSettings.ReadValues;
 var
   LPanelW : integer;
   WorkW   : integer;
+  I       : Integer;
+  S       : string;
 begin
   { The panel widths are logical pixels (S() scales them),
     the work area is physical: at 225 % a quarter of it would be 960 "logical"
@@ -789,6 +935,7 @@ begin
                 DEFAULT_FORM_WIDTH), MIN_FORM_WIDTH, 0);
   Data.WinHeight := SettingsAdjust(FIniFile.ReadInteger(SEC_WINDOW, KEY_WIN_HEIGHT,
                 DEFAULT_FORM_HEIGHT), MIN_FORM_HEIGHT, 0);
+  Data.WinDpi := FIniFile.ReadInteger(SEC_WINDOW, KEY_WIN_DPI, 0);
 
   if Data.WinState = wsMaximized then
     LPanelW := Round(WorkW * 0.25)
@@ -932,7 +1079,7 @@ begin
 
   Data.ShowPeakMeter := FIniFile.ReadBool(SEC_UI, KEY_SHOWPEAKMETER, True);
   // No key is built in (the source is public): the user's own
-  // key, entered in Preferences > System > Internet. While none is
+  // key, entered in Preferences > Network. While none is
   // set, a key file next to the program file is taken over; Save then keeps
   // it in the settings, so the file is only needed once.
   Data.LastFmApiKey  := Trim(FIniFile.ReadString(SEC_ADVANCED, KEY_LASTFM_API_KEY, ''));
@@ -940,6 +1087,15 @@ begin
     Data.LastFmApiKey := ReadLastFmKeyFile(ExtractFilePath(ParamStr(0)) + FILE_LASTFM_KEY);
   Data.CheckUpdatesAtStart := FIniFile.ReadBool(SEC_ADVANCED, KEY_CHECK_UPDATES, False);
   Data.SkippedVersion := Trim(FIniFile.ReadString(SEC_ADVANCED, KEY_SKIPPED_VERSION, ''));
+  Data.RemoteEnabled := FIniFile.ReadBool(SEC_REMOTE, KEY_REMOTE_ENABLED, False);
+  Data.RemotePort := FIniFile.ReadInteger(SEC_REMOTE, KEY_REMOTE_PORT, REMOTE_PORT_DEFAULT);
+  Data.RemoteCode := Trim(FIniFile.ReadString(SEC_REMOTE, KEY_REMOTE_CODE, ''));
+  Data.RemoteDevices := '';
+  for I := 1 to REMOTE_DEVICES_MAX do
+  begin
+    S := FIniFile.ReadString(SEC_REMOTE_DEVICES, KEY_REMOTE_DEVICE + IntToStr(I), '');
+    if S <> '' then Data.RemoteDevices := Data.RemoteDevices + S + LineEnding;
+  end;
 
   Data.Audio.UseHighResTimer  := FIniFile.ReadBool(SEC_AUDIO, KEY_USE_HIGHRES_TIMER, True);
   Data.Audio.OptimizeAffinity := FIniFile.ReadBool(SEC_AUDIO, KEY_OPTIMIZE_AFFINITY, True);
@@ -1068,6 +1224,7 @@ begin
   // of different sizes it has corners that no monitor shows.)
   if Data.WinWidth < MIN_FORM_WIDTH then Data.WinWidth := MIN_FORM_WIDTH;
   if Data.WinHeight < MIN_FORM_HEIGHT then Data.WinHeight := MIN_FORM_HEIGHT;
+  if (Data.WinDpi < 48) or (Data.WinDpi > 960) then Data.WinDpi := 0;
   if (Data.WinLeft <> VAL_UNINITIALIZED_POS) and (Data.WinTop <> VAL_UNINITIALIZED_POS) then
     FitWindowToWorkAreas(MonitorWorkAreas, Data.WinLeft, Data.WinTop, Data.WinWidth, Data.WinHeight)
   else
@@ -1122,6 +1279,8 @@ begin
 
   { a skipped version is a version number or nothing }
   if not ParseVersion(Data.SkippedVersion, SkipV) then Data.SkippedVersion := '';
+  if (Data.RemotePort < REMOTE_PORT_MIN) or (Data.RemotePort > REMOTE_PORT_MAX) then
+    Data.RemotePort := REMOTE_PORT_DEFAULT;
 
   if not IsFieldFormat(fkHeader, Data.DefaultHeaderFormat) then
     Data.DefaultHeaderFormat := FMT_DEFAULT[fkHeader];
@@ -1205,15 +1364,11 @@ begin
   Data.LibraryTileSort              := SettingsAdjust(Data.LibraryTileSort,              0, 5);
 end;
 
-function TAppSettings.Save(AForm: TForm): Boolean;
+procedure TAppSettings.TakeWindow(AForm: TForm);
 var
-  I: Integer;
   State: TWindowState;
   Placement: TWindowPlacement;
 begin
-  FIniFile.Clear;
-
-  FIniFile.WriteInteger(SEC_MAIN, KEY_MOD_VERSION, Data.ModificationVersion);
   { a window closed while it is minimized comes back as it was before it was
     minimized: maximized when Windows would restore it to that }
   State := AForm.WindowState;
@@ -1227,169 +1382,388 @@ begin
     else
       State := wsNormal;
   end;
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_STATE, Ord(State));
+  Data.WinState := State;
 
   // Always persist normal/restored window bounds even when closing Maximized!
   if AForm.WindowState = wsNormal then
   begin
-    Data.WinLeft   := AForm.Left;
-    Data.WinTop    := AForm.Top;
+    Data.WinLeft   := PlaceToStore(AForm.Left);
+    Data.WinTop    := PlaceToStore(AForm.Top);
     Data.WinWidth  := AForm.Width;
     Data.WinHeight := AForm.Height;
+    Data.WinDpi    := AForm.PixelsPerInch;
   end
   else if (AForm.RestoredWidth > 0) and (AForm.RestoredHeight > 0) then
   begin
-    Data.WinLeft   := AForm.RestoredLeft;
-    Data.WinTop    := AForm.RestoredTop;
+    Data.WinLeft   := PlaceToStore(AForm.RestoredLeft);
+    Data.WinTop    := PlaceToStore(AForm.RestoredTop);
     Data.WinWidth  := AForm.RestoredWidth;
     Data.WinHeight := AForm.RestoredHeight;
+    Data.WinDpi    := AForm.PixelsPerInch;
   end;
+end;
 
-  { nothing out of range is ever written (the same checks as after loading) }
-  SanitizeValues;
+function TAppSettings.Save(AForm: TForm): Boolean;
+begin
+  TakeWindow(AForm);
+  Result := SaveValues;
+end;
 
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_LEFT,   Data.WinLeft);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_TOP,    Data.WinTop);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_WIDTH,  Data.WinWidth);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_WIN_HEIGHT, Data.WinHeight);
+{ Every setting as its key in AIni. Keys and sections that are in AIni and
+  not written here stay as they are - a later version's, which an earlier
+  one must not drop - except the presets, whose section is written as a
+  whole, and the keys that are no longer stored. }
+procedure TAppSettings.WriteValues(AIni: TMemIniFile);
+var
+  I: Integer;
+  Devs: TStringList;
+begin
+  AIni.WriteInteger(SEC_MAIN, KEY_MOD_VERSION, Data.ModificationVersion);
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_STATE, Ord(Data.WinState));
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_LEFT,   Data.WinLeft);
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_TOP,    Data.WinTop);
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_WIDTH,  Data.WinWidth);
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_HEIGHT, Data.WinHeight);
+  AIni.WriteInteger(SEC_WINDOW, KEY_WIN_DPI,    Data.WinDpi);
 
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_PANEL_TOP,  Data.TopPanelHeight);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_PANEL_LEFT, Data.LeftPanelWidth);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_PANEL_LEFT_TILES, Data.LeftPanelWidthTiles);
+  AIni.WriteInteger(SEC_WINDOW, KEY_PANEL_TOP,  Data.TopPanelHeight);
+  AIni.WriteInteger(SEC_WINDOW, KEY_PANEL_LEFT, Data.LeftPanelWidth);
+  AIni.WriteInteger(SEC_WINDOW, KEY_PANEL_LEFT_TILES, Data.LeftPanelWidthTiles);
 
-  FIniFile.WriteString(SEC_WINDOW, KEY_LIB_SELECTION,  Data.LibrarySelection);
-  FIniFile.WriteString(SEC_WINDOW, KEY_LIB_EXPANDED,   Data.LibraryExpanded);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_LIB_TOP_ROW,   Data.LibraryTopRow);
-  FIniFile.WriteBool(SEC_WINDOW, KEY_LIB_TILES_ALL,    Data.LibraryTilesAll);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_LIB_TILES_SCROLL, Data.LibraryTilesScroll);
-  FIniFile.WriteString(SEC_WINDOW, KEY_PLAY_SELECTION, Data.PlaylistSelection);
-  FIniFile.WriteString(SEC_UI, KEY_ACTIVE_PLAYLIST,    Data.ActivePlaylist);
+  AIni.WriteString(SEC_WINDOW, KEY_LIB_SELECTION,  Data.LibrarySelection);
+  AIni.WriteString(SEC_WINDOW, KEY_LIB_EXPANDED,   Data.LibraryExpanded);
+  AIni.WriteInteger(SEC_WINDOW, KEY_LIB_TOP_ROW,   Data.LibraryTopRow);
+  AIni.WriteBool(SEC_WINDOW, KEY_LIB_TILES_ALL,    Data.LibraryTilesAll);
+  AIni.WriteInteger(SEC_WINDOW, KEY_LIB_TILES_SCROLL, Data.LibraryTilesScroll);
+  AIni.WriteString(SEC_WINDOW, KEY_PLAY_SELECTION, Data.PlaylistSelection);
+  AIni.WriteString(SEC_UI, KEY_ACTIVE_PLAYLIST,    Data.ActivePlaylist);
 
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_LEFT, Data.ToneWinLeft);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_TOP,  Data.ToneWinTop);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_MINI_LEFT,     Data.MiniLeft);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_MINI_TOP,      Data.MiniTop);
-  FIniFile.WriteBool(SEC_WINDOW, KEY_FULL_SCREEN_VIEW, Data.FullScreenView);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_W,   Data.CoverWinW);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_H,   Data.CoverWinH);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_ARTIST_WIN_W,  Data.ArtistWinW);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_ARTIST_WIN_H,  Data.ArtistWinH);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_PROPS_WIN_W,   Data.PropsWinW);
-  FIniFile.WriteInteger(SEC_WINDOW, KEY_PROPS_WIN_H,   Data.PropsWinH);
+  AIni.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_LEFT, Data.ToneWinLeft);
+  AIni.WriteInteger(SEC_WINDOW, KEY_TONE_WIN_TOP,  Data.ToneWinTop);
+  AIni.WriteInteger(SEC_WINDOW, KEY_MINI_LEFT,     Data.MiniLeft);
+  AIni.WriteInteger(SEC_WINDOW, KEY_MINI_TOP,      Data.MiniTop);
+  AIni.WriteBool(SEC_WINDOW, KEY_FULL_SCREEN_VIEW, Data.FullScreenView);
+  AIni.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_W,   Data.CoverWinW);
+  AIni.WriteInteger(SEC_WINDOW, KEY_COVER_WIN_H,   Data.CoverWinH);
+  AIni.WriteInteger(SEC_WINDOW, KEY_ARTIST_WIN_W,  Data.ArtistWinW);
+  AIni.WriteInteger(SEC_WINDOW, KEY_ARTIST_WIN_H,  Data.ArtistWinH);
+  AIni.WriteInteger(SEC_WINDOW, KEY_PROPS_WIN_W,   Data.PropsWinW);
+  AIni.WriteInteger(SEC_WINDOW, KEY_PROPS_WIN_H,   Data.PropsWinH);
 
   Data.LibraryFontSize  := SettingsAdjust(Data.LibraryFontSize,  FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   Data.PlayListFontSize := SettingsAdjust(Data.PlayListFontSize, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
 
-  FIniFile.WriteInteger(SEC_UI, KEY_LIBRARYFONTSIZE,  Data.LibraryFontSize);
-  FIniFile.WriteInteger(SEC_UI, KEY_PLAYLISTFONTSIZE, Data.PlayListFontSize);
+  AIni.WriteInteger(SEC_UI, KEY_LIBRARYFONTSIZE,  Data.LibraryFontSize);
+  AIni.WriteInteger(SEC_UI, KEY_PLAYLISTFONTSIZE, Data.PlayListFontSize);
 
   // The WASAPI device (the ASIO driver has its own key)
-  FIniFile.WriteString(SEC_AUDIO, KEY_DEVICE_ID,     Data.WasapiDeviceID);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_DOP,             Data.Audio.UseDoP);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_RESAMPLE,        Data.Audio.ResamplePCM);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_VOLUME,       Data.Volume);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_VOLUME_LOCKED,   Data.Audio.VolumeLocked);
+  AIni.WriteString(SEC_AUDIO, KEY_DEVICE_ID,     Data.WasapiDeviceID);
+  AIni.WriteBool(SEC_AUDIO, KEY_DOP,             Data.Audio.UseDoP);
+  AIni.WriteBool(SEC_AUDIO, KEY_RESAMPLE,        Data.Audio.ResamplePCM);
+  AIni.WriteInteger(SEC_AUDIO, KEY_VOLUME,       Data.Volume);
+  AIni.WriteBool(SEC_AUDIO, KEY_VOLUME_LOCKED,   Data.Audio.VolumeLocked);
 
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_PREAMP_DB,       Round(Data.Audio.PreampDB));
-  FIniFile.WriteBool(SEC_AUDIO, KEY_ENABLE_SOFTCLIP,    Data.Audio.EnableSoftClipping);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_AUTO_HEADROOM,      Data.Audio.AutoHeadroom);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_HEADROOM_MERGED,    True);
+  AIni.WriteInteger(SEC_AUDIO, KEY_PREAMP_DB,       Round(Data.Audio.PreampDB));
+  AIni.WriteBool(SEC_AUDIO, KEY_ENABLE_SOFTCLIP,    Data.Audio.EnableSoftClipping);
+  AIni.WriteBool(SEC_AUDIO, KEY_AUTO_HEADROOM,      Data.Audio.AutoHeadroom);
+  AIni.WriteBool(SEC_AUDIO, KEY_HEADROOM_MERGED,    True);
 
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_QUAL,       Data.Audio.ResampleQuality);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_UPSAMPLE_PHASE,      Data.Audio.UpsamplePhase);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_DOWNSAMPLE_PHASE,    Data.Audio.DownsamplePhase);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_BYPASS_THRESHOLD,    Data.Audio.BypassThreshold);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_BANDWIDTH,  Data.Audio.ResampleBandWidthIndex);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_ANTI_ALIAS, Data.Audio.ResampleAntiAliasIndex);
+  AIni.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_QUAL,       Data.Audio.ResampleQuality);
+  AIni.WriteInteger(SEC_AUDIO, KEY_UPSAMPLE_PHASE,      Data.Audio.UpsamplePhase);
+  AIni.WriteInteger(SEC_AUDIO, KEY_DOWNSAMPLE_PHASE,    Data.Audio.DownsamplePhase);
+  AIni.WriteInteger(SEC_AUDIO, KEY_BYPASS_THRESHOLD,    Data.Audio.BypassThreshold);
+  AIni.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_BANDWIDTH,  Data.Audio.ResampleBandWidthIndex);
+  AIni.WriteInteger(SEC_AUDIO, KEY_RESAMPLE_ANTI_ALIAS, Data.Audio.ResampleAntiAliasIndex);
 
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TARGET_44, Data.Audio.TargetSampleRate44);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TARGET_48, Data.Audio.TargetSampleRate48);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_BUFFER_MS, Data.Audio.PCMBufferMs);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TARGET_44, Data.Audio.TargetSampleRate44);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TARGET_48, Data.Audio.TargetSampleRate48);
+  AIni.WriteInteger(SEC_AUDIO, KEY_BUFFER_MS, Data.Audio.PCMBufferMs);
 
-  FIniFile.WriteBool(SEC_AUDIO, KEY_DSD_DISABLE_RESAMPLE, Data.Audio.DisableResampleForDSD);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_DSD_BUFFER_MS,     Data.Audio.DSDBufferMs);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_DSD_GAIN,          Data.Audio.DsdToPcmGain);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_DSD_LOWPASS,          Data.Audio.DsdLowPassFilter);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_RG_MODE,           Data.Audio.ReplayGainMode);
+  AIni.WriteBool(SEC_AUDIO, KEY_DSD_DISABLE_RESAMPLE, Data.Audio.DisableResampleForDSD);
+  AIni.WriteInteger(SEC_AUDIO, KEY_DSD_BUFFER_MS,     Data.Audio.DSDBufferMs);
+  AIni.WriteInteger(SEC_AUDIO, KEY_DSD_GAIN,          Data.Audio.DsdToPcmGain);
+  AIni.WriteBool(SEC_AUDIO, KEY_DSD_LOWPASS,          Data.Audio.DsdLowPassFilter);
+  AIni.WriteInteger(SEC_AUDIO, KEY_RG_MODE,           Data.Audio.ReplayGainMode);
 
-  FIniFile.WriteBool(SEC_AUDIO, KEY_TONE_DIRECT,     Data.Audio.ToneDirect);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_BASS,    Data.Audio.ToneBassDB);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_MID,     Data.Audio.ToneMidDB);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_TREBLE,  Data.Audio.ToneTrebleDB);
+  AIni.WriteBool(SEC_AUDIO, KEY_TONE_DIRECT,     Data.Audio.ToneDirect);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_BASS,    Data.Audio.ToneBassDB);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_MID,     Data.Audio.ToneMidDB);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_TREBLE,  Data.Audio.ToneTrebleDB);
 
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_BASSHZ,   Data.Audio.ToneBassHz);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_MIDHZ,    Data.Audio.ToneMidHz);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_TREBLEHZ, Data.Audio.ToneTrebleHz);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMID,     Data.Audio.ToneLowMidDB);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMID,    Data.Audio.ToneHighMidDB);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMIDHZ,   Data.Audio.ToneLowMidHz);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMIDHZ,  Data.Audio.ToneHighMidHz);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMIDWIDTH,  Data.Audio.ToneLowMidWidth);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_MIDWIDTH,     Data.Audio.ToneMidWidth);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMIDWIDTH, Data.Audio.ToneHighMidWidth);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_BASSHZ,   Data.Audio.ToneBassHz);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_MIDHZ,    Data.Audio.ToneMidHz);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_TREBLEHZ, Data.Audio.ToneTrebleHz);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMID,     Data.Audio.ToneLowMidDB);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMID,    Data.Audio.ToneHighMidDB);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMIDHZ,   Data.Audio.ToneLowMidHz);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMIDHZ,  Data.Audio.ToneHighMidHz);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_LOWMIDWIDTH,  Data.Audio.ToneLowMidWidth);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_MIDWIDTH,     Data.Audio.ToneMidWidth);
+  AIni.WriteInteger(SEC_AUDIO, KEY_TONE_HIGHMIDWIDTH, Data.Audio.ToneHighMidWidth);
+  AIni.EraseSection(SEC_TONE_PRESETS);
   for I := 0 to High(Data.TonePresets) do
-    FIniFile.WriteString(SEC_TONE_PRESETS, KEY_TONE_PRESET + IntToStr(I + 1), TonePresetToText(Data.TonePresets[I]));
+    AIni.WriteString(SEC_TONE_PRESETS, KEY_TONE_PRESET + IntToStr(I + 1), TonePresetToText(Data.TonePresets[I]));
 
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_ACCORDION,       Data.AccordionEnabled);
-  FIniFile.WriteInteger(SEC_LIBRARY, KEY_DBL_CLICK,    Data.DoubleClickAction);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_LIB_TILES,       Data.LibraryTiles);
-  FIniFile.WriteInteger(SEC_LIBRARY, KEY_LIB_TILE_SIZE, Data.LibraryTileSize);
-  FIniFile.WriteInteger(SEC_LIBRARY, KEY_LIB_TILE_SORT, Data.LibraryTileSort);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_LIB_TILE_SORT_REV, Data.LibraryTileSortRev);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_AUTO_RESCAN,     Data.AutoRescanLibrary);
-  FIniFile.WriteBool(SEC_UI, KEY_DARK_MODE,            Data.DarkMode);
+  AIni.WriteBool(SEC_LIBRARY, KEY_ACCORDION,       Data.AccordionEnabled);
+  AIni.WriteInteger(SEC_LIBRARY, KEY_DBL_CLICK,    Data.DoubleClickAction);
+  AIni.WriteBool(SEC_LIBRARY, KEY_LIB_TILES,       Data.LibraryTiles);
+  AIni.WriteInteger(SEC_LIBRARY, KEY_LIB_TILE_SIZE, Data.LibraryTileSize);
+  AIni.WriteInteger(SEC_LIBRARY, KEY_LIB_TILE_SORT, Data.LibraryTileSort);
+  AIni.WriteBool(SEC_LIBRARY, KEY_LIB_TILE_SORT_REV, Data.LibraryTileSortRev);
+  AIni.WriteBool(SEC_LIBRARY, KEY_AUTO_RESCAN,     Data.AutoRescanLibrary);
+  AIni.WriteBool(SEC_UI, KEY_DARK_MODE,            Data.DarkMode);
 
-  FIniFile.WriteBool(SEC_UI, KEY_SHOW_LIB_ARTIST,      Data.ShowLibArtist);
-  FIniFile.WriteBool(SEC_UI, KEY_SHOW_LIB_COMPOSER,    Data.ShowLibComposer);
-  FIniFile.WriteBool(SEC_UI, KEY_SHOW_LIB_ALBUM,       Data.ShowLibAlbum);
-  FIniFile.WriteBool(SEC_UI, KEY_SHOW_LIB_GENRE,       Data.ShowLibGenre);
+  AIni.WriteBool(SEC_UI, KEY_SHOW_LIB_ARTIST,      Data.ShowLibArtist);
+  AIni.WriteBool(SEC_UI, KEY_SHOW_LIB_COMPOSER,    Data.ShowLibComposer);
+  AIni.WriteBool(SEC_UI, KEY_SHOW_LIB_ALBUM,       Data.ShowLibAlbum);
+  AIni.WriteBool(SEC_UI, KEY_SHOW_LIB_GENRE,       Data.ShowLibGenre);
 
-  FIniFile.WriteInteger(SEC_UI, KEY_GROUPING_MODE,     Data.DefaultGroupingMode);
-  FIniFile.WriteString(SEC_UI, KEY_HEADER_FORMAT,      Data.DefaultHeaderFormat);
-  FIniFile.WriteString(SEC_UI, KEY_TRACK_FORMAT,       Data.DefaultTrackFormat);
-  FIniFile.WriteBool(SEC_UI, KEY_CURSOR_FOLLOWS,       Data.CursorFollowsPlayback);
-  FIniFile.WriteBool(SEC_UI, KEY_STICKY_HEADERS,       Data.StickyHeaders);
-  FIniFile.WriteBool(SEC_UI, KEY_WORK_HEADINGS,        Data.WorkHeadings);
-  FIniFile.WriteBool(SEC_UI, KEY_COMPACT_ROWS,         Data.CompactRows);
+  AIni.WriteInteger(SEC_UI, KEY_GROUPING_MODE,     Data.DefaultGroupingMode);
+  AIni.WriteString(SEC_UI, KEY_HEADER_FORMAT,      Data.DefaultHeaderFormat);
+  AIni.WriteString(SEC_UI, KEY_TRACK_FORMAT,       Data.DefaultTrackFormat);
+  AIni.WriteBool(SEC_UI, KEY_CURSOR_FOLLOWS,       Data.CursorFollowsPlayback);
+  AIni.WriteBool(SEC_UI, KEY_STICKY_HEADERS,       Data.StickyHeaders);
+  AIni.WriteBool(SEC_UI, KEY_WORK_HEADINGS,        Data.WorkHeadings);
+  AIni.WriteBool(SEC_UI, KEY_COMPACT_ROWS,         Data.CompactRows);
 
-  FIniFile.WriteBool(SEC_UI, KEY_SHOWPEAKMETER,        Data.ShowPeakMeter);
+  AIni.WriteBool(SEC_UI, KEY_SHOWPEAKMETER,        Data.ShowPeakMeter);
   // The key the user entered (empty = none, see Load)
-  FIniFile.WriteString(SEC_ADVANCED, KEY_LASTFM_API_KEY, Data.LastFmApiKey);
-  FIniFile.WriteBool(SEC_ADVANCED, KEY_CHECK_UPDATES, Data.CheckUpdatesAtStart);
-  FIniFile.WriteString(SEC_ADVANCED, KEY_SKIPPED_VERSION, Data.SkippedVersion);
+  AIni.WriteString(SEC_ADVANCED, KEY_LASTFM_API_KEY, Data.LastFmApiKey);
+  AIni.WriteBool(SEC_ADVANCED, KEY_CHECK_UPDATES, Data.CheckUpdatesAtStart);
+  AIni.WriteString(SEC_ADVANCED, KEY_SKIPPED_VERSION, Data.SkippedVersion);
+  AIni.WriteBool(SEC_REMOTE, KEY_REMOTE_ENABLED, Data.RemoteEnabled);
+  AIni.WriteInteger(SEC_REMOTE, KEY_REMOTE_PORT, Data.RemotePort);
+  AIni.WriteString(SEC_REMOTE, KEY_REMOTE_CODE, Data.RemoteCode);
+  { the devices as a whole: a device that was removed leaves no key behind }
+  AIni.EraseSection(SEC_REMOTE_DEVICES);
+  Devs := TStringList.Create;
+  try
+    Devs.Text := Data.RemoteDevices;
+    for I := 0 to Devs.Count - 1 do
+      if (I < REMOTE_DEVICES_MAX) and (Devs[I] <> '') then
+        AIni.WriteString(SEC_REMOTE_DEVICES, KEY_REMOTE_DEVICE + IntToStr(I + 1), Devs[I]);
+  finally
+    Devs.Free;
+  end;
 
-  FIniFile.WriteBool(SEC_AUDIO, KEY_USE_HIGHRES_TIMER, Data.Audio.UseHighResTimer);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_OPTIMIZE_AFFINITY, Data.Audio.OptimizeAffinity);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_ENABLE_MMCSS,      Data.Audio.EnableMMCSS);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_KEEP_DRIVES_AWAKE, Data.Audio.KeepDrivesAwake);
+  AIni.WriteBool(SEC_AUDIO, KEY_USE_HIGHRES_TIMER, Data.Audio.UseHighResTimer);
+  AIni.WriteBool(SEC_AUDIO, KEY_OPTIMIZE_AFFINITY, Data.Audio.OptimizeAffinity);
+  AIni.WriteBool(SEC_AUDIO, KEY_ENABLE_MMCSS,      Data.Audio.EnableMMCSS);
+  AIni.WriteBool(SEC_AUDIO, KEY_KEEP_DRIVES_AWAKE, Data.Audio.KeepDrivesAwake);
 
-  FIniFile.WriteInteger(SEC_UI, KEY_THEME_MODE,    Data.ThemeMode);
-  FIniFile.WriteInteger(SEC_UI, KEY_ACCENT,         Data.Accent);
-  FIniFile.WriteInteger(SEC_UI, KEY_UI_FONT_SIZE,   Data.UIFontSize);
-  FIniFile.WriteBool(SEC_UI, KEY_ANIMATIONS,        Data.Animations);
-  FIniFile.WriteBool(SEC_UI, KEY_GPU_PAINT,         Data.GpuPaint);
-  FIniFile.WriteBool(SEC_AUDIO, KEY_MUTED,          Data.Muted);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_SHUFFLE,     Data.ShuffleMode);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_REPEAT,      Data.RepeatMode);
-  FIniFile.WriteInteger(SEC_AUDIO, KEY_OUTPUT_API,  Data.OutputApi);
-  FIniFile.WriteString(SEC_AUDIO, KEY_ASIO_DRIVER,  Data.AsioDriverID);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_READ_CUE_FILES, Data.ReadCueFiles);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, Data.CueEmbeddedChecked);
-  FIniFile.WriteInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, Data.CueCodePage);
-  FIniFile.WriteBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, Data.CueCodePagesChecked);
-  FIniFile.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
-  FIniFile.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
-  FIniFile.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);
+  AIni.WriteInteger(SEC_UI, KEY_THEME_MODE,    Data.ThemeMode);
+  AIni.WriteInteger(SEC_UI, KEY_ACCENT,         Data.Accent);
+  AIni.WriteInteger(SEC_UI, KEY_UI_FONT_SIZE,   Data.UIFontSize);
+  AIni.WriteBool(SEC_UI, KEY_ANIMATIONS,        Data.Animations);
+  AIni.WriteBool(SEC_UI, KEY_GPU_PAINT,         Data.GpuPaint);
+  AIni.WriteBool(SEC_AUDIO, KEY_MUTED,          Data.Muted);
+  AIni.WriteInteger(SEC_AUDIO, KEY_SHUFFLE,     Data.ShuffleMode);
+  AIni.WriteInteger(SEC_AUDIO, KEY_REPEAT,      Data.RepeatMode);
+  AIni.WriteInteger(SEC_AUDIO, KEY_OUTPUT_API,  Data.OutputApi);
+  AIni.WriteString(SEC_AUDIO, KEY_ASIO_DRIVER,  Data.AsioDriverID);
+  AIni.WriteBool(SEC_LIBRARY, KEY_WATCH_FOLDERS, Data.WatchFolders);
+  AIni.WriteBool(SEC_LIBRARY, KEY_READ_CUE_FILES, Data.ReadCueFiles);
+  AIni.WriteBool(SEC_LIBRARY, KEY_CUE_EMBEDDED_CHECKED, Data.CueEmbeddedChecked);
+  AIni.WriteInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, Data.CueCodePage);
+  AIni.WriteBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, Data.CueCodePagesChecked);
+  AIni.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
+  AIni.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
+  AIni.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);
   { no longer stored: the keys of a settings file that has them are taken out }
-  FIniFile.DeleteKey(SEC_UI, KEY_PREFS_PAGE);
-  FIniFile.DeleteKey(SEC_UI, KEY_PREFS_CARDS);
-  FIniFile.WriteString(SEC_UI, KEY_LAST_ADD_DIR,    Data.LastAddDir);
+  AIni.DeleteKey(SEC_UI, KEY_PREFS_PAGE);
+  AIni.DeleteKey(SEC_UI, KEY_PREFS_CARDS);
+  AIni.WriteString(SEC_UI, KEY_LAST_ADD_DIR,    Data.LastAddDir);
+end;
+
+{ The values as WriteValues writes them, as one text: what a save would put
+  into the file for the settings as they are now. Data is left as it is. }
+function TAppSettings.ValuesText: string;
+var
+  Scratch : TMemIniFile;
+  Lines   : TStringList;
+  Kept    : TAppSettingsData;
+begin
+  Kept    := Data;
+  Scratch := TMemIniFile.Create('');
+  Lines   := TStringList.Create;
+  try
+    SanitizeValues;
+    WriteValues(Scratch);
+    Scratch.GetStrings(Lines);
+    Result := Lines.Text;
+  finally
+    Data := Kept;
+    Lines.Free;
+    Scratch.Free;
+  end;
+end;
+
+{ What was read is remembered: the text to compare later settings with, and -
+  for a file that a later build has written - the file's own values and the
+  values this build makes of them (KeepNewerValues). }
+procedure TAppSettings.NoteLoaded;
+var
+  Lines: TStringList;
+begin
+  FreeAndNil(FLoaded);
+  FreeAndNil(FBaseline);
+  FFileBuild := FIniFile.ReadInteger(SEC_MAIN, KEY_SETTINGS_BUILD, 0);
+  FFromNewer := FFileBuild > SettingsWriterBuild;
+  if FFromNewer then
+  begin
+    FLoaded := TMemIniFile.Create('');
+    Lines := TStringList.Create;
+    try
+      FIniFile.GetStrings(Lines);
+      FLoaded.SetStrings(Lines);
+    finally
+      Lines.Free;
+    end;
+    FBaseline := TMemIniFile.Create('');
+    WriteValues(FBaseline);
+  end;
+  FSavedText := ValuesText;
+  FSeenText  := FSavedText;
+end;
+
+{ A file of a later build can hold values this build does not take - a choice
+  it does not have yet - and reading has put them to a default. Such a value
+  goes back into the file as it was read, unless it was changed since. }
+procedure TAppSettings.KeepNewerValues;
+var
+  Secs, Keys : TStringList;
+  I, J       : Integer;
+  WasRead, Made : string;
+begin
+  Secs := TStringList.Create;
+  Keys := TStringList.Create;
+  try
+    FLoaded.ReadSections(Secs);
+    for I := 0 to Secs.Count - 1 do
+    begin
+      FLoaded.ReadSection(Secs[I], Keys);
+      for J := 0 to Keys.Count - 1 do
+      begin
+        WasRead := FLoaded.ReadString(Secs[I], Keys[J], '');
+        Made    := FBaseline.ReadString(Secs[I], Keys[J], '');
+        if (WasRead <> Made) and (FIniFile.ReadString(Secs[I], Keys[J], '') = Made) then
+          FIniFile.WriteString(Secs[I], Keys[J], WasRead);
+      end;
+    end;
+  finally
+    Keys.Free;
+    Secs.Free;
+  end;
+end;
+
+{ AKey = AValue as the first key of the file: every section and key is taken
+  out and put back behind it, in the order they had }
+procedure PutKeyFirst(AIni: TMemIniFile; const ASection, AKey, AValue: string);
+var
+  Secs, Keys, All : TStringList;
+  I, J, P1, P2    : Integer;
+  S               : string;
+begin
+  Secs := TStringList.Create;
+  Keys := TStringList.Create;
+  All  := TStringList.Create;
+  try
+    AIni.ReadSections(Secs);
+    for I := 0 to Secs.Count - 1 do
+    begin
+      AIni.ReadSection(Secs[I], Keys);
+      for J := 0 to Keys.Count - 1 do
+        if Keys[J] <> '' then
+          All.Add(Secs[I] + #1 + Keys[J] + #1 + AIni.ReadString(Secs[I], Keys[J], ''));
+    end;
+    AIni.Clear;
+    AIni.WriteString(ASection, AKey, AValue);
+    for I := 0 to All.Count - 1 do
+    begin
+      S  := All[I];
+      P1 := Pos(#1, S);
+      P2 := PosEx(#1, S, P1 + 1);
+      AIni.WriteString(Copy(S, 1, P1 - 1), Copy(S, P1 + 1, P2 - P1 - 1), Copy(S, P2 + 1, MaxInt));
+    end;
+  finally
+    All.Free;
+    Keys.Free;
+    Secs.Free;
+  end;
+end;
+
+function TAppSettings.SaveValues: Boolean;
+var
+  Text: string;
+begin
+  { a file another program held at the start was not read: nothing is
+    written over it }
+  if FInUse then
+    Exit(True);
+
+  { nothing out of range is ever written (the same checks as after loading) }
+  SanitizeValues;
+  Text := ValuesText;
+
+  { the key that says "this file ends with its end marker" comes first, so
+    that a file cut off anywhere behind it is known as cut off }
+  if not FIniFile.ValueExists(SEC_MAIN, KEY_SETTINGS_BUILD) then
+    PutKeyFirst(FIniFile, SEC_MAIN, KEY_SETTINGS_BUILD, '0');
+  FIniFile.WriteInteger(SEC_MAIN, KEY_SETTINGS_BUILD, Max(FFileBuild, SettingsWriterBuild));
+  WriteValues(FIniFile);
+  if FFromNewer then
+    KeepNewerValues;
+  { the end marker is the last section of the file }
+  FIniFile.EraseSection(SEC_END);
+  FIniFile.WriteInteger(SEC_END, KEY_END_COMPLETE, 1);
 
   Result := AtomicSaveIniFile;
+  if Result then
+  begin
+    FSavedText := Text;
+    FSeenText  := Text;
+  end;
+end;
+
+function TAppSettings.ChangedSinceSave: Boolean;
+begin
+  Result := (not FInUse) and (ValuesText <> FSavedText);
+end;
+
+function TAppSettings.SaveWhenSettled: Boolean;
+var
+  Text: string;
+begin
+  Result := False;
+  if FInUse or FSaveFailed then
+    Exit;
+  Text := ValuesText;
+  if Text = FSavedText then
+  begin
+    FSeenText := Text;
+    Exit;
+  end;
+  if Text <> FSeenText then
+  begin
+    // still changing: the next call sees whether it has come to rest
+    FSeenText := Text;
+    Exit;
+  end;
+  Result := SaveValues;
+end;
+
+function OwnBuildNumber: Integer;
+var
+  V: TVersionNumbers;
+begin
+  if ParseVersion(GetAppVersion, V) then
+    Result := V[3]
+  else
+    Result := 0;
 end;
 
 initialization
+  SettingsWriterBuild := OwnBuildNumber;
   AppSettings := TAppSettings.Create;
 
 end.

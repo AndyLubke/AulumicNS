@@ -38,7 +38,7 @@ uses
   TestPlaylistStore, TestReplayGainScan, TestReplayGainThread, TestMetadataCustodian, TestDemoLibrary,
   TestOutputRing, TestDsdToPcm, TestHangWatch, TestVolumePopup, TestLongPaths, TestToneControl, TestPlaylistPane, TestLibraryTiles,
   TestImageLimit, TestImageFormats, TestHeadroom, TestTextTags, TestTagRoundTrip, TestInputBlock, TestSettings, TestDataFolder,TestMetaNames, TestTonePresets,
-  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock;
+  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock, TestLog, TestMonitorDpi, TestRemote;
 
 var
   Runner: TTestRunner;

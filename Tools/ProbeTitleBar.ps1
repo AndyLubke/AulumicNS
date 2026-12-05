@@ -24,6 +24,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   public static void ClickChild(IntPtr top, int x, int y) { POINT p; p.X = x; p.Y = y; ScreenToClient(top, ref p); IntPtr c = ChildWindowFromPointEx(top, p, 1); POINT q; q.X = x; q.Y = y; ScreenToClient(c, ref q); IntPtr lp = (IntPtr)(((q.Y & 0xFFFF) << 16) | (q.X & 0xFFFF)); PostMessage(c, 0x200, IntPtr.Zero, lp); PostMessage(c, 0x201, (IntPtr)1, lp); PostMessage(c, 0x202, IntPtr.Zero, lp); }
   public static void ClickNcMax(IntPtr top, int x, int y) { IntPtr lp = (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF)); PostMessage(top, 0xA1, (IntPtr)9, lp); PostMessage(top, 0xA2, (IntPtr)9, lp); }
   [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
@@ -47,7 +49,7 @@ $names = @{ -1='TRANSPARENT'; 1='CLIENT'; 2='CAPTION'; 3='SYSMENU'; 8='MINBUTTON
 $p = Start-Process -FilePath $Exe -PassThru
 $h = [IntPtr]::Zero
 for ($i = 0; $i -lt 50 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $p.Refresh(); $h = $p.MainWindowHandle }
-if ($h -eq [IntPtr]::Zero) { "no main window"; $p.Kill(); exit 1 }
+if ($h -eq [IntPtr]::Zero) { "no main window (is AulumicNS already running? the start is handed over to it)"; exit 1 }
 Start-Sleep -Milliseconds 800
 $fail = 0
 function Check([string]$what, [int]$x, [int]$y, [int]$expect) {
@@ -103,18 +105,30 @@ function Btn([string]$which) {
   $o = New-Object W+POINT; [void][W]::ClientToScreen($h, [ref]$o)
   $k = [W]::GetDpiForWindow($h) / 96.0
   $y = $o.Y + [int](17 * $k); $right = $o.X + $cr.R
+  # A posted click on a button of the bar needs the real pointer on that button: the posted
+  # "mouse moved" makes the program ask Windows for the leave message, and with the pointer
+  # elsewhere that message comes at once and can take the press back before the release.
+  $was = New-Object W+POINT; [void][W]::GetCursorPos([ref]$was)
   switch ($which) {
-    'min' { [W]::ClickChild($h, $right - [int](46 * 2.5 * $k), $y) }
+    'min' { $x = $right - [int](46 * 2.5 * $k); [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 200; [W]::ClickChild($h, $x, $y) }
     'max' { [W]::ClickNcMax($h, $right - [int](46 * 1.5 * $k), $y) }
-    'close' { [W]::ClickChild($h, $right - [int](23 * $k), $y) }
+    'close' { $x = $right - [int](23 * $k); [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 200; [W]::ClickChild($h, $x, $y) }
   }
   Start-Sleep -Milliseconds 700
+  [void][W]::SetCursorPos($was.X, $was.Y)
 }
 Btn 'max'; if ([W]::IsZoomed($h)) { "ok   maximize button maximizes" } else { $fail++; "FAIL maximize button" }
 Btn 'max'; if (-not [W]::IsZoomed($h)) { "ok   restore button restores" } else { $fail++; "FAIL restore button" }
 Btn 'min'; if ([W]::IsIconic($h)) { "ok   minimize button minimizes" } else { $fail++; "FAIL minimize button" }
 [void][W]::ShowWindow($h, 9); Start-Sleep -Milliseconds 700
 Btn 'close'
-if (-not $p.WaitForExit(15000)) { $p.Kill(); "killed" } else { "closed, exit code $($p.ExitCode)" }
+# a test process is never killed from here: a click that did not close it is a failure, and the
+# window is then asked to close the ordinary way
+if ($p.WaitForExit(15000)) { "ok   close button closes, exit code $($p.ExitCode)" }
+else {
+  $fail++; "FAIL close button"
+  [void]$p.CloseMainWindow()
+  if ($p.WaitForExit(30000)) { "closed on request, exit code $($p.ExitCode)" } else { "STILL RUNNING: close AulumicNS by hand" }
+}
 "failures: $fail"
 exit $fail

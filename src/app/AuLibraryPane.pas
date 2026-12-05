@@ -253,7 +253,7 @@ begin
   Tree.RowMenu := True;
   Tree.OnExpanding := @TreeExpanding;
   Tree.EmptyText := LIB_EMPTY_TEXT;
-  FSearchTimer := TTimer.Create(Self);
+  FSearchTimer := TAuTimer.Create(Self);
   FSearchTimer.Enabled := False;
   FSearchTimer.Interval := LIB_SEARCH_DELAY_MS;
   FSearchTimer.OnTimer := @SearchTimer;
@@ -347,6 +347,7 @@ end;
 { the scroll positions of the last run: once the window has its size }
 procedure TLibraryPane.ScrollLater(Data: PtrInt);
 begin
+  UseDpiOf(Self);
   if FWantTopRow > 0 then Tree.TopRow := FWantTopRow;
   if FTileMode and (FWantTileScroll > 0) then
     Tiles.Grid.RestoreState(nil, -1, S(FWantTileScroll));

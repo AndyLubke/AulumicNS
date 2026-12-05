@@ -56,6 +56,7 @@ type
     FPacketSize: array of Cardinal;
     FTotalFrames: Int64;
     FEditStart: Int64;
+    FEditSlack: Int64;
     FEditFrames: Int64;
     FTags: TMp4Tags;
     FTagBoxes: array of TBytes;
@@ -94,6 +95,10 @@ type
     // list) and how long it is (0 = not said)
     property EditStart: Int64 read FEditStart;
     property EditFrames: Int64 read FEditFrames;
+    // How much longer than EditFrames the part may be in truth: the file
+    // keeps the length in its own time scale, and when that is coarser than
+    // the track's (thousandths of a second), the length is rounded
+    property EditSlack: Int64 read FEditSlack;
     property TimeScale: Cardinal read FTimeScale;
     property Tags: TMp4Tags read FTags;
     // The entries of the tag list as they stand in the file, each with its
@@ -258,7 +263,9 @@ begin
       end
       else if Size = 0 then
         Size := FFileSize - Pos;
-      if (Size < Body - Pos) or (Pos + Size > FFileSize) then
+      // compared without adding: a size near the top of the 64-bit range
+      // added to the place would wrap
+      if (Size < Body - Pos) or (Size > FFileSize - Pos) then
         raise EMp4Error.Create('MP4: a box runs out of the file');
       if (Pos = 0) and (T <> 'ftyp') then
         raise EMp4Error.Create('Not an MP4 file');
@@ -343,6 +350,7 @@ begin
   // time scale of the whole file)
   FEditStart  := -1;
   FEditFrames := 0;
+  FEditSlack  := 0;
   if ADone and FindBox(ABody, AEnd, 'edts', EdB, EdE) and FindBox(EdB, EdE, 'elst', B, E) and (E - B >= 8) then
   begin
     MovieScale := 0;
@@ -378,8 +386,14 @@ begin
       if Media >= 0 then
       begin
         FEditStart := Media;
-        if (MovieScale > 0) and (Seg > 0) and (FTimeScale > 0) then
+        // a length too large to be counted in the track's scale is not a length
+        if (MovieScale > 0) and (Seg > 0) and (FTimeScale > 0) and
+           (Seg <= (High(Int64) - MovieScale) div FTimeScale) then
+        begin
           FEditFrames := (Seg * FTimeScale + MovieScale div 2) div MovieScale;
+          if MovieScale <> FTimeScale then
+            FEditSlack := (Int64(FTimeScale) + MovieScale - 1) div MovieScale + 1;
+        end;
         Break;
       end;
       Inc(I);
@@ -431,7 +445,7 @@ var
   B, E, SzB, SzE, ScB, ScE, CoB, CoE, P: Int64;
   Count, Uniform, I, ChunkCount, Entries, K, PerChunk, NextFirst, Chunk, S, N: Cardinal;
   Wide: Boolean;
-  Offset: Int64;
+  Offset, Packets, Each: Int64;
 begin
   if FindBox(ABody, AEnd, 'stsd', B, E) then
     ReadDescription(B, E);
@@ -445,7 +459,19 @@ begin
     Entries := BE32(B + 4);
     if Int64(Entries) * 8 <= E - B - 8 then
       for I := 1 to Entries do
-        Inc(FTotalFrames, Int64(BE32(B + 8 + Int64(I - 1) * 8)) * BE32(B + 12 + Int64(I - 1) * 8));
+      begin
+        // so many packets of so many frames each; numbers whose product or
+        // sum would not fit come from a damaged table, which gives no length
+        Packets := BE32(B + 8 + Int64(I - 1) * 8);
+        Each    := BE32(B + 12 + Int64(I - 1) * 8);
+        if (FTotalFrames > High(Int64) div 2) or
+           ((Each > 0) and (Packets > (High(Int64) div 2) div Each)) then
+        begin
+          FTotalFrames := 0;
+          Break;
+        end;
+        Inc(FTotalFrames, Packets * Each);
+      end;
   end;
 
   // The size of every packet
@@ -507,7 +533,9 @@ begin
     begin
       if S >= Count then
         Break;
-      if (Offset < 0) or (Offset + FPacketSize[S] > FFileSize) then
+      // compared without adding: a position near the top of the 64-bit
+      // range plus the size would wrap
+      if (Offset < 0) or (Offset > FFileSize) or (FPacketSize[S] > FFileSize - Offset) then
         raise EMp4Error.Create('MP4: a packet lies outside the file');
       FPacketOffset[S] := Offset;
       Inc(Offset, FPacketSize[S]);

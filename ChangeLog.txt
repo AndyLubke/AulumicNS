@@ -6,6 +6,133 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.28 (5 December 2026)
+-------------------------------------------------------------------------------
+
+General
+  - Settings changed while Aulumic runs (tone presets, the output device, the
+    theme, the size of the panes) are now saved a few seconds later, not only
+    at closing. Before, a crash or a power cut lost them.
+  - Fixed: a settings file that was cut off by a crash could be read as if it
+    were complete, and the settings went back to their defaults. The backup
+    of the settings is now used instead.
+  - From this version on, an earlier version that runs on the same data keeps
+    the settings of a later one that it does not know.
+  - Fixed: Aulumic did not start while another program was using its settings
+    file. It now says so, with the choices Try again and Quit.
+  - Preferences > Library: Scan now and Repair now ask first when a folder
+    was removed from the list. Before, the folder and its tracks left the
+    library at once, also when Preferences was then closed with Cancel.
+  - The log of a session in which an error was logged is now kept in a file
+    of its own in the Data folder (the newest ten stay). Before, the next
+    saved log replaced it.
+  - Some stability improvements in Artist Info and the check for a new
+    version.
+  - Fixed: the full screen view could leave the Windows taskbar on top of
+    it the first time it was opened.
+  - Some improvements for screens with different scaling: windows and notes
+    that open on a screen with another scaling than the main window's keep
+    their size and stay on that screen.
+  - The size of the main window now follows a scaling of Windows that was
+    changed since the last start.
+  - Preferences is tidied up: every setting now has a short description of
+    about one line; the details are in the help.
+  - Preferences now has a Network page with the check for updates and the
+    Last.fm API key. They were in a card of the System page.
+  - Always save the log (System page) and Tracks at the same time (Volume
+    page) are now plain settings, no longer inside a card.
+  - Preferences now has a help button (a question mark) in its title bar. It
+    opens the help at the page shown; F1 does the same.
+
+Remote control
+  - Aulumic can now be controlled from a phone, a tablet or another computer
+    on the home network, in its web browser; nothing is installed on it.
+    The remote control is off until it is switched on in Preferences >
+    Network, which shows the address as text and as a QR code, and a code
+    that each new device asks for once. Connected devices are listed there
+    and can be removed.
+  - Playing: cover, title, artist and album, the state of the signal path,
+    rating and favourite, the position, previous / play / next and the
+    volume.
+  - Queue: the tracks of the playlist that plays, in the order they play,
+    with Played, Playing and Next. A track can be played from there or
+    removed from that playlist.
+  - Library: the albums as tiles with their covers, or the library level by
+    level as in the library tree, with a search and the orders of the tiles.
+    An album, a track or an artist, genre or folder can be played now,
+    played next or added to the queue.
+  - Playlists: the playlists and auto-playlists with their tracks, in the
+    same order as in Aulumic. A playlist plays from any of its tracks.
+  - Settings: the Tone Control on or off and its presets, ReplayGain,
+    shuffle, repeat and Stop after current track.
+  - The page arranges itself for a phone or tablet, upright or on its side,
+    and for a computer's browser. It follows the device's dark or light
+    setting, or a theme and accent colour chosen for that device. Every
+    connected device shows the same state.
+  - Full screen: a button beside the Settings tab hides the browser's bars
+    on a phone or tablet.
+  - The album tiles are made larger or smaller with two fingers, or on a
+    computer with two buttons above the tiles or Ctrl and the mouse wheel;
+    each device keeps its own size.
+  - On a large screen the page uses the whole window.
+  - The Queue and Library tabs now have Select: several tracks of the
+    queue can be removed at once, and several albums, artists, folders or
+    tracks of the library played or added at once.
+  - Select now has All and None: every row of a list is ticked at once,
+    however long the list is, and rows can then be unticked.
+  - The Library tab has an arrow that goes one level up, and a tap on the
+    tab itself goes back to the top of the library.
+  - A tap on the Queue tab's heading brings the playing track into view.
+  - The Settings tab names the version of Aulumic it is connected to.
+  - The Playing tab says what is done to a processed track, as the main
+    window's rate line does ("DSD to PCM: 705.6 kHz").
+  - The help has a new topic, Remote control.
+
+Library
+  - A file that is found under another path (its folder was renamed or moved,
+    or the music is on a drive with another letter) now keeps its date
+    added. Before, it counted as added on the day of the scan.
+  - Fixed: Repair removed a track from the library when another program was
+    using its file at that moment.
+  - Fixed: an album thumbnail that a power cut had damaged stayed without
+    its cover until Repair. It is now made again by a scan.
+  - A scan now removes the thumbnails of albums that are no longer in the
+    library. Before, the thumbnail cache only grew.
+
+Playback
+  - Fixed: after tags or ReplayGain values were written to the album that
+    plays, the next track change could have a short gap.
+  - Fixed: the answer in the window "Sample rate not supported" was undone
+    when Preferences was open at that moment and then closed with OK.
+  - Some stability improvements while tags are written or cue files are read
+    in the background.
+  - Fixed: a jump to another position made in the last moment of a track
+    could be carried out in the next track. It is now dropped.
+  - Fixed: stepping quickly through tracks, or Stop right after Play, could
+    play a short blip of a track that was already left.
+  - ASIO: a driver that does not answer when the device is opened is now
+    reported at once and no longer asked again several times.
+  - WASAPI: improved how the buffer size is set for devices that ask for a
+    size of their own.
+
+File formats
+  - WAV and AIFF files with more than two channels are now mixed to stereo
+    by what the file says its channels are. Before, only the number of
+    channels counted: in a file with front left, front right, centre and
+    LFE, for example, the centre was heard on the left only.
+  - Fixed: an MP3 file made with error protection began with a short silence
+    and was not gapless.
+  - Fixed: in MP3 files with a very low bit rate, a short silence could
+    follow a jump to another position, and the start of a cue track.
+  - Fixed: the last hundredth of a second of some edited MP3 files was not
+    played.
+  - Apple Lossless files that were cut without converting them now begin and
+    end where the file says.
+  - Fixed: in a FLAC file whose seek table belongs to another file (some
+    cutting tools leave it), a jump could land a few seconds late.
+  - Some stability improvements for damaged M4A files.
+
+
 Version 1.1.0.27 (3 December 2026)
 -------------------------------------------------------------------------------
 

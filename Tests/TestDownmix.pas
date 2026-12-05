@@ -39,6 +39,10 @@ type
     procedure SeekContinuesAtTheTarget;
     procedure TheFactoryMixesDownOnlyAboveTwoChannels;
     procedure TheFactoryPutsTheResamplerBehindTheMix;
+    procedure TheChannelMaskOfAWavFileDecidesTheMix;
+    procedure AWavMaskThatDoesNotFitTheCountIsLeftOut;
+    procedure TheChanChunkOfAnAiffFileDecidesTheMix;
+    procedure AnAiffFileWithoutAUsableChanChunkGoesByTheCount;
   end;
 
   TTestPlaybackDownmix = class(TPlaybackTestBase)
@@ -398,6 +402,259 @@ begin
   finally
     S.Free;
   end;
+end;
+
+{ Files that say what their channels are }
+
+const
+  LAYOUT_FRAMES = 64;
+  LAYOUT_VALUE  = 10000;
+
+procedure AddBytes(var AData: TBytes; const ABytes: array of Byte);
+var
+  N, I: Integer;
+begin
+  N := Length(AData);
+  SetLength(AData, N + Length(ABytes));
+  for I := 0 to High(ABytes) do
+    AData[N + I] := ABytes[I];
+end;
+
+procedure AddLE32(var AData: TBytes; AValue: Cardinal);
+begin
+  AddBytes(AData, [Byte(AValue), Byte(AValue shr 8), Byte(AValue shr 16), Byte(AValue shr 24)]);
+end;
+
+procedure AddBE32(var AData: TBytes; AValue: Cardinal);
+begin
+  AddBytes(AData, [Byte(AValue shr 24), Byte(AValue shr 16), Byte(AValue shr 8), Byte(AValue)]);
+end;
+
+procedure AddText(var AData: TBytes; const AText: AnsiString);
+var
+  I: Integer;
+begin
+  for I := 1 to Length(AText) do
+    AddBytes(AData, [Byte(AText[I])]);
+end;
+
+// A 16-bit WAV file in the extensible form with AMask as its channel mask:
+// LAYOUT_FRAMES frames, LAYOUT_VALUE in channel ALoud and silence in the others
+procedure WriteMaskWav(const APath: string; AChannels: Integer; AMask: Cardinal; ALoud: Integer);
+var
+  D: TBytes;
+  F, C, V: Integer;
+begin
+  D := nil;
+  AddText(D, 'RIFF');
+  AddLE32(D, 4 + 8 + 40 + 8 + LAYOUT_FRAMES * AChannels * 2);
+  AddText(D, 'WAVEfmt ');
+  AddLE32(D, 40);
+  AddBytes(D, [$FE, $FF, Byte(AChannels), 0]);
+  AddLE32(D, 44100);
+  AddLE32(D, 44100 * AChannels * 2);
+  AddBytes(D, [Byte(AChannels * 2), 0, 16, 0, 22, 0, 16, 0]);
+  AddLE32(D, AMask);
+  AddBytes(D, [1, 0, 0, 0, 0, 0, $10, 0, $80, 0, 0, $AA, 0, $38, $9B, $71]);
+  AddText(D, 'data');
+  AddLE32(D, LAYOUT_FRAMES * AChannels * 2);
+  for F := 1 to LAYOUT_FRAMES do
+    for C := 0 to AChannels - 1 do
+    begin
+      if C = ALoud then V := LAYOUT_VALUE else V := 0;
+      AddBytes(D, [Byte(V), Byte(V shr 8)]);
+    end;
+  WriteFileBytes(APath, D);
+end;
+
+// The same sound as a 16-bit AIFF file. AChan: the data of its CHAN chunk
+// (nil: no such chunk)
+procedure WriteChanAiff(const APath: string; AChannels: Integer; const AChan: TBytes; ALoud: Integer);
+var
+  D, Body: TBytes;
+  F, C, V: Integer;
+begin
+  Body := nil;
+  AddText(Body, 'AIFFCOMM');
+  AddBE32(Body, 18);
+  AddBytes(Body, [0, Byte(AChannels)]);
+  AddBE32(Body, LAYOUT_FRAMES);
+  AddBytes(Body, [0, 16, $40, $0E, $AC, $44, 0, 0, 0, 0, 0, 0]);   // 16 bit, 44100 Hz
+  if Length(AChan) > 0 then
+  begin
+    AddText(Body, 'CHAN');
+    AddBE32(Body, Length(AChan));
+    AddBytes(Body, AChan);
+  end;
+  AddText(Body, 'SSND');
+  AddBE32(Body, 8 + LAYOUT_FRAMES * AChannels * 2);
+  AddBE32(Body, 0);
+  AddBE32(Body, 0);
+  for F := 1 to LAYOUT_FRAMES do
+    for C := 0 to AChannels - 1 do
+    begin
+      if C = ALoud then V := LAYOUT_VALUE else V := 0;
+      AddBytes(Body, [Byte(V shr 8), Byte(V)]);
+    end;
+  D := nil;
+  AddText(D, 'FORM');
+  AddBE32(D, Length(Body));
+  AddBytes(D, Body);
+  WriteFileBytes(APath, D);
+end;
+
+// A CHAN chunk: the layout tag, the channel bitmap and one label per channel
+function ChanData(ATag, ABitmap: Cardinal; const ALabels: array of Cardinal): TBytes;
+var
+  I: Integer;
+begin
+  Result := nil;
+  AddBE32(Result, ATag);
+  AddBE32(Result, ABitmap);
+  AddBE32(Result, Length(ALabels));
+  for I := 0 to High(ALabels) do
+  begin
+    AddBE32(Result, ALabels[I]);
+    AddBE32(Result, 0);                // flags
+    AddBE32(Result, 0);                // three coordinates
+    AddBE32(Result, 0);
+    AddBE32(Result, 0);
+  end;
+end;
+
+// What the loud channel of such a file comes out as, as its weights (left,
+// right) times the largest sum of the mix
+procedure CheckLoud(ATest: TTestCase; const AWhat, APath: string; AWeightL, AWeightR, ANorm: Double);
+var
+  S: TAudioSource;
+  D: TBytes;
+  WantL, WantR: Integer;
+begin
+  if LowerCase(ExtractFileExt(APath)) = '.aiff' then
+    S := TDownmixSource.Create(TAiffSource.Create(APath))
+  else
+    S := TDownmixSource.Create(TWavSource.Create(APath));
+  try
+    D := ReadAll(S, 4096);
+    ATest.AssertEquals(AWhat + ': all frames', LAYOUT_FRAMES * 8, Length(D));
+    ATest.AssertEquals(AWhat + ': the largest sum', ANorm, TDownmixSource(S).MakeupGain, 1e-12);
+    WantL := Round(LAYOUT_VALUE * 65536.0 * AWeightL / ANorm);
+    WantR := Round(LAYOUT_VALUE * 65536.0 * AWeightR / ANorm);
+    ATest.AssertEquals(AWhat + ': left', WantL, Int32At(D, 20));
+    ATest.AssertEquals(AWhat + ': right', WantR, Int32At(D, 21));
+  finally
+    S.Free;
+  end;
+end;
+
+procedure TTestDownmix.TheChannelMaskOfAWavFileDecidesTheMix;
+const
+  REAR = 0.5;
+var
+  L, R, UL, UR: TDownmixWeights;
+  N, UN: Double;
+  I, K: Integer;
+const
+  USUAL: array[0..7, 0..1] of Cardinal = ((3, $7), (4, $33), (5, $37), (5, $607),
+    (6, $3F), (6, $60F), (7, $70F), (8, $63F));
+begin
+  // front left, front right, centre, LFE: the centre into both sides, no LFE
+  WriteMaskWav(FDir + 'a.wav', 4, $0F, 2);
+  CheckLoud(Self, '3.1, the centre', FDir + 'a.wav', SIDE, SIDE, 1.0 + SIDE);
+  WriteMaskWav(FDir + 'b.wav', 4, $0F, 3);
+  CheckLoud(Self, '3.1, the LFE', FDir + 'b.wav', 0.0, 0.0, 1.0 + SIDE);
+  // front left, front right, centre, back centre, side left, side right
+  WriteMaskWav(FDir + 'c.wav', 6, $707, 3);
+  CheckLoud(Self, '6.0, the back centre', FDir + 'c.wav', REAR, REAR, 1.0 + SIDE + REAR + SIDE);
+  WriteMaskWav(FDir + 'd.wav', 6, $707, 4);
+  CheckLoud(Self, '6.0, the left side', FDir + 'd.wav', SIDE, 0.0, 1.0 + SIDE + REAR + SIDE);
+  // front left, front right, centre, LFE, back left, back right, back centre
+  WriteMaskWav(FDir + 'e.wav', 7, $13F, 5);
+  CheckLoud(Self, '6.1 (back), back right', FDir + 'e.wav', 0.0, SIDE, 1.0 + SIDE + SIDE + REAR);
+  WriteMaskWav(FDir + 'f.wav', 7, $13F, 6);
+  CheckLoud(Self, '6.1 (back), back centre', FDir + 'f.wav', REAR, REAR, 1.0 + SIDE + SIDE + REAR);
+  // front left, front right, LFE
+  WriteMaskWav(FDir + 'g.wav', 3, $0B, 2);
+  CheckLoud(Self, '2.1, the LFE', FDir + 'g.wav', 0.0, 0.0, 1.0);
+
+  // the masks of the usual layouts give the weights of the channel count,
+  // to the last bit
+  for K := 0 to High(USUAL) do
+  begin
+    DownmixMatrix(USUAL[K, 0], UL, UR, UN);
+    AssertTrue('Roles for mask ' + IntToHex(USUAL[K, 1], 3),
+      DownmixWeights(RolesOfChannelMask(USUAL[K, 1], USUAL[K, 0]), L, R, N));
+    AssertTrue('The same largest sum for mask ' + IntToHex(USUAL[K, 1], 3), N = UN);
+    for I := 0 to High(L) do
+      AssertTrue(Format('Mask %x, channel %d', [USUAL[K, 1], I]), (L[I] = UL[I]) and (R[I] = UR[I]));
+  end;
+end;
+
+procedure TTestDownmix.AWavMaskThatDoesNotFitTheCountIsLeftOut;
+begin
+  // six channels: without a mask, and with one that names four - as 5.1
+  WriteMaskWav(FDir + 'a.wav', 6, 0, 3);
+  CheckLoud(Self, 'No mask, the LFE', FDir + 'a.wav', 0.0, 0.0, NORM51);
+  WriteMaskWav(FDir + 'b.wav', 6, 0, 4);
+  CheckLoud(Self, 'No mask, left surround', FDir + 'b.wav', SIDE, 0.0, NORM51);
+  WriteMaskWav(FDir + 'c.wav', 6, $0F, 4);
+  CheckLoud(Self, 'A mask of four, left surround', FDir + 'c.wav', SIDE, 0.0, NORM51);
+  // a mask without a front left and right says nothing about a stereo mix
+  WriteMaskWav(FDir + 'd.wav', 4, $3C, 2);
+  CheckLoud(Self, 'No fronts in the mask', FDir + 'd.wav', SIDE, 0.0, 1.0 + SIDE);
+end;
+
+procedure TTestDownmix.TheChanChunkOfAnAiffFileDecidesTheMix;
+const
+  REAR = 0.5;
+  TAG_BITMAP = $00010000;
+  TAG_DVD_10 = (136 shl 16) or 4;       // L R C LFE
+  TAG_MPEG_5_1_D = (124 shl 16) or 6;   // C L R Ls Rs LFE
+begin
+  // a layout tag
+  WriteChanAiff(FDir + 'a.aiff', 4, ChanData(TAG_DVD_10, 0, []), 2);
+  CheckLoud(Self, 'Tag L R C LFE, the centre', FDir + 'a.aiff', SIDE, SIDE, 1.0 + SIDE);
+  WriteChanAiff(FDir + 'b.aiff', 4, ChanData(TAG_DVD_10, 0, []), 3);
+  CheckLoud(Self, 'Tag L R C LFE, the LFE', FDir + 'b.aiff', 0.0, 0.0, 1.0 + SIDE);
+  WriteChanAiff(FDir + 'c.aiff', 6, ChanData(TAG_MPEG_5_1_D, 0, []), 0);
+  CheckLoud(Self, 'Tag C L R Ls Rs LFE, the centre', FDir + 'c.aiff', SIDE, SIDE, NORM51);
+  WriteChanAiff(FDir + 'd.aiff', 6, ChanData(TAG_MPEG_5_1_D, 0, []), 1);
+  CheckLoud(Self, 'Tag C L R Ls Rs LFE, front left', FDir + 'd.aiff', 1.0, 0.0, NORM51);
+  // a channel bitmap: the bits of a WAV file's mask
+  WriteChanAiff(FDir + 'e.aiff', 6, ChanData(TAG_BITMAP, $707, []), 3);
+  CheckLoud(Self, 'Bitmap 6.0, the back centre', FDir + 'e.aiff', REAR, REAR, 1.0 + SIDE + REAR + SIDE);
+  // one label per channel: left, right, LFE, centre, left and right surround
+  WriteChanAiff(FDir + 'f.aiff', 6, ChanData(0, 0, [1, 2, 4, 3, 5, 6]), 2);
+  CheckLoud(Self, 'Labels, the LFE', FDir + 'f.aiff', 0.0, 0.0, NORM51);
+  WriteChanAiff(FDir + 'g.aiff', 6, ChanData(0, 0, [1, 2, 4, 3, 5, 6]), 3);
+  CheckLoud(Self, 'Labels, the centre', FDir + 'g.aiff', SIDE, SIDE, NORM51);
+end;
+
+procedure TTestDownmix.AnAiffFileWithoutAUsableChanChunkGoesByTheCount;
+const
+  TAG_BITMAP = $00010000;
+  TAG_UNKNOWN = (999 shl 16) or 6;
+  TAG_STEREO = (101 shl 16) or 2;
+var
+  Short: TBytes;
+begin
+  WriteChanAiff(FDir + 'a.aiff', 6, nil, 3);
+  CheckLoud(Self, 'No chunk, the LFE', FDir + 'a.aiff', 0.0, 0.0, NORM51);
+  WriteChanAiff(FDir + 'b.aiff', 6, nil, 4);
+  CheckLoud(Self, 'No chunk, left surround', FDir + 'b.aiff', SIDE, 0.0, NORM51);
+  WriteChanAiff(FDir + 'c.aiff', 6, ChanData(TAG_UNKNOWN, 0, []), 4);
+  CheckLoud(Self, 'A tag not known', FDir + 'c.aiff', SIDE, 0.0, NORM51);
+  WriteChanAiff(FDir + 'd.aiff', 6, ChanData(TAG_STEREO, 0, []), 4);
+  CheckLoud(Self, 'A tag for two channels', FDir + 'd.aiff', SIDE, 0.0, NORM51);
+  WriteChanAiff(FDir + 'e.aiff', 6, ChanData(TAG_BITMAP, $0F, []), 4);
+  CheckLoud(Self, 'A bitmap of four', FDir + 'e.aiff', SIDE, 0.0, NORM51);
+  WriteChanAiff(FDir + 'f.aiff', 6, ChanData(0, 0, [1, 2, 3]), 4);
+  CheckLoud(Self, 'Three labels for six channels', FDir + 'f.aiff', SIDE, 0.0, NORM51);
+  // a chunk cut off in the middle of its header
+  Short := ChanData(TAG_BITMAP, $707, []);
+  SetLength(Short, 6);
+  WriteChanAiff(FDir + 'g.aiff', 6, Short, 4);
+  CheckLoud(Self, 'A chunk too short', FDir + 'g.aiff', SIDE, 0.0, NORM51);
 end;
 
 { TTestPlaybackDownmix }

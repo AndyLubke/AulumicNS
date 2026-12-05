@@ -8,10 +8,21 @@ unit AuLog;
   The application log of AulumicNS, without a
   window: the lines ("hh:nn:ss - [INFO]  ..."), the separate error
   history, the purge of old lines (the startup block stays), the engine's
-  log events (WM_AUDIO_ENGINE_LOG) and the saved log: at exit
-  AulumicNSLog_<date>.txt when errors were logged, or AulumicNSLog.txt every
-  time when "Always save the log" is on. The Log window (AuLogForm) shows
-  Lines and listens to OnChanged. All calls on the UI thread.
+  log events (WM_AUDIO_ENGINE_LOG) and the saved log: AulumicNSLog.txt when
+  errors were logged, or at every exit when "Always save the log" is on, and
+  beside it AulumicNSLog_errors_<date>_<time>.txt for each session that
+  logged an error (a later session writes over the first file, never over
+  these; the newest few are kept). The Log window (AuLogForm) shows Lines
+  and listens to OnChanged.
+
+  Threads: a line may be added from any thread (Add, AddWarning, AddMeasure,
+  AddDetail, AddRawLine and the AddLog procedures). The lists belong to the
+  main thread: a line from another thread waits in a list of its own, under
+  the log's lock, until the main thread takes it - at its next call into the
+  log, or from its message loop. OnChanged only ever comes on the main
+  thread, and every other call (reading, saving, Clear, EngineMessage) is
+  for the main thread alone. The lock is a leaf: nothing is called while it
+  is held.
   =============================================================================}
 
 {$mode ObjFPC}{$H+}
@@ -98,13 +109,25 @@ type
 
   { TAppLog }
 
+  { a finished line on its way into the log }
+  TLogEntry = record
+    DateLine: string;              // '' or the date line that goes in front
+    Line: string;
+    Kind: Integer;                 // LK_*
+    IsError: Boolean;
+    Raw: Boolean;                  // the line as it is: no kind, no purge
+  end;
+
   TAppLog = class
   private
     FLines: TStringList;
     FErrors: TStringList;
     FHeadCount: Integer;
-    FNextIsWarning: Boolean;
-    FNextKind: Integer;            // LK_*: the kind of the line Add writes next
+    { lines added on another thread than the main one wait here, under FLock,
+      until the main thread takes them into FLines / FErrors }
+    FLock: TRTLCriticalSection;
+    FPending: array of TLogEntry;
+    FTakeQueued: Boolean;          // the main thread has been told to take them
     FShown: TStringList;           // the lines the Log window shows (Shown)
     FVersion, FShownVersion: Integer;
     FShownDetailed: Boolean;
@@ -112,8 +135,17 @@ type
     FLevel: TLogLevelFilter;
     FPendingSourceNote: string;
     FOnChanged: TNotifyEvent;
+    FErrorFile, FErrorDir: string; // the error log of this session, once it was saved
+    function ErrorLogFile(const ADir: string): string;
+    procedure PruneErrorLogs(const ADir: string);
     procedure Changed;
     procedure SetLevel(AValue: TLogLevelFilter);
+    function GetLines: TStringList;
+    procedure AddLine(const AMessage: string; ShowDate, IsError, IsWarning: Boolean; AKind: Integer);
+    procedure Put(const AEntry: TLogEntry);
+    procedure Store(const AEntry: TLogEntry);
+    procedure TakePending(ATell: Boolean = True);
+    procedure PendingArrived;
   public
     constructor Create;
     destructor Destroy; override;
@@ -137,19 +169,35 @@ type
     procedure Clear;
     function HasErrors: Boolean;
     function SaveToFileEx(const AFileName: string; out AErrorMsg: string): Boolean;
+    { The saved log of this session in ADir. A session that logged an error
+      writes two files: its own error log (a dated name, the same for every
+      save of the session; the newest LOG_ERROR_FILES_KEPT of them stay) and
+      LOG_FILE_NAME, the log of the latest save. A session without an error
+      writes LOG_FILE_NAME alone, and nothing with AOnlyIfErrors. False when
+      a file could not be written. }
+    function SaveSession(const ADir: string; AOnlyIfErrors: Boolean): Boolean;
     { a message of the audio engine (WM_AUDIO_ENGINE_LOG: event, code) }
     procedure EngineMessage(AEvent: PtrInt; ACode: PtrInt);
     function FormatOutputLine(AEvent: TAudioLogEvent; ACode: Cardinal): string;
-    property Lines: TStringList read FLines;
+    { every line (main thread only, as everything that reads the log) }
+    property Lines: TStringList read GetLines;
     property OnChanged: TNotifyEvent read FOnChanged write FOnChanged;
   end;
 
 var
   { the Log window shows the measurements too: the summary of a stream that
     played without a dropout, pauses, the times of saving the library and of
-    the start (Preferences > System > Log). The log itself always holds
+    the start (Preferences > System). The log itself always holds
     them, and so does the file it is saved to. }
   LogDetailed: Boolean = False;
+
+const
+  LOG_FILE_NAME = 'AulumicNSLog.txt';   // the log of the latest save
+  LOG_ERROR_FILES_KEPT = 10;            // error logs of sessions kept beside it
+
+{ the name of a session's error log (AulumicNSLog_errors_<date>_<time>.txt);
+  a log saved from the Log window has another name and is never taken for one }
+function IsErrorLogName(const AName: string): Boolean;
 
 { a line that begins with a time (not an indented line, a date or a notice) }
 function LogLineIsHead(const ALine: string): Boolean;
@@ -163,8 +211,9 @@ procedure AddWarning(const AMessage: string; ShowDate: Boolean = False);
 procedure AddLogDetail(const AMessage: string);
 procedure AddLogMeasure(const ADetailed: string; const APlain: string = '');
 procedure MarkLogHead;
-{ writes the log next to the data (only when errors were logged, by default) }
-procedure SaveLog(Overwrite: Boolean = True; OnlyIfErrors: Boolean = True);
+{ writes the log next to the data (only when errors were logged, by default):
+  TAppLog.SaveSession }
+procedure SaveLog(OnlyIfErrors: Boolean = True);
 function AppLog: TAppLog;
 procedure FreeAppLog;
 
@@ -217,15 +266,123 @@ begin
   AppLog.MarkHead;
 end;
 
-procedure SaveLog(Overwrite: Boolean; OnlyIfErrors: Boolean);
-var
-  FileName, Err: string;
+procedure SaveLog(OnlyIfErrors: Boolean);
 begin
   if GLog = nil then Exit;
-  if OnlyIfErrors and not GLog.HasErrors then Exit;
-  if Overwrite then FileName := AppLogDir + 'AulumicNSLog.txt'
-  else FileName := AppLogDir + 'AulumicNSLog_' + FormatDateTime('yyyymmdd_hhnnss', Now) + '.txt';
-  GLog.SaveToFileEx(FileName, Err);
+  GLog.SaveSession(AppLogDir, OnlyIfErrors);
+end;
+
+const
+  LOG_ERROR_PREFIX = 'AulumicNSLog_errors_';
+  LOG_ERROR_STAMP  = 'yyyymmdd_hhnnss';
+  LOG_ERROR_EXT    = '.txt';
+
+function IsErrorLogName(const AName: string): Boolean;
+var
+  Stamp: string;
+  I: Integer;
+begin
+  Result := False;
+  if Length(AName) <> Length(LOG_ERROR_PREFIX) + Length(LOG_ERROR_STAMP) + Length(LOG_ERROR_EXT) then Exit;
+  if not SameText(Copy(AName, 1, Length(LOG_ERROR_PREFIX)), LOG_ERROR_PREFIX) then Exit;
+  if not SameText(Copy(AName, Length(AName) - Length(LOG_ERROR_EXT) + 1, Length(LOG_ERROR_EXT)), LOG_ERROR_EXT) then Exit;
+  Stamp := Copy(AName, Length(LOG_ERROR_PREFIX) + 1, Length(LOG_ERROR_STAMP));
+  for I := 1 to Length(Stamp) do
+    if I = 9 then
+    begin
+      if Stamp[I] <> '_' then Exit;
+    end
+    else if not (Stamp[I] in ['0'..'9']) then Exit;
+  Result := True;
+end;
+
+{ The error log of this session in ADir: one name for the whole session,
+  taken at its first save. The names sort by age: a session that starts
+  within the second of the newest log there (or after the clock was set
+  back a little) takes the first second after it. }
+function TAppLog.ErrorLogFile(const ADir: string): string;
+var
+  T: TDateTime;
+  I: Integer;
+  Name, Newest: string;
+  SR: TSearchRec;
+begin
+  if (FErrorFile = '') or not SameText(FErrorDir, ADir) then
+  begin
+    Newest := '';
+    if FindFirst(ADir + LOG_ERROR_PREFIX + '*' + LOG_ERROR_EXT, faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if IsErrorLogName(SR.Name) and (CompareText(SR.Name, Newest) > 0) then Newest := SR.Name;
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+    T := Now;
+    Name := '';
+    for I := 0 to 3600 do
+    begin
+      Name := LOG_ERROR_PREFIX + FormatDateTime(LOG_ERROR_STAMP, T + I / SecsPerDay) + LOG_ERROR_EXT;
+      if CompareText(Name, Newest) > 0 then Break;
+    end;
+    FErrorFile := Name;
+    FErrorDir := ADir;
+  end;
+  Result := ADir + FErrorFile;
+end;
+
+{ Deletes the oldest error logs in ADir beyond LOG_ERROR_FILES_KEPT (their
+  names sort by age); never the one of this session. }
+procedure TAppLog.PruneErrorLogs(const ADir: string);
+var
+  SR: TSearchRec;
+  Names: TStringList;
+  I, Extra: Integer;
+begin
+  Names := TStringList.Create;
+  try
+    if FindFirst(ADir + LOG_ERROR_PREFIX + '*' + LOG_ERROR_EXT, faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if ((SR.Attr and faDirectory) = 0) and IsErrorLogName(SR.Name) and
+             not SameText(SR.Name, FErrorFile) then
+            Names.Add(SR.Name);
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+    Names.Sort;
+    { this session's own file is one of those kept }
+    Extra := Names.Count - (LOG_ERROR_FILES_KEPT - 1);
+    for I := 0 to Extra - 1 do
+      SysUtils.DeleteFile(ADir + Names[I]);
+  finally
+    Names.Free;
+  end;
+end;
+
+function TAppLog.SaveSession(const ADir: string; AOnlyIfErrors: Boolean): Boolean;
+var
+  Err: string;
+begin
+  Result := True;
+  if HasErrors then
+  begin
+    Result := SaveToFileEx(ErrorLogFile(ADir), Err);
+    if Result then
+    try
+      PruneErrorLogs(ADir);
+    except
+      // an old log that cannot be listed or deleted stays
+    end;
+  end
+  else if AOnlyIfErrors then
+    Exit;
+  if not SaveToFileEx(ADir + LOG_FILE_NAME, Err) then Result := False;
 end;
 
 { ---- TAppLog ---- }
@@ -233,16 +390,104 @@ end;
 constructor TAppLog.Create;
 begin
   inherited Create;
+  InitCriticalSection(FLock);
   FLines := TStringList.Create;
   FErrors := TStringList.Create;
 end;
 
 destructor TAppLog.Destroy;
 begin
+  { the notice a line from another thread left in the main thread's queue }
+  TThread.RemoveQueuedEvents(@PendingArrived);
   FShown.Free;
   FLines.Free;
   FErrors.Free;
+  DoneCriticalSection(FLock);
   inherited Destroy;
+end;
+
+function TAppLog.GetLines: TStringList;
+begin
+  TakePending;
+  Result := FLines;
+end;
+
+{ A finished line goes into the lists (main thread) or waits for the main
+  thread (any other). The lock is held only while the waiting list is
+  changed: nothing is called and nothing waits inside it. }
+procedure TAppLog.Put(const AEntry: TLogEntry);
+var
+  Tell: Boolean;
+begin
+  if GetCurrentThreadId = MainThreadID then
+  begin
+    TakePending(False);
+    Store(AEntry);
+    Changed;
+    Exit;
+  end;
+  EnterCriticalSection(FLock);
+  try
+    SetLength(FPending, Length(FPending) + 1);
+    FPending[High(FPending)] := AEntry;
+    Tell := not FTakeQueued;
+    FTakeQueued := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Tell then TThread.Queue(nil, @PendingArrived);
+end;
+
+procedure TAppLog.PendingArrived;
+begin
+  TakePending;
+end;
+
+{ The lines other threads added go into the lists. Main thread only; on
+  another thread nothing happens. }
+procedure TAppLog.TakePending(ATell: Boolean);
+var
+  Taken: array of TLogEntry;
+  I: Integer;
+begin
+  if GetCurrentThreadId <> MainThreadID then Exit;
+  EnterCriticalSection(FLock);
+  try
+    Taken := FPending;
+    FPending := nil;
+    FTakeQueued := False;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  if Length(Taken) = 0 then Exit;
+  for I := 0 to High(Taken) do Store(Taken[I]);
+  if ATell then Changed;
+end;
+
+procedure TAppLog.Store(const AEntry: TLogEntry);
+const
+  MAX_LOG_LINES = 5000;      // about half a MB; the startup block is never purged
+  PURGE_AMOUNT = 500;
+  MAX_ERROR_LINES = 1000;
+begin
+  if AEntry.Raw then
+  begin
+    FLines.Add(AEntry.Line);
+    Exit;
+  end;
+  if FLines.Count > MAX_LOG_LINES then
+  begin
+    if (FHeadCount < 0) or (FHeadCount > FLines.Count div 2) then FHeadCount := 0;
+    while FLines.Count > MAX_LOG_LINES - PURGE_AMOUNT do FLines.Delete(FHeadCount);
+    FLines.Insert(FHeadCount, LOG_PURGED_NOTICE);
+  end;
+  if AEntry.DateLine <> '' then FLines.Add(AEntry.DateLine);
+  FLines.AddObject(AEntry.Line, TObject(PtrInt(AEntry.Kind)));
+  if AEntry.IsError then
+  begin
+    FErrors.Add(AEntry.Line);
+    if FErrors.Count > MAX_ERROR_LINES then FErrors.Delete(0);
+  end;
 end;
 
 procedure TAppLog.Changed;
@@ -289,6 +534,7 @@ var
   I, K, Lev: Integer;
   Keep: Boolean;
 begin
+  TakePending(False);
   if (FShown = nil) or (FShownVersion <> FVersion) or (FShownDetailed <> LogDetailed) then
   begin
     if FShown = nil then FShown := TStringList.Create;
@@ -322,26 +568,25 @@ end;
 
 procedure TAppLog.AddMeasure(const ADetailed: string; const APlain: string);
 begin
-  FNextKind := LK_DETAIL;
-  try
-    Add(ADetailed, False, False);
-    if APlain <> '' then
-    begin
-      FNextKind := LK_PLAIN;
-      Add(APlain, False, False);
-    end;
-  finally
-    FNextKind := LK_NORMAL;
-  end;
+  AddLine(ADetailed, False, False, False, LK_DETAIL);
+  if APlain <> '' then
+    AddLine(APlain, False, False, False, LK_PLAIN);
 end;
 
 procedure TAppLog.MarkHead;
 begin
+  TakePending;
   FHeadCount := FLines.Count;
 end;
 
 procedure TAppLog.Clear;
 begin
+  EnterCriticalSection(FLock);
+  try
+    FPending := nil;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
   FLines.Clear;
   FHeadCount := 0;
   Changed;
@@ -349,6 +594,7 @@ end;
 
 function TAppLog.HasErrors: Boolean;
 begin
+  TakePending;
   Result := FErrors.Count > 0;
 end;
 
@@ -359,47 +605,40 @@ begin
 end;
 
 procedure TAppLog.AddRawLine(const ALine: string);
+var
+  E: TLogEntry;
 begin
-  FLines.Add(ALine);
-  Changed;
+  E := Default(TLogEntry);
+  E.Line := ALine;
+  E.Raw := True;
+  Put(E);
 end;
 
 procedure TAppLog.AddWarning(const AMessage: string; ShowDate: Boolean);
 begin
-  FNextIsWarning := True;
-  try
-    Add(AMessage, ShowDate, False);
-  finally
-    FNextIsWarning := False;
-  end;
+  AddLine(AMessage, ShowDate, False, True, LK_NORMAL);
 end;
 
 procedure TAppLog.Add(const AMessage: string; ShowDate: Boolean; IsError: Boolean);
-const
-  MAX_LOG_LINES = 5000;      // about half a MB; the startup block is never purged
-  PURGE_AMOUNT = 500;
-  MAX_ERROR_LINES = 1000;
-var
-  Severity, Line: string;
 begin
-  if FLines.Count > MAX_LOG_LINES then
-  begin
-    if (FHeadCount < 0) or (FHeadCount > FLines.Count div 2) then FHeadCount := 0;
-    while FLines.Count > MAX_LOG_LINES - PURGE_AMOUNT do FLines.Delete(FHeadCount);
-    FLines.Insert(FHeadCount, LOG_PURGED_NOTICE);
-  end;
-  if ShowDate then FLines.Add(FormatDateTime('--- dddddd ---', Now));
+  AddLine(AMessage, ShowDate, IsError, False, LK_NORMAL);
+end;
+
+{ The line gets its time and its level on the thread that adds it }
+procedure TAppLog.AddLine(const AMessage: string; ShowDate, IsError, IsWarning: Boolean; AKind: Integer);
+var
+  Severity: string;
+  E: TLogEntry;
+begin
+  E := Default(TLogEntry);
+  if ShowDate then E.DateLine := FormatDateTime('--- dddddd ---', Now);
   if IsError then Severity := '[ERROR] '
-  else if FNextIsWarning then Severity := '[WARNING] '
+  else if IsWarning then Severity := '[WARNING] '
   else Severity := '[INFO]  ';
-  Line := FormatDateTime('hh:nn:ss', Now) + ' - ' + Severity + AMessage;
-  FLines.AddObject(Line, TObject(PtrInt(FNextKind)));
-  if IsError then
-  begin
-    FErrors.Add(Line);
-    if FErrors.Count > MAX_ERROR_LINES then FErrors.Delete(0);
-  end;
-  Changed;
+  E.Line := FormatDateTime('hh:nn:ss', Now) + ' - ' + Severity + AMessage;
+  E.Kind := AKind;
+  E.IsError := IsError;
+  Put(E);
 end;
 
 procedure TAppLog.AddTimed(const AMessage: string; StartTick: QWord; ShowDate: Boolean; IsError: Boolean);
@@ -426,6 +665,7 @@ var
 begin
   Result := False;
   AErrorMsg := '';
+  TakePending(False);
   try
     Out_ := TStringList.Create;
     try
@@ -498,6 +738,7 @@ var
   Code: Cardinal;
   S, LeastText: string;
   Q, Secs, Least, Work: Int64;
+  Kind: Integer;
 begin
   if (AEvent >= Ord(Low(TAudioLogEvent))) and (AEvent <= Ord(High(TAudioLogEvent))) then
     Ev := TAudioLogEvent(AEvent)
@@ -578,13 +819,9 @@ begin
     if Least = 0 then LeastText := '?' else LeastText := IntToStr(Least - 1) + ' ms';
     Work := (Q shr 40) and $FFFFF;
     { a stream without a dropout: a measurement, nothing to report }
-    if (Q and $FFFFF) = 0 then FNextKind := LK_DETAIL;
-    try
-      Add('[Audio Engine] ' + Format(Def.LogText, [Integer(Q and $FFFFF), LeastText,
-        Format('%d.%.2d ms', [Work div 100, Work mod 100])]), False, (Q and $FFFFF) > 0);
-    finally
-      FNextKind := LK_NORMAL;
-    end;
+    if (Q and $FFFFF) = 0 then Kind := LK_DETAIL else Kind := LK_NORMAL;
+    AddLine('[Audio Engine] ' + Format(Def.LogText, [Integer(Q and $FFFFF), LeastText,
+      Format('%d.%.2d ms', [Work div 100, Work mod 100])]), False, (Q and $FFFFF) > 0, False, Kind);
     Exit;
   end;
   if Def.NeedsFormat then

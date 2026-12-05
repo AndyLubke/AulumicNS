@@ -22,6 +22,7 @@ uses
   ALWasapiApi,      // the device list's COM declarations
   ALSourceFactory,  // TPlayThreadConfig, TPreparedNext
   ALOutputAsio,     // the ASIO driver list
+  ALAudioOutput,    // TAudioOutputFactory
   ALAudioTypes, AuLog,
   uAudioUtils;      // TSignalInfo
 
@@ -68,6 +69,7 @@ type
 
     FDisableVolume      : Boolean;
     FPreampDB           : Double;
+    FOutputFactory      : TAudioOutputFactory;
     FEnableSoftClipping : Boolean;
     FAutoHeadroom       : Boolean;   // see TPlayThread.RunGain
 
@@ -167,6 +169,9 @@ type
     property NotifyHandle: THandle read FNotifyHandle write SetNotifyHandle;
     property MeterEpoch: integer read FMeterEpoch;
     property StreamId: integer read FStreamId;
+    // Makes the output of every play thread started from here on, in place
+    // of the WASAPI or ASIO output (an output that plays into memory)
+    property OutputFactory: TAudioOutputFactory read FOutputFactory write FOutputFactory;
     property UseDoP: boolean read FUseDoP write FUseDoP;
     property OutputApi: integer read FOutputApi write FOutputApi;
     property AsioNativeDsd: boolean read FAsioNativeDsd write FAsioNativeDsd;
@@ -608,6 +613,7 @@ begin
   // Pass the payload to the constructor
   Inc(FStreamId);
   FCurrentThread            := TPlayThread.Create(Config);
+  FCurrentThread.OutputFactory := FOutputFactory;
   Inc(FMeterEpoch);
   FCurrentThread.Start;
 end;

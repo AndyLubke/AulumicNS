@@ -80,6 +80,7 @@ type
     procedure ADamagedFlacFrameIsSilenceOfItsLength;
     procedure ADamagedAlacPacketIsSilenceOfItsLength;
     procedure AFlacWithoutItsLengthGetsIt;
+    procedure AFlacSeekTableOfAnotherFileIsNotBelieved;
     procedure AFlacOfOnlyDamagedFramesEnds;
   end;
 
@@ -1716,6 +1717,50 @@ begin
   finally
     R.Free;
   end;
+end;
+
+{ A seek table that belongs to another file (a cutting tool kept the table of
+  the longer one): a point whose byte position lies in a later frame than the
+  point says, or outside the file. The seek still arrives at its sample. }
+procedure TTestDamagedFiles.AFlacSeekTableOfAnotherFileIsNotBelieved;
+const
+  BLOCK  = 4096;
+  BLOCKS = 30;
+  TARGET = 11 * BLOCK + 100;
+
+  procedure Check(const AWhat: string; APointSample, APointFrame: Integer);
+  var
+    S: AnsiString;
+    FrameLen: Integer;
+    R: TFlacReader;
+    Buf: array[0..3] of SmallInt;
+  begin
+    WritePatternFlac(FDir + 'good.flac', BLOCKS * BLOCK);
+    S := Str(ReadFileBytes(FDir + 'good.flac'));
+    FrameLen := (Length(S) - 42) div BLOCKS;
+    // STREAMINFO is no longer the last block; a SEEKTABLE with one point follows
+    S[5] := #0;
+    Insert(#$83#0#0#18 + BE64Str(APointSample) + BE64Str(Int64(APointFrame) * FrameLen) +
+      AnsiChar(BLOCK shr 8) + AnsiChar(BLOCK and $FF), S, 43);
+    PutMemFile(MEM + 'table.flac', Bytes(S));
+    R := TFlacReader.Create(MEM + 'table.flac');
+    try
+      R.Seek(TARGET / (BLOCKS * BLOCK));
+      AssertEquals(AWhat + ': a whole frame', 8, R.ReadData(@Buf[0], 8));
+      AssertEquals(AWhat + ': the left sample', PatternSample(TARGET, 0, 16), Buf[0]);
+      AssertEquals(AWhat + ': the right sample', PatternSample(TARGET, 1, 16), Buf[1]);
+      AssertEquals(AWhat + ': the left sample after it', PatternSample(TARGET + 1, 0, 16), Buf[2]);
+      AssertEquals(AWhat + ': the progress', (TARGET + 2) / (BLOCKS * BLOCK), R.GetProgress, 0.00001);
+    finally
+      R.Free;
+    end;
+  end;
+
+begin
+  Check('A point that fits', 10 * BLOCK, 10);
+  Check('A point in a later frame', 10 * BLOCK, 20);
+  Check('A point outside the file', 10 * BLOCK, BLOCKS + 10);
+  Check('A point in an earlier frame', 10 * BLOCK, 2);
 end;
 
 initialization

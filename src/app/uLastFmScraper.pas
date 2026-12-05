@@ -598,8 +598,10 @@ const
 var
   I, Depth: Integer;
   InText, Escaped: Boolean;
+  Quote: Char;
 begin
   Depth := 0;
+  Quote := '"';
   InText := False;
   Escaped := False;
   for I := 1 to Length(AJson) do
@@ -608,11 +610,16 @@ begin
     begin
       if Escaped then Escaped := False
       else if AJson[I] = '\' then Escaped := True
-      else if AJson[I] = '"' then InText := False;
+      else if AJson[I] = Quote then InText := False;
       Continue;
     end;
     case AJson[I] of
-      '"': InText := True;
+      // the reader takes a text in single quotes too; it ends at the quote it began with
+      '"', '''':
+        begin
+          InText := True;
+          Quote := AJson[I];
+        end;
       '[', '{':
         begin
           Inc(Depth);

@@ -240,7 +240,7 @@ begin
   FPath := TAuSignalPath.Create(Self);
   FPath.Parent := FBg;
   FPath.Align := alClient;
-  FTimer := TTimer.Create(Self);
+  FTimer := TAuTimer.Create(Self);
   FTimer.Interval := 500;
   FTimer.OnTimer := @Tick;
 end;

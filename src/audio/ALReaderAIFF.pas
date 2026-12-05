@@ -24,7 +24,8 @@ interface
 
 uses
   SysUtils, Classes,
-  AuAudioTypes;  // LongPath (paths of 260 characters and more)
+  AuAudioTypes,  // LongPath (paths of 260 characters and more)
+  ALAudioTypes;  // TChannelRoles
 
 type
   // How the samples lie in the file
@@ -43,6 +44,12 @@ type
     FInBytes: integer;       // bytes of one sample in the file
     FOutBytes: integer;      // and in the output
     FTemp: array of byte;
+    // The 'CHAN' chunk, which says what the channels are: a layout by its
+    // number, a mask of speakers, or one label per channel
+    FHasChan: boolean;
+    FChanTag: cardinal;
+    FChanBitmap: cardinal;
+    FChanLabels: array of cardinal;
   public
     constructor Create(const FileName: string);
     destructor Destroy; override;
@@ -50,6 +57,9 @@ type
     function ReadData(Buffer: Pointer; Count: integer): integer;
     function GetProgress: double;
     procedure Seek(Percent: double);
+    // What each channel carries, from the 'CHAN' chunk; nil when the file has
+    // none, or one that does not describe as many channels as the file has
+    function Roles: TChannelRoles;
 
     property SampleRate: cardinal read FSampleRate;
     property Channels: word read FChannels;
@@ -108,11 +118,11 @@ type
   TFourCC = array[0..3] of ansichar;
 var
   ChunkID, FormType, Compression: TFourCC;
-  ChunkSize, FormSize, Frames, Offset, BlockSize: cardinal;
+  ChunkSize, FormSize, Frames, Offset, BlockSize, Count, Value: cardinal;
   Comm: array[0..17] of byte;
   FileSizeCached, ChunkStart, ChunkEnd, SoundBytes: int64;
   HasComm, HasSound, IsAifc: boolean;
-  SampleSize, InFrame: integer;
+  SampleSize, InFrame, I: integer;
   C: string;
 begin
   inherited Create;
@@ -174,6 +184,32 @@ begin
       if FDataStart + SoundBytes > FileSizeCached then
         SoundBytes := FileSizeCached - FDataStart;
       HasSound := True;
+    end
+    else if (ChunkID = 'CHAN') and (ChunkSize >= 12) and (not FHasChan) then
+    begin
+      // a layout tag, a mask of speakers, the number of descriptions, then
+      // the descriptions: 20 bytes each, the label first
+      if ReadBE32(FFileStream, FChanTag) and ReadBE32(FFileStream, FChanBitmap) and
+         ReadBE32(FFileStream, Count) then
+      begin
+        FHasChan := True;
+        if (Count <= MAX_AIFF_CHANNELS) and (Int64(Count) * 20 <= Int64(ChunkSize) - 12) then
+        begin
+          SetLength(FChanLabels, Count);
+          I := 0;
+          while I < integer(Count) do
+          begin
+            if not ReadBE32(FFileStream, Value) then
+            begin
+              SetLength(FChanLabels, 0);
+              Break;
+            end;
+            FChanLabels[I] := Value;
+            FFileStream.Position := FFileStream.Position + 16;
+            Inc(I);
+          end;
+        end;
+      end;
     end;
 
     // Chunks are padded to an even length
@@ -234,6 +270,106 @@ begin
 
   SetLength(FTemp, TEMP_FRAMES * InFrame);
   FFileStream.Position := FDataStart;
+end;
+
+// The role of a channel with the label ALabel of a 'CHAN' chunk. The labels
+// 1 .. 18 are the speakers of a channel mask in its order.
+function RoleOfLabel(ALabel: cardinal): TChannelRole;
+begin
+  case ALabel of
+    1..18:  Result := RoleOfMaskBit(integer(ALabel) - 1);
+    33, 35: Result := chSurroundLeft;      // rear surround left, left wide
+    34, 36: Result := chSurroundRight;
+    37:     Result := chLfe;               // the second LFE
+    38:     Result := chLeft;              // left total
+    39:     Result := chRight;
+    42:     Result := chCentre;            // mono
+  else
+    Result := chNone;
+  end;
+end;
+
+function TAiffReader.Roles: TChannelRoles;
+const
+  // The layouts a tag can name, by the number in its upper half: one letter
+  // per channel in the order of the file - L R front, C centre, F LFE, l r a
+  // surround of that side, b a rear centre
+  FIRST_LAYOUT = 108;
+  LAYOUTS: array[FIRST_LAYOUT..142] of string = (
+    'LRlr',       // 108 quadraphonic
+    'LRlrC',      // 109 pentagonal
+    'LRlrCb',     // 110 hexagonal
+    '', '',       // 111, 112
+    'LRC',        // 113
+    'CLR',        // 114
+    'LRCb',       // 115
+    'CLRb',       // 116
+    'LRClr',      // 117
+    'LRlrC',      // 118
+    'LCRlr',      // 119
+    'CLRlr',      // 120
+    'LRCFlr',     // 121
+    'LRlrCF',     // 122
+    'LCRlrF',     // 123
+    'CLRlrF',     // 124
+    'LRCFlrb',    // 125
+    'LRCFlrlr',   // 126
+    'ClrLRlrF',   // 127
+    'LRCFlrlr',   // 128
+    '', '',       // 129, 130
+    'LRb',        // 131
+    'LRlr',       // 132
+    'LRF',        // 133
+    'LRFb',       // 134
+    'LRFlr',      // 135
+    'LRCF',       // 136
+    'LRCFb',      // 137
+    'LRlrF',      // 138
+    '', '',       // 139, 140
+    'CLRlrb',     // 141
+    'CLRlrbF');   // 142
+  TAG_USE_LABELS = 0;
+  TAG_USE_BITMAP = $00010000;
+var
+  I, Layout: integer;
+  S: string;
+begin
+  Result := nil;
+  if (not FHasChan) or (FChannels < 1) then
+    Exit;
+  if FChanTag = TAG_USE_BITMAP then
+    Result := RolesOfChannelMask(FChanBitmap, FChannels)
+  else if FChanTag = TAG_USE_LABELS then
+  begin
+    if Length(FChanLabels) <> FChannels then
+      Exit;
+    SetLength(Result, FChannels);
+    for I := 0 to FChannels - 1 do
+      Result[I] := RoleOfLabel(FChanLabels[I]);
+  end
+  else
+  begin
+    // the lower half of a tag is its number of channels
+    Layout := integer(FChanTag shr 16);
+    if (integer(FChanTag and $FFFF) <> FChannels) or (Layout < Low(LAYOUTS)) or (Layout > High(LAYOUTS)) then
+      Exit;
+    S := LAYOUTS[Layout];
+    if Length(S) <> FChannels then
+      Exit;
+    SetLength(Result, FChannels);
+    for I := 0 to FChannels - 1 do
+      case S[I + 1] of
+        'L': Result[I] := chLeft;
+        'R': Result[I] := chRight;
+        'C': Result[I] := chCentre;
+        'F': Result[I] := chLfe;
+        'l': Result[I] := chSurroundLeft;
+        'r': Result[I] := chSurroundRight;
+        'b': Result[I] := chRear;
+      else
+        Result[I] := chNone;
+      end;
+  end;
 end;
 
 destructor TAiffReader.Destroy;

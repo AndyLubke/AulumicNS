@@ -35,6 +35,8 @@ type
     procedure ASheetInsideAFile;
     procedure DamagedSheetsAreReadWithoutAFault;
     procedure ASlowFolderDoesNotHoldUpTheOthers;
+    procedure AFileCheckOfOneFolderDoesNotHoldUpTheOthers;
+    procedure TwoFoldersInTurnAreEachReadOnce;
   end;
 
   TTestCueLibrary = class(TTestCase)
@@ -248,6 +250,107 @@ begin
     Other.Free;
     RTLEventDestroy(GSlowEntered);
     RTLEventDestroy(GSlowGo);
+    ForgetCueSheets;
+    RemoveTestTree(Dir);
+  end;
+end;
+
+var
+  GSlowName: string;          // the file SlowFileExists holds up
+  GCueOpens: Integer;         // cue files opened (CountCueOpens)
+
+function SlowFileExists(const AFileName: string; out AExists: Boolean): Boolean;
+begin
+  AExists := False;
+  Result := SameText(AFileName, GSlowName);
+  if Result then
+  begin
+    RTLEventSetEvent(GSlowEntered);
+    RTLEventWaitFor(GSlowGo, 5000);
+  end;
+end;
+
+function CountCueOpens(const AFileName: string; AMode: Word; out AStream: TStream): Boolean;
+begin
+  AStream := nil;
+  Result := False;
+  if SameText(ExtractFileExt(AFileName), '.cue') then
+    InterlockedIncrement(GCueOpens);
+end;
+
+{ A sheet that names its music file with another extension (a rip converted
+  from WAV to FLAC) makes the folder ask whether the named file is there.
+  That question goes to the disk: a file of another folder is answered
+  meanwhile }
+procedure TTestCueSheet.AFileCheckOfOneFolderDoesNotHoldUpTheOthers;
+var
+  Dir: string;
+  Slow, Other: TSheetAsker;
+  Old: TAuFileExistsHook;
+  InTime: Boolean;
+begin
+  Dir := CreateTestDir;
+  ForceDirectories(Dir + 'slow');
+  ForceDirectories(Dir + 'other');
+  WriteFileBytes(Dir + 'slow\album.cue', BytesOf(Sheet('album.wav')));
+  Old := AuFileExistsHook;
+  GSlowEntered := RTLEventCreate;
+  GSlowGo := RTLEventCreate;
+  GSlowName := Dir + 'slow\album.wav';
+  AuFileExistsHook := @SlowFileExists;
+  ForgetCueSheets;
+  Slow := TSheetAsker.Create(True);
+  Other := TSheetAsker.Create(True);
+  try
+    Slow.MusicFile := Dir + 'slow\album.flac';
+    Other.MusicFile := Dir + 'other\b.wav';
+    Slow.Start;
+    RTLEventWaitFor(GSlowEntered, 5000);
+    Other.Start;
+    InTime := WaitForThreadTerminate(Other.Handle, 2000) = 0;
+    RTLEventSetEvent(GSlowGo);
+    Slow.WaitFor;
+    Other.WaitFor;
+    AssertTrue('The other folder was answered while the disk was asked about the first', InTime);
+  finally
+    AuFileExistsHook := Old;
+    Slow.Free;
+    Other.Free;
+    RTLEventDestroy(GSlowEntered);
+    RTLEventDestroy(GSlowGo);
+    ForgetCueSheets;
+    RemoveTestTree(Dir);
+  end;
+end;
+
+{ Work in two folders at the same time - a scan in one, the playing album in
+  the other - asks for their sheets in turn. Each folder is read once, not
+  once per question }
+procedure TTestCueSheet.TwoFoldersInTurnAreEachReadOnce;
+var
+  Dir: string;
+  Old: TAuOpenFileHook;
+  S: TCueSheet;
+  I, Idx: Integer;
+begin
+  Dir := CreateTestDir;
+  ForceDirectories(Dir + 'one');
+  ForceDirectories(Dir + 'two');
+  WriteFileBytes(Dir + 'one\album.cue', BytesOf(Sheet('album.flac')));
+  WriteFileBytes(Dir + 'two\album.cue', BytesOf(Sheet('album.flac')));
+  Old := AuOpenFileHook;
+  GCueOpens := 0;
+  AuOpenFileHook := @CountCueOpens;
+  ForgetCueSheets;
+  try
+    for I := 1 to 20 do
+    begin
+      AssertTrue('The sheet of the first folder', CueSheetOf(Dir + 'one\album.flac', S, Idx));
+      AssertTrue('The sheet of the second folder', CueSheetOf(Dir + 'two\album.flac', S, Idx));
+    end;
+    AssertEquals('Each cue file was read once', 2, GCueOpens);
+  finally
+    AuOpenFileHook := Old;
     ForgetCueSheets;
     RemoveTestTree(Dir);
   end;

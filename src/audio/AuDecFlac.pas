@@ -773,7 +773,8 @@ var
   I, Best: Integer;
   Est, Back: Int64;
   First: Int64;
-  Tries: Integer;
+  Tries, WasDamaged, WasRun: Integer;
+  Found: Boolean;
 begin
   if Frame < 0 then Frame := 0;
   if (FInfo.TotalFrames >= 0) and (Frame >= FInfo.TotalFrames) then
@@ -788,12 +789,29 @@ begin
   Best := -1;
   for I := 0 to High(FSeek) do
     if (FSeek[I].Sample <= QWord(Frame)) and ((Best < 0) or (FSeek[I].Sample > FSeek[Best].Sample)) then Best := I;
-  if Best >= 0 then
+  { A point of the table is taken only when the frame found at its place is
+    the one it names or a later one that still begins at or before the target:
+    a table that belongs to another file (a cut that kept the table of the
+    whole) points anywhere, or outside the file. What is found at such a place
+    is no damaged frame of the stream and is not counted as one. }
+  Found := False;
+  if (Best >= 0) and (FSeek[Best].Offset < QWord(FFileSize - FFirstFrame)) then
   begin
+    WasDamaged := FDamagedFrames;
+    WasRun     := FDamagedRun;
     SeekFile(FFirstFrame + Int64(FSeek[Best].Offset));
-    if not DecodeFrame then raise EAuAudio.CreateKind(aekFormat, 'FLAC: seek failed');
-  end
-  else
+    try
+      Found := DecodeFrame and (FBlockFirst <= Frame) and (QWord(FBlockFirst) >= FSeek[Best].Sample);
+    except
+      on EAuAudio do Found := False;
+    end;
+    if not Found then
+    begin
+      FDamagedFrames := WasDamaged;
+      FDamagedRun    := WasRun;
+    end;
+  end;
+  if not Found then
   begin
     Back := 0;
     Tries := 0;

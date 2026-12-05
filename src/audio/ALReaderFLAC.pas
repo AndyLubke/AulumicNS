@@ -251,7 +251,9 @@ begin
 
   try
     FDecoder.Seek(TargetSample);
-    FBytesReadTotal := TargetSample * FrameBytes;
+    // where the decoder is now, which is the target unless the stream did
+    // not let it get there
+    FBytesReadTotal := FDecoder.Position * FrameBytes;
   except
     // a failed seek goes back to where playback was, so that audio and the
     // progress value agree again

@@ -79,6 +79,9 @@ type
       follows its size (a sizable one, scrolling pages): a small screen at a
       large scaling (1920 x 1080 at 150 % leaves 1280 x 688). }
     procedure FitToWorkArea;
+    { moves the window, at the size it has, back into AArea when it reaches
+      out of it (its top left corner stays inside when it is larger) }
+    procedure KeepInArea(const AArea: TRect);
     { the Tab key goes through the controls of AParent that take the focus
       from left to right, whatever the order they were created in (a row of
       buttons that is built from its right end) }
@@ -144,6 +147,12 @@ const
 function AuMessage(const Msg: string; Kind: TAuMsgKind = amInfo; Buttons: TAuMsgButtons = abOK;
   const Title: string = AppTitle): TModalResult;
 function AuInput(const Title, Prompt: string; var Value: string): Boolean;
+{ The work area that limits the size of a dialog: the main window's monitor
+  (AMainArea) - or its owner's (AOwnerArea) when the owner is a window at
+  another scaling than the main window, which a monitor of its own gave it. }
+function AreaForDialog(const AMainArea, AOwnerArea: TRect; AMainDpi, AOwnerDpi: Integer): TRect;
+{ moves R, at its size, into AArea; True when it had to be moved }
+function MoveRectIntoArea(const AArea: TRect; var R: TRect): Boolean;
 { the message window of AuMessage, not shown yet (screenshot mode) }
 function CreateMessageForm(const Msg: string; Kind: TAuMsgKind = amInfo; Buttons: TAuMsgButtons = abOK;
   const Title: string = AppTitle): TAuForm;
@@ -256,9 +265,42 @@ begin
   else H := Round((BodyHeight - NewWindowCaptionExtra(BorderStyle in [bsSizeable, bsSizeToolWin])) * 96 / Dpi);
 end;
 
+function AreaForDialog(const AMainArea, AOwnerArea: TRect; AMainDpi, AOwnerDpi: Integer): TRect;
+begin
+  if (AMainDpi >= 48) and (AOwnerDpi >= 48) and (AOwnerDpi <> AMainDpi) and
+    (AOwnerArea.Right > AOwnerArea.Left) and (AOwnerArea.Bottom > AOwnerArea.Top) then
+    Result := AOwnerArea
+  else
+    Result := AMainArea;
+end;
+
+function MoveRectIntoArea(const AArea: TRect; var R: TRect): Boolean;
+var
+  W, H, L, T: Integer;
+begin
+  W := R.Right - R.Left;
+  H := R.Bottom - R.Top;
+  L := R.Left;
+  T := R.Top;
+  if L + W > AArea.Right then L := AArea.Right - W;
+  if L < AArea.Left then L := AArea.Left;
+  if T + H > AArea.Bottom then T := AArea.Bottom - H;
+  if T < AArea.Top then T := AArea.Top;
+  Result := (L <> R.Left) or (T <> R.Top);
+  R := Bounds(L, T, W, H);
+end;
+
+procedure TAuForm.KeepInArea(const AArea: TRect);
+var
+  R: TRect;
+begin
+  R := Bounds(Left, Top, Width, Height);
+  if MoveRectIntoArea(AArea, R) then SetBounds(R.Left, R.Top, Width, Height);
+end;
+
 procedure TAuForm.FitToWorkArea;
 var
-  M: TMonitor;
+  M, MO: TMonitor;
   WA: TRect;
   Margin, MaxW, MaxH: Integer;
 begin
@@ -268,6 +310,13 @@ begin
   if M = nil then M := Screen.PrimaryMonitor;
   if M = nil then Exit;
   WA := M.WorkareaRect;
+  { a dialog of a window that stands on a monitor with another scaling }
+  if (Owner is TCustomForm) and TCustomForm(Owner).HandleAllocated and (Application.MainForm <> nil) then
+  begin
+    MO := Screen.MonitorFromWindow(TCustomForm(Owner).Handle);
+    if MO <> nil then
+      WA := AreaForDialog(WA, MO.WorkareaRect, Application.MainForm.PixelsPerInch, TCustomForm(Owner).PixelsPerInch);
+  end;
   Margin := S(16);
   MaxW := WA.Right - WA.Left - Margin;
   MaxH := WA.Bottom - WA.Top - Margin;
@@ -327,8 +376,9 @@ procedure TAuForm.CreateWnd;
 var
   D, H0: Integer;
   R: TRect;
+  M: TMonitor;
 begin
-  H0 := ClientHeight;              // before the handle: what CreateAu asked for
+  H0 := ClientHeight;             // before the handle: what CreateAu asked for
   inherited CreateWnd;
   ApplyTitleBar(Handle);
   if FTitleBar <> nil then
@@ -349,7 +399,17 @@ begin
   { the window may have been created on a monitor with another DPI than the
     one the form was built for }
   if ForcedDpi > 0 then D := ForcedDpi else D := WindowDpi(Handle);
-  if (D >= 48) and (D <> PixelsPerInch) then RescaleTo(D);
+  if (D >= 48) and (D <> PixelsPerInch) then
+  begin
+    RescaleTo(D);
+    { its place was worked out for the size it had before: a window that
+      grew from its top left corner may reach over the edge of its monitor }
+    if (ForcedDpi = 0) and (WindowState = wsNormal) then
+    begin
+      M := Screen.MonitorFromWindow(Handle);
+      if M <> nil then KeepInArea(M.WorkareaRect);
+    end;
+  end;
 end;
 
 procedure TAuForm.EnableCustomFrame;
@@ -447,12 +507,25 @@ begin
   end;
 end;
 
+procedure PrepareTree(C: TWinControl);
+var
+  I: Integer;
+begin
+  for I := 0 to C.ControlCount - 1 do
+  begin
+    if C.Controls[I] is TAuControl then TAuControl(C.Controls[I]).DpiChanging;
+    if C.Controls[I] is TWinControl then PrepareTree(TWinControl(C.Controls[I]));
+  end;
+end;
+
 procedure TAuForm.RescaleTo(NewDpi: Integer);
 var
   OldDpi: Integer;
 begin
   OldDpi := PixelsPerInch;
   if (NewDpi < 48) or (OldDpi < 48) or (NewDpi = OldDpi) then Exit;
+  { before anything has its new size }
+  PrepareTree(Self);
   DisableAlign;
   try
     { LCL scales bounds, constraints and spacings of every control; our
@@ -486,6 +559,7 @@ procedure TAuForm.ThemeFade(Data: PtrInt);
 var
   B: TGfxBitmap;
 begin
+  UseDpiOf(Self);
   B := FThemeShot;
   FThemeShot := nil;
   CrossFadeFrom(Self, B);
@@ -789,7 +863,7 @@ begin
   inherited Create(AOwner);
   Visible := False;
   FBottom := S(24);
-  FTimer := TTimer.Create(Self);
+  FTimer := TAuTimer.Create(Self);
   FTimer.Enabled := False;
   FTimer.OnTimer := @TimerTick;
   FocusOnClick := False;
@@ -800,6 +874,8 @@ var
   W: Integer;
 begin
   if Parent = nil then Exit;
+  { a note is shown from wherever its cause comes: a timer, a thread's answer }
+  UseDpiOf(Self);
   W := Ceil(Math.Max(TextWidth(FTitle, UIFont(13, True)), TextWidth(FText, UIFont(12.5)))) + S(84);
   if W > Parent.ClientWidth - S(40) then W := Parent.ClientWidth - S(40);
   if FText <> '' then Height := S(62) else Height := S(46);

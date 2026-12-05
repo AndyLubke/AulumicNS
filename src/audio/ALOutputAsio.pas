@@ -869,10 +869,13 @@ begin
   FHost := TAsioHost.Create(Self);
   if not FHost.Run(CMD_OPEN, HOST_TIMEOUT_MS) then
   begin
-    { the driver hangs: the host thread is left alone (it cannot be ended) }
+    { the driver hangs: the host thread is left alone (it cannot be ended).
+      It is still inside the driver, so the answer is one the play thread
+      never follows with another open - that would put a second thread into
+      the same driver call }
     FHost := nil;
     AErrorText := 'The ASIO driver does not respond.';
-    Exit(oorFailed);
+    Exit(oorTimedOut);
   end;
   Result := FResult;
   AErrorText := FResultText;

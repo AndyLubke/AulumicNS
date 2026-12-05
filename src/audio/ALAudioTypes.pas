@@ -174,7 +174,54 @@ type
 
   function DefaultResamplerConfig: TResamplerConfig; // Helper function
 
+// What the channels of a file are, from a channel mask as a WAV file in the
+// extensible form carries it (the channel bitmap of a CHAN chunk has the same
+// bits): the set bits in rising order are the channels in the order of the
+// file. A channel the stereo mix has no place for is chNone. nil when the
+// mask is 0 or does not name exactly AChannels channels.
+function RolesOfChannelMask(AMask: cardinal; AChannels: integer): TChannelRoles;
+// The role of the channel that bit ABit (0 .. 31) of such a mask names
+function RoleOfMaskBit(ABit: integer): TChannelRole;
+
 implementation
+
+const
+  // Bits 0 .. 17: front left, front right, front centre, LFE, back left, back
+  // right, front left of centre, front right of centre, back centre, side
+  // left, side right, top centre, top front left / centre / right, top back
+  // left / centre / right. A role stands for a weight in the mix: everything
+  // on the left that is not the front left goes there as a left surround
+  // does, a centre that is not the front centre as a rear centre does.
+  BIT_ROLES: array[0..17] of TChannelRole = (
+    chLeft, chRight, chCentre, chLfe, chSurroundLeft, chSurroundRight,
+    chSurroundLeft, chSurroundRight, chRear, chSurroundLeft, chSurroundRight,
+    chRear, chSurroundLeft, chCentre, chSurroundRight,
+    chSurroundLeft, chRear, chSurroundRight);
+
+function RoleOfMaskBit(ABit: integer): TChannelRole;
+begin
+  if (ABit >= 0) and (ABit <= High(BIT_ROLES)) then
+    Result := BIT_ROLES[ABit]
+  else
+    Result := chNone;
+end;
+
+function RolesOfChannelMask(AMask: cardinal; AChannels: integer): TChannelRoles;
+var
+  Bit, N: integer;
+begin
+  Result := nil;
+  if (AMask = 0) or (AChannels < 1) or (AChannels > 32) or (PopCnt(AMask) <> AChannels) then
+    Exit;
+  SetLength(Result, AChannels);
+  N := 0;
+  for Bit := 0 to 31 do
+    if (AMask and (cardinal(1) shl Bit)) <> 0 then
+    begin
+      Result[N] := RoleOfMaskBit(Bit);
+      Inc(N);
+    end;
+end;
 
 constructor EAudioEngineError.CreateTyped(Err: TAudioErrorType; const Msg: string; Rate: Integer);
 begin

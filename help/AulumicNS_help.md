@@ -62,6 +62,7 @@ Both skip the Windows mixer, so neither changes the audio.
 - **Playback priority:** Windows is asked to give the audio priority, so dropouts are less likely when the PC is busy.
 - **Look and feel:** Dark and light theme (or follow Windows), six accent colours, icons that stay sharp at every screen scaling, and one text size for all windows.
 - **Full screen and mini player:** Now Playing over the whole screen, for a TV across the room, and a small player that stays on top of other programs.
+- **Remote control:** A phone, a tablet or another computer on the home network controls playback, the queue, the library, the playlists and some settings in its web browser.
 - **Touch screens:** Swipe to scroll the library, the playlist, the help and Preferences, and to turn the pages of a booklet.
 
 While Aulumic plays, it has the device to itself: the browser and the sounds of Windows stay silent on that device.
@@ -210,6 +211,42 @@ Two other views of what plays: one for a screen across the room, one that takes 
 - **Controls:** The seek bar, the buttons for previous, play / pause and next, and the volume.
 - **Closing:** The cross closes Aulumic.
 
+# Remote control
+
+![Preferences: Network, the remote control](24-prefs-8-remote){1=85,14 2=55,25.5 3=66,32.5 4=70,38 5=59,70.5 6=70,81}
+
+A phone, a tablet or another computer on the home network controls Aulumic in its web browser; nothing is installed on it.
+
+## Switching it on and connecting
+
+- {1} **Remote control:** The switch in Preferences > Network; it is off until it is switched on. Windows then asks once whether Aulumic may use the network: allow it for private networks.
+- {2} **Address:** What to type into the browser of the phone or tablet, with Copy beside it. The QR code holds the same address for the phone's camera.
+- {3} **Code for a new device:** Six digits, asked once on each phone or tablet, together with a name for it. New code makes another one; devices already connected stay connected.
+- {4} **State:** Whether the remote control is running, or why not, for example when another program uses the port.
+- {5} **Devices:** Every phone or tablet that was let in, with Connected or the time it was last used. Remove ends its access at once; it then needs the code again.
+- {6} **Port:** 8080, changed only when another program uses that port.
+- **On the home screen:** Add to Home screen in the browser's menu puts a shortcut to the remote control on the home screen of a phone or tablet. It opens in the browser, with its address bar.
+- **Full screen:** Full screen, beside the Settings tab, hides the browser's bars. Exit in the same place ends it, as do the back gesture and loading the page again. iPhones don't offer it.
+
+## The five tabs
+
+- **Playing:** Cover, title, artist and album, the file's format and, when the signal is changed, what is done to it (as in the banner's rate line), the state of the signal path, the rating and the heart, the position, previous / play / next and the volume. A tap on the rating that is set takes it away.
+- **Queue:** The tracks of the playlist that plays, in the order they play, marked Played, Playing and Next. A tap on the heading brings the playing track into view. A tap on a track plays it or removes it from that playlist; the playing track and the tracks of an auto-playlist can't be removed.
+- **Library:** The albums as tiles, or the library level by level as in the library tree; the two buttons at the top switch between them. The arrow in front of the path goes one level up, and a tap on the Library tab itself goes back to the top. Two fingers moved apart or together on the tiles make them larger or smaller; with a mouse, the two buttons above the tiles or Ctrl and the wheel do. The search finds albums as tiles and tracks as a list. A tap on an album or a track, or on the button with three dots at the end of a row, offers Play now, Play next and Add to queue. Play now replaces the Default playlist, as Play in the library does; Play next needs shuffle off and a playlist in the order it was filled.
+- **Several at once:** Select at the top of the Queue and Library tabs turns a tap into a tick, for up to 100 rows. All in the bar under the list ticks every row, however long the list is; up to 100 of them can then be unticked, and None clears them. The bar then removes the ticked tracks from the playlist, or plays the ticked rows now, plays them next or adds them to the queue, in the order of the list. Cancel or Escape ends it, and so does another list, view or tab.
+- **Playlists:** The playlists, then the auto-playlists. A tap shows the tracks of one; Play plays it from the start, a tap on a track plays it from there, and Aulumic shows that playlist.
+- **Settings:** The Tone Control and its presets, ReplayGain, shuffle, repeat and Stop after current track. Theme and accent colour belong to the phone or tablet alone. The last line names the version of Aulumic that answers.
+- **Layout:** On a phone held upright the tabs are at the bottom. On its side, and on a tablet or a computer, they are at the left; on a wide screen Playing stays in view beside the other tabs.
+- **Keys:** In the browser of a computer, Space plays and pauses, the left and right arrow keys move 10 seconds and the up and down arrow keys change the volume.
+
+## Good to know
+
+- **Home network only:** The phone or tablet has to be on the same network as the PC; the remote control isn't reachable over the internet.
+- **Not encrypted:** The connection is plain http, which suits a home network. The code keeps other devices out.
+- **Several at once:** Every connected device shows the same state, and the last tap counts.
+- **While a window is open:** Changes to playlists and to the sound settings wait until the open window in Aulumic is closed.
+- **A new address:** When the router gives the PC another address, Preferences and the QR code show the new one, and the phone or tablet needs it once.
+
 # Signal Path
 
 Click the Signal path badge in the banner to see every stage between the file and the DAC. A stage that changes the signal is amber and has a dot at its icon.
@@ -224,7 +261,7 @@ The stages are the source file, the decoder or the DSD transport (DoP, native DS
 
 # Keyboard shortcuts
 
-![Preferences: Shortcuts lists them all](24-prefs-8)
+![Preferences: Shortcuts lists them all](24-prefs-9)
 
 All shortcuts are also listed in Preferences > Shortcuts.
 
@@ -311,16 +348,17 @@ All shortcuts are also listed in Preferences > Shortcuts.
 
 # Preferences
 
-![Preferences: every page is built the same way](24-prefs-1){1=19.5,14.5 2=76,22 3=80,66 4=91,87.5 5=64.5,87.5 6=12,87.5}
+![Preferences: every page is built the same way](24-prefs-1){1=19.5,14.5 2=76,22 3=87,64.5 4=91,87.5 5=64.5,87.5 6=12,87.5 7=87,2.6}
 
 Open Preferences from the main menu, with the gear in the title bar, or with Ctrl+P. Every page is built the same way; the numbers are those in the picture:
 
-- {1} **Pages:** Library, Appearance, Playlists, Output, DSD, Resampler, Volume, System and Shortcuts.
+- {1} **Pages:** Library, Appearance, Playlists, Output, DSD, Resampler, Volume, System, Network and Shortcuts.
 - {2} **Settings:** Every setting has a short description under its name.
 - {3} **Cards:** Settings that are set once and then left alone are in cards at the bottom of a page.
 - {4} **OK:** Keeps the changes; Cancel (or Esc) drops them.
 - {5} **Apply:** Uses the changes at once and keeps Preferences open. What was applied stays, also after Cancel.
 - {6} **Reset this page:** Sets the settings of the page in view back to their defaults; nothing changes until OK or Apply. The output device, the library folders, the volume lock and the Last.fm key are kept.
+- {7} **Help:** The question mark in the title bar, or F1, opens the help at the page shown.
 - **Related settings:** Some pages end with buttons that lead to a neighbouring subject, for example from Output to the audio thread settings on the System page.
 
 ## 1. Library page
@@ -433,12 +471,7 @@ These settings apply while PCM resampling is on.
   - **Automatic:** The default. Lowers the level only where it is needed.
   - **A fixed amount:** From `0.0 dB` to `-6.0 dB`. Lowers everything by that much. It is not applied when the volume is locked to 100 %.
 - **Enable soft clipping limiter:** Gently rounds off peaks that would otherwise clip. It isn't needed with Headroom set to Automatic, but helps with a fixed headroom.
-
-### Card: ReplayGain scan
-
-![The ReplayGain scan card, open](24-prefs-6-rgscan)
-
-- **Tracks at the same time:** How many tracks of an album the ReplayGain scanner measures at once. More is faster, but the processor gets warmer.
+- **Tracks at the same time:** Under ReplayGain scan. How many tracks of an album the ReplayGain scanner measures at once. More is faster, but the processor gets warmer.
 
 ### How automatic headroom works
 
@@ -454,6 +487,7 @@ These settings apply while PCM resampling is on.
 - **Keep music drives awake during playback:** Stops the drives with the playing music from falling asleep, so the next track starts without a delay.
 - **Animations:** Short fades and gliding movements. They are only shown while Animation effects is switched on in the Windows settings. Turn the switch off to have everything change at once.
 - **Use the graphics card:** The graphics card draws the lists and other large areas, which keeps scrolling smooth. Turn it off if parts of a window stay black or flicker.
+- **Always save the log:** Writes the log to `AulumicNSLog.txt` in the Data folder at every exit (the file is replaced each time). Without this switch a log is only saved after an error, as `AulumicNSLog_<date>.txt`. Turn it on to report a problem or to see what the last session did.
 
 ### Card: Audio thread
 
@@ -465,20 +499,19 @@ These settings help Windows give audio playback priority over other tasks. Leave
 - **Enable MMCSS ('Pro Audio' mode):** Registers the audio thread with Windows as a "Pro Audio" task, so it gets priority and is not throttled.
 - **Enable high-resolution kernel timer (1 ms):** Sets the Windows timer to 1 ms during playback and stops Windows from slowing the player down to save power. Turn it off to save battery on a laptop.
 
-### Card: Log
+## 9. Network page
 
-- **Always save the log:** Writes the log to `AulumicNSLog.txt` in the Data folder at every exit (the file is replaced each time). Without this switch a log is only saved after an error, as `AulumicNSLog_<date>.txt`. Turn it on to report a problem or to see what the last session did.
-
-### Card: Internet
+![Preferences: Network](24-prefs-8)
 
 - **Check for updates at start:** Asks GitHub once at every start whether a newer version is available. When there is one, a box offers to open its download page; Skip this version keeps the box away until a later version is released. Off by default.
 - **Last.fm API key:** Optional. Without a key Artist Info takes its biographies from Wikipedia; with a key from Last.fm, which knows more artists. Aulumic has no key built in.
   - **Getting one:** Last.fm gives biographies only to keys whose owner has a Pro subscription (paid). With one, create an API account at last.fm/api and paste its "API key" into this field. A key without Pro gets Wikipedia's text.
   - **From a file:** A file `LastFmKey.txt` with a key in it can be put next to `AulumicNS.exe`. While no key is entered here, Aulumic takes the key from that file at start and keeps it, so the file is only needed once.
+- **Remote control:** Lets a phone or tablet on the home network control Aulumic in its browser: the switch, the address with its QR code, the code for a new device, and the card Devices and port. See *Remote control*.
 
-## 9. Shortcuts page
+## 10. Shortcuts page
 
-![Preferences: Shortcuts](24-prefs-8)
+![Preferences: Shortcuts](24-prefs-9)
 
 All keyboard shortcuts at a glance; see also *Keyboard shortcuts*.
 
@@ -641,7 +674,7 @@ The ReplayGain scanner measures the loudness of music files with the built-in EB
 
 ![The ReplayGain scanner at work](37-replaygain-scan){1=33.3,31.9 2=33.3,45.7 3=41,59.2 4=64.4,81 5=85.9,81}
 
-Before it starts, the scanner asks whether to scan only the files without ReplayGain values, or all of them. The scan reads all the audio, so a large library or DSD albums can take a while; Preferences > Volume > ReplayGain scan lets it measure several tracks of an album at the same time. A file with more than two channels is measured as the stereo mix that is played.
+Before it starts, the scanner asks whether to scan only the files without ReplayGain values, or all of them. The scan reads all the audio, so a large library or DSD albums can take a while; Tracks at the same time in Preferences > Volume lets it measure several tracks of an album at the same time. A file with more than two channels is measured as the stereo mix that is played.
 
 While it runs, the window shows the album being scanned and how far it is {1}, the track being measured {2} and the place in the whole job {3}.
 
@@ -703,7 +736,7 @@ Artist Info shows a biography and a picture of an artist. To open it, click an a
 ![Artist Info](41-artist-info)
 
 - **Sources:** The information comes from Last.fm, Wikipedia and TheAudioDB; the artist's name is sent to these services. What comes back is kept in the Data folder, so it's there at once next time.
-- **Biography:** The introduction of the artist's English Wikipedia article, or Last.fm's text when the API key of a Last.fm Pro account is entered in Preferences > System > Internet. The line under the text names the source; a click on it opens that page.
+- **Biography:** The introduction of the artist's English Wikipedia article, or Last.fm's text when the API key of a Last.fm Pro account is entered in Preferences > Network. The line under the text names the source; a click on it opens that page.
 
 - **Edit (F2):** Edit the biography; it is saved automatically.
 - **Picture (Ctrl+O):** Choose a picture, drop an image file on the window, or paste one with Ctrl+V. Remove (Del) deletes it. Right-click the picture for these and for Copy picture (Ctrl+Shift+C), which puts it on the clipboard for other programs.
@@ -792,7 +825,7 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 
 - **Show log:** Main menu > Tools > Show log... (or Ctrl+L).
 - **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
-- **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System > Log): then `AulumicNSLog.txt` is written at every exit.
+- **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
 - **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, or a damaged file.
 - **Black or flickering areas in a window:** Turn off the setting Use the graphics card (Preferences > System), and please report the graphics card and its driver version.

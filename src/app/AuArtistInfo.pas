@@ -255,7 +255,7 @@ begin
   FSourceLbl.Hint := HINT_BIO_SOURCE;
   FSourceLbl.OnClick := @SourceClick;
   FSourceLbl.Visible := False;
-  FLoadTimer := TTimer.Create(Self);
+  FLoadTimer := TAuTimer.Create(Self);
   FLoadTimer.Enabled := False;
   FLoadTimer.Interval := PANEL_LOAD_DELAY_MS;
   FLoadTimer.OnTimer := @LoadTimer;
@@ -970,6 +970,7 @@ const
 var
   Came, Took: QWord;
 begin
+  UseDpiOf(Self);
   Came := GetTickCount64;
   if (ABioText = ERR_LASTFM_KEY_REJECTED) and not LastFmKeyRejectedLogged then
   begin

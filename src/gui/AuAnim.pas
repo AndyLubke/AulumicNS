@@ -88,7 +88,7 @@ function EaseOut(T: Single): Single;
 implementation
 
 uses
-  Windows, ExtCtrls;
+  Windows, ExtCtrls, AuTheme;
 
 type
   TAnimItem = class
@@ -265,6 +265,8 @@ begin
       FItems.Remove(It);
       It.Free;
     end;
+    { a step lays out and measures at the scaling of its owner's window }
+    if Owner <> nil then UseDpiOf(Owner);
     if Assigned(Step) then Step(Owner, Done)
     else if Owner <> nil then Owner.Invalidate;
   end;

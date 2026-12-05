@@ -724,6 +724,11 @@ procedure TPlayThread.Seek(Percent: double);
 begin
   EnterCriticalSection(FLock);
   try
+    // The next track has begun and the caller has not seen it yet
+    // (ReadAndClearSwapFlag): its position is one of the track before.
+    // Dropped - it must not be carried out in the new track.
+    if FTrackSwapped then
+      Exit;
     // Clamp seek position to 0.0..1.0
     FSeekPosition  := EnsureRange(Percent, 0.0, 1.0);
     FSeekRequested := True;
@@ -3155,6 +3160,9 @@ var
   { the device was started and not stopped since: a Resume between two
     looks at FPaused must not leave it stopped }
   Started           : Boolean;
+  { Stop arrived between the open and the start: the stream is closed
+    without having been started }
+  Cancelled         : Boolean;
   WaitResult        : TOutputWait;
   LockRetries       : Integer;
   RecoveryStartTick : QWord;   // 0 = not recovering
@@ -3252,6 +3260,9 @@ var
 
     FWasClipped   := False;
     FTrackSwapped := True;
+    // A seek that came too late to be carried out in the track that ended
+    // is dropped with it (see Seek)
+    FSeekRequested := False;
   end;
 
   procedure CommitHardwareRateSwap;
@@ -3263,6 +3274,9 @@ var
 
     FWasClipped          := False;
     FTrackSwapped        := True;
+    // (as in CommitSeamlessSwap: the open for the new rate must not take a
+    // position asked for in the track that ended)
+    FSeekRequested       := False;
     FInputSampleRate     := FNextInputRate;
     FOutputSampleRate    := FNextOutputRate;
     FReplayGainDB        := FNextReplayGainDB;
@@ -3735,6 +3749,16 @@ begin
             else
               raise EAudioEngineError.CreateTyped(aeDeviceInUse, ERR_AUDIO_INUSE);
           end;
+
+          oorTimedOut:
+          begin
+            // The driver did not answer the open in time and may still be at
+            // work on it. Reported at once with the output's text: no second
+            // try, no lower DSD rate - each would be another open of a driver
+            // that has not come back from the first one.
+            LogEvent(ord(alWasapiInitFailed), HR);
+            raise EAudioEngineError.CreateTyped(aeAudioFail, OpenErrorText);
+          end;
         else
           begin
             // oorFailed: anything else than a refused format (exclusive mode
@@ -3769,7 +3793,16 @@ begin
 
       // The open output is closed via try..finally even if
       // an exception occurs below or inside the inner playback loop
+      Cancelled := False;
       try
+        // Stop arrived while the device was being opened: closed again
+        // without a buffer and without a start
+        if WaitForSingleObject(FStopEvent, 0) = WAIT_OBJECT_0 then
+        begin
+          Cancelled := True;
+          Break;
+        end;
+
         // The format the output opened
         OutFmt         := Output.Format;
         LockRetries    := 0;
@@ -3884,6 +3917,15 @@ begin
           end
           else
             Output.ReleaseBuffer(True);
+        end;
+
+        // Stop arrived while the first buffers were filled: the device is
+        // not started for a track that was already left (it would play the
+        // start of it, fading)
+        if WaitForSingleObject(FStopEvent, 0) = WAIT_OBJECT_0 then
+        begin
+          Cancelled := True;
+          Break;
         end;
 
         // Do not start the device when Pause arrived before the
@@ -4096,13 +4138,17 @@ begin
         if Assigned(RetiredSource) then
           FreeAndNil(RetiredSource);
 
-        // The last buffers play before Close (see EndStreamHere)
-        if DrainBeforeClose and (not NeedsRecovery) then
-          Output.Drain(FStopEvent)
-        // Closed in the middle of the music (a manual switch to
-        // a track of another rate, Stop): not cut at a full sample value
-        else if not NeedsRecovery then
-          Output.FadeOut;
+        // (a stream that was never started has nothing to play out or fade)
+        if not Cancelled then
+        begin
+          // The last buffers play before Close (see EndStreamHere)
+          if DrainBeforeClose and (not NeedsRecovery) then
+            Output.Drain(FStopEvent)
+          // Closed in the middle of the music (a manual switch to
+          // a track of another rate, Stop): not cut at a full sample value
+          else if not NeedsRecovery then
+            Output.FadeOut;
+        end;
         LogStreamSummary;   // dropouts, margin, time per buffer
 
         // Close stops the stream and

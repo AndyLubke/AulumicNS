@@ -79,6 +79,23 @@ function ThumbCacheIsCurrent: Boolean;
 procedure MarkThumbCacheCurrent;
 { a thumbnail file of another size than CACHE_THUMB_SIZE (its header is read) }
 function ThumbnailHasOldSize(const AThumbFile: string): Boolean;
+{ a thumbnail file that is there with the first and the last bytes of a
+  picture: False for a missing, an empty, a cut-off or a zero-filled file.
+  Only the bytes decide: a file that cannot be opened counts as whole. }
+function ThumbnailIsWhole(const AThumbFile: string): Boolean;
+{ no such file, or one of no bytes: what a scan asks of every album (the
+  folder's entry alone answers, the file is not opened) }
+function ThumbnailMissingOrEmpty(const AThumbFile: string): Boolean;
+{ What the tiles and the playlist ask before they read a thumbnail: True for
+  a whole one. A file that is there without the bytes of a picture is
+  deleted, so that the next scan makes it again. }
+function ThumbnailReady(const AThumbFile: string): Boolean;
+{ Tidies the thumbnail folder and returns how many files it deleted: the
+  temporary files of thumbnails that are older than a day, and - with AKeep,
+  the sorted names (without '.jpg') of the thumbnails in use - every
+  thumbnail that is not in AKeep and was written before ABefore. Files with
+  any other name are left alone. }
+function PruneThumbnailCache(AKeep: TStrings; ABefore: TDateTime): Integer;
 
 // AForce: replace an existing thumbnail (the cover may have changed); when no
 // cover can be read, an existing thumbnail is kept
@@ -844,6 +861,9 @@ end;
 { The banner draws Meta.CoverData / FolderCoverData with
   AuGfx.ImageFromBytes }
 
+const
+  THUMB_HASH_UNKNOWN = 'unknown_album';
+
 function GenerateAlbumHash(const AlbumArtist, Album, FolderPath: string): string;
 var
   RawStr: string;
@@ -858,7 +878,7 @@ begin
   end;
 
   if RawStr = '|' then
-    Result := 'unknown_album'
+    Result := THUMB_HASH_UNKNOWN
   else
     Result := MDPrint(MD5String(RawStr));
 end;
@@ -937,6 +957,112 @@ var
   W, H: Integer;
 begin
   Result := ImageSizeFromFile(AThumbFile, W, H) and (W > 0) and (W <> CACHE_THUMB_SIZE);
+end;
+
+{ A thumbnail is a JPEG file: it begins with the start marker (FF D8) and
+  ends with the end marker (FF D9). A file whose name reached the disk
+  without its bytes (a power cut) is empty, or zeros for a part or all of
+  its length, and fails one of the two. }
+function ThumbnailIsWhole(const AThumbFile: string): Boolean;
+var
+  FS: TFileStream;
+  Head, Tail: array[0..1] of Byte;
+begin
+  Result := False;
+  if not FileExists(LongPath(AThumbFile)) then Exit;
+  try
+    FS := TFileStream.Create(LongPath(AThumbFile), fmOpenRead or fmShareDenyNone);
+  except
+    // there, but held by another program: its bytes cannot be judged
+    Exit(True);
+  end;
+  try
+    try
+      if FS.Size < 4 then Exit;
+      FS.ReadBuffer(Head, 2);
+      FS.Position := FS.Size - 2;
+      FS.ReadBuffer(Tail, 2);
+      Result := (Head[0] = $FF) and (Head[1] = $D8) and (Tail[0] = $FF) and (Tail[1] = $D9);
+    except
+      Result := True;
+    end;
+  finally
+    FS.Free;
+  end;
+end;
+
+function ThumbnailMissingOrEmpty(const AThumbFile: string): Boolean;
+var
+  SR: TSearchRec;
+begin
+  if FindFirst(LongPath(AThumbFile), faAnyFile, SR) <> 0 then Exit(True);
+  Result := ((SR.Attr and faDirectory) <> 0) or (SR.Size <= 0);
+  SysUtils.FindClose(SR);
+end;
+
+function ThumbnailReady(const AThumbFile: string): Boolean;
+begin
+  Result := ThumbnailIsWhole(AThumbFile);
+  if (not Result) and FileExists(LongPath(AThumbFile)) then
+  try
+    SysUtils.DeleteFile(LongPath(AThumbFile));
+  except
+    // it stays; the next look tries again
+  end;
+end;
+
+{ the part of a thumbnail's file name in front of '.jpg': an MD5 in small
+  hex digits, or the one fixed name (GenerateAlbumHash) }
+function IsThumbHash(const S: string): Boolean;
+var
+  I: Integer;
+begin
+  if S = THUMB_HASH_UNKNOWN then Exit(True);
+  Result := Length(S) = 32;
+  if Result then
+    for I := 1 to 32 do
+      if not (S[I] in ['0'..'9', 'a'..'f']) then Exit(False);
+end;
+
+function PruneThumbnailCache(AKeep: TStrings; ABefore: TDateTime): Integer;
+const
+  THUMB_EXT = '.jpg';
+  TEMP_EXT  = '.tmp';
+var
+  SR: TSearchRec;
+  Name, Hash: string;
+  P: Integer;
+  Gone: Boolean;
+begin
+  Result := 0;
+  if (AppCacheThumbsDir = '') or not DirectoryExists(LongPath(AppCacheThumbsDir)) then Exit;
+  if FindFirst(LongPath(AppCacheThumbsDir + '*'), faAnyFile, SR) <> 0 then Exit;
+  try
+    repeat
+      if (SR.Attr and faDirectory) <> 0 then Continue;
+      Name := LowerCase(SR.Name);
+      Gone := False;
+      if (Length(Name) > Length(TEMP_EXT)) and (Copy(Name, Length(Name) - Length(TEMP_EXT) + 1, Length(TEMP_EXT)) = TEMP_EXT) then
+      begin
+        // <hash>.jpg.<thread>.tmp, left by a write that never ended
+        P := Pos(THUMB_EXT + '.', Name);
+        Gone := (P > 1) and IsThumbHash(Copy(Name, 1, P - 1)) and (SR.TimeStamp < Now - 1);
+      end
+      else if (AKeep <> nil) and (ExtractFileExt(Name) = THUMB_EXT) then
+      begin
+        Hash := Copy(Name, 1, Length(Name) - Length(THUMB_EXT));
+        Gone := IsThumbHash(Hash) and (AKeep.IndexOf(Hash) < 0) and (SR.TimeStamp < ABefore);
+      end;
+      if Gone then
+      try
+        if SysUtils.DeleteFile(LongPath(AppCacheThumbsDir + SR.Name)) then Inc(Result);
+      except
+        // in use: it stays
+      end;
+    until FindNext(SR) <> 0;
+  finally
+    SysUtils.FindClose(SR);
+  end;
 end;
 
 { The thumbnail is made with the picture decoder of Windows (AuGfx / WIC),
@@ -1042,7 +1168,8 @@ begin
   if not DirectoryExists(LongPath(AppCacheThumbsDir)) then
     ForceDirectories(AppCacheThumbsDir);
 
-  if (not AForce) and FileExists(LongPath(DestThumbPath)) then
+  // (a file that is there without the bytes of a picture is made again)
+  if (not AForce) and ThumbnailIsWhole(DestThumbPath) then
   begin
     SetLength(Meta.CoverData, 0); // Purge payload instantly
     Exit;
@@ -1092,7 +1219,7 @@ begin
         end;
 
         // Atomic rename without hardware write-through stall
-        if AForce or (not FileExists(LongPath(DestThumbPath))) then
+        if AForce or (not ThumbnailIsWhole(DestThumbPath)) then
           CommitAtomicFile(TempThumbPath, DestThumbPath, False);
       finally
         if FileExists(LongPath(TempThumbPath)) then

@@ -108,7 +108,7 @@ end;
 
 { the grouping and formats of the shown playlist (its own, else the
   defaults of the preferences) }
-procedure TMainForm.ApplyView(P: PStoredPlaylist; const ADateSuffix: string);
+procedure TMainForm.ApplyView(APane: TPlaylistPane; P: PStoredPlaylist; const ADateSuffix: string);
 var
   G: TGroupingMode;
   HF, TF: string;
@@ -125,8 +125,37 @@ begin
   Rev := False;
   if P <> nil then DecodeSort(P^.SortMode, SM, Rev);
   { the columns and the sort of its flat list }
-  if P <> nil then FPl.SetFlatLayout(P^.FlatCols, P^.FlatSort) else FPl.SetFlatLayout('', '');
-  FPl.SetView(G, HF, TF, ADateSuffix, (P <> nil) and (P^.Kind = pkAuto), SM, Rev);
+  if P <> nil then APane.SetFlatLayout(P^.FlatCols, P^.FlatSort) else APane.SetFlatLayout('', '');
+  APane.SetView(G, HF, TF, ADateSuffix, (P <> nil) and (P^.Kind = pkAuto), SM, Rev);
+end;
+
+{ P's tracks into APane, in the order and with the view the playlist has:
+  an auto-playlist from the library, a playlist from its stored entries }
+procedure TMainForm.FillPlaylistPane(APane: TPlaylistPane; P: PStoredPlaylist);
+var
+  L: TTrackList;
+  Suffix: string;
+begin
+  if P^.Kind = pkAuto then
+  begin
+    { the tracks of the query, from the library }
+    Suffix := '';
+    L := TTrackList.Create;
+    try
+      if FLibrary <> nil then FLibrary.GetTracksByQuery(P^.Query, L, True);
+      if not SortAutoPlaylistByDate(L.List, P^.Query, PlGroupMode(P), Suffix) then Suffix := '';
+      ApplyView(APane, P, Suffix);
+      APane.Clear;
+      APane.AddTracks(L);
+    finally
+      L.Free;
+    end;
+  end
+  else
+  begin
+    ApplyView(APane, P, '');
+    APane.LoadEntries(P^.Entries);
+  end;
 end;
 
 { the selection a playlist had when it was left, kept while the program runs
@@ -176,8 +205,6 @@ end;
 procedure TMainForm.ShowPlaylist(const AName: string; AForce: Boolean);
 var
   P: PStoredPlaylist;
-  L: TTrackList;
-  Suffix: string;
   E, OldSel: Integer;
   Sel: TIntArray;
   Keep: TPlSelection;
@@ -211,26 +238,7 @@ begin
     the way (FLoadingPl) }
   FLoadingPl := True;
   try
-    if P^.Kind = pkAuto then
-    begin
-      { the tracks of the query, from the library }
-      Suffix := '';
-      L := TTrackList.Create;
-      try
-        if FLibrary <> nil then FLibrary.GetTracksByQuery(P^.Query, L, True);
-        if not SortAutoPlaylistByDate(L.List, P^.Query, PlGroupMode(P), Suffix) then Suffix := '';
-        ApplyView(P, Suffix);
-        FPl.Clear;
-        FPl.AddTracks(L);
-      finally
-        L.Free;
-      end;
-    end
-    else
-    begin
-      ApplyView(P, '');
-      FPl.LoadEntries(P^.Entries);
-    end;
+    FillPlaylistPane(FPl, P);
   finally
     FLoadingPl := False;
   end;
@@ -321,6 +329,8 @@ begin
   FPlStatusDirty := True;
   if FShuttingDown or FPl.IsDemo or FLoadingPl then Exit;
   if not FPl.ReadOnly then FPlSaveDue := GetTickCount64 + PL_SAVE_DELAY_MS;
+  { the remote's lists were made from what the pane showed }
+  if FRemotePlEdits = High(Integer) then FRemotePlEdits := 0 else Inc(FRemotePlEdits);
   if SameText(FShownPl, FPlayingPl) then
   begin
     if FPl.PlayingEntry < 0 then FPl.PlayingEntry := FPl.IndexOfId(FPlayingId);

@@ -1,0 +1,2262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#14161c">
+<title>Aulumic remote</title>
+<style>
+:root {
+  --bg: #14161c; --panel: #1c1f27; --input: #262a35; --border: #2e3340;
+  --text: #f1f3f7; --dim: #a4abbb; --accent: #7aa7e8; --on-accent: #0d1320;
+  --warn: #e9b872; --good: #7fd6a4; --hover: rgba(255, 255, 255, 0.07);
+}
+/* the light colours: the device's setting, unless the page is set to one theme */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f4f5f8; --panel: #ffffff; --input: #ffffff; --border: #cfd4de;
+    --text: #171a21; --dim: #596074; --accent: #2f62b5; --on-accent: #ffffff;
+    --warn: #8a5a00; --good: #1c7a47; --hover: rgba(0, 0, 0, 0.06);
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f4f5f8; --panel: #ffffff; --input: #ffffff; --border: #cfd4de;
+  --text: #171a21; --dim: #596074; --accent: #2f62b5; --on-accent: #ffffff;
+  --warn: #8a5a00; --good: #1c7a47; --hover: rgba(0, 0, 0, 0.06);
+}
+* { box-sizing: border-box; }
+/* the page never scrolls sideways or as a whole: its panes scroll (a page
+   wider than the screen would be shown shrunk by a phone) */
+html, body { height: 100%; width: 100%; overflow: hidden; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.45 "Segoe UI", Roboto, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+svg { display: block; }
+button { font: inherit; color: inherit; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; }
+p { margin: 0 0 18px; color: var(--dim); }
+.small { font-size: 14px; }
+
+/* ---- the first connection, and "not answering" ---- */
+#gate {
+  height: 100%; overflow: auto; display: flex; align-items: center; justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+}
+#gate main { width: 100%; max-width: 420px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 28px 24px; }
+label { display: block; font-size: 14px; color: var(--dim); margin: 0 0 6px; }
+.field { margin-bottom: 18px; }
+.field input {
+  width: 100%; height: 52px; padding: 0 14px; font: inherit; color: var(--text);
+  background: var(--input); border: 1px solid var(--border); border-radius: 10px;
+}
+#code { font-size: 26px; letter-spacing: 0.35em; text-align: center; font-variant-numeric: tabular-nums; }
+.primary {
+  width: 100%; height: 52px; font-weight: 600; border: 0; border-radius: 10px;
+  background: var(--accent); color: var(--on-accent); cursor: pointer;
+}
+.primary:disabled { opacity: 0.5; cursor: default; }
+.note { min-height: 24px; margin: 14px 0 0; color: var(--warn); }
+
+/* ---- the remote: tabs, the Playing pane, the pane of the other tabs ---- */
+#app {
+  height: 100vh; height: 100dvh; width: 100%;
+  display: grid; grid-template: auto 1fr auto / minmax(0, 1fr);
+}
+#bar { grid-row: 1; grid-column: 1 / -1; min-width: 0; }
+.strip {
+  display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: 14px;
+  background: var(--panel); border-bottom: 1px solid var(--border); color: var(--dim);
+}
+.strip span { flex: 1; }
+.strip button {
+  flex: none; height: 36px; padding: 0 14px; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; cursor: pointer;
+}
+.pane { grid-row: 2; grid-column: 1; overflow: auto; min-height: 0; min-width: 0; container-type: size; }
+nav {
+  grid-row: 3; grid-column: 1; min-width: 0; display: flex; background: var(--panel); border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tab {
+  flex: 1; min-width: 0; height: 60px; border: 0; background: transparent; color: var(--dim); cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  font-size: 12px; position: relative;
+}
+.tab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tab .teeth { stroke-width: 3.2; stroke-linecap: butt; }
+.tab span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab[hidden] { display: none; }
+body[data-l="stack"] #fsWord { font-size: 11px; letter-spacing: -0.3px; }
+.tab[aria-selected="true"] { color: var(--text); font-weight: 600; }
+/* the chosen tab has a line, not only another colour */
+.tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 22%; right: 22%; top: 0; height: 3px; border-radius: 0 0 3px 3px;
+  background: var(--accent);
+}
+@media (hover: hover) { .tab:hover, .ibtn:hover, .star:hover, .strip button:hover { background: var(--hover); } }
+
+/* Playing */
+.np {
+  max-width: 560px; margin: 0 auto; min-height: 100%; padding: 14px 20px 16px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; }
+.head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--dim); letter-spacing: 0.04em; text-transform: uppercase; }
+.sig { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--dim); }
+.mark {
+  width: 18px; height: 18px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center;
+  font-size: 12px; line-height: 1; color: var(--on-accent);
+}
+.mark.ok { background: var(--good); }
+.mark.dot { background: transparent; border: 2px solid var(--warn); position: relative; }
+.mark.dot::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.mark.off { background: transparent; border: 2px solid var(--warn); }
+.coverbox { display: flex; justify-content: center; }
+.cover {
+  width: min(100%, max(130px, calc(100vh - 560px))); width: min(100%, max(130px, calc(100cqh - 450px - var(--pathh))));
+  aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--panel); border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: center; color: var(--dim);
+}
+.cover img { width: 100%; height: 100%; object-fit: contain; }
+.cover svg { width: 38%; height: 38%; fill: none; stroke: currentColor; stroke-width: 1.2; }
+.meta { min-width: 0; }
+.title { font-size: 21px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sub { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src { color: var(--dim); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 20px; }
+.src[hidden] { display: none; }
+/* the line of what is done takes its room from the cover, so nothing scrolls */
+.np { --pathh: 0px; }
+.np.haspath { --pathh: 20px; }
+/* Where the cover cannot give the room - a phone on its side (the text
+   column sets the height there) and a pane so short that the cover is at
+   its smallest - the line goes beside the format, after a dot. The format
+   keeps its width; the line is the one that is cut when both do not fit. */
+body[data-l="rail"] .np.haspath { --pathh: 0px; }
+body[data-l="rail"] .srcs { display: flex; min-width: 0; }
+body[data-l="rail"] #src { flex: 0 0 auto; max-width: 70%; }
+body[data-l="rail"] #srcPath { flex: 0 1 auto; min-width: 0; }
+body[data-l="rail"] #srcPath::before { content: "  \00b7  "; white-space: pre; }
+@container (max-height: 599px) {
+  .np.haspath { --pathh: 0px; }
+  .srcs { display: flex; min-width: 0; }
+  #src { flex: 0 0 auto; max-width: 70%; }
+  #srcPath { flex: 0 1 auto; min-width: 0; }
+  #srcPath::before { content: "  \00b7  "; white-space: pre; }
+}
+.rate { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 14px; }
+.stars { display: flex; min-width: 0; }
+.star, .ibtn {
+  border: 0; background: transparent; cursor: pointer; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.star { flex: 0 1 40px; min-width: 26px; height: 44px; border-radius: 8px; color: var(--dim); }
+.star svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.star.on { color: var(--accent); }
+.star.on svg { fill: currentColor; }
+.words { font-size: 14px; color: var(--dim); min-height: 20px; padding-left: 8px; }
+.heart { width: 44px; height: 44px; color: var(--dim); }
+.ibtn.heart svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+.heart.on { color: var(--accent); }
+.ibtn.heart.on svg { fill: currentColor; }
+.fav { text-align: right; padding: 0 4px 0 0; }
+input[type="range"] { width: 100%; height: 32px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+input[type="range"]:disabled { cursor: default; opacity: 0.5; }
+.times { display: flex; justify-content: space-between; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.transport { display: flex; align-items: center; justify-content: center; gap: 26px; }
+.ibtn { width: 56px; height: 56px; }
+.ibtn svg { width: 30px; height: 30px; fill: currentColor; }
+.ibtn.play { width: 68px; height: 68px; background: var(--accent); color: var(--on-accent); }
+.ibtn.play svg { width: 34px; height: 34px; }
+@media (hover: hover) { .ibtn.play:hover { background: var(--accent); filter: brightness(1.08); } }
+.volume { display: flex; align-items: center; gap: 12px; }
+.volume svg { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--dim); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.volume output { flex: none; min-width: 52px; text-align: right; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+button:disabled { opacity: 0.4; cursor: default; }
+.offline .np { opacity: 0.55; }
+
+/* the tabs that are not built yet */
+.later { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+.later h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+.later p { margin: 0; }
+
+/* the lists: the queue, the playlists, the tracks of one playlist */
+.lv { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.lhead {
+  flex: none; display: flex; align-items: center; gap: 12px; min-height: 64px;
+  padding: 10px 16px 10px 20px; border-bottom: 1px solid var(--border);
+}
+.htext { flex: 1; min-width: 0; }
+.lhead h2 { margin: 0; font-size: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the queue's heading is a button: it brings the playing track into view */
+.hjump {
+  display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; margin: -4px -6px; padding: 4px 6px;
+  border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left;
+}
+.hjump svg { flex: none; width: 18px; height: 18px; fill: var(--accent); }
+.hjump span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hjump:disabled { opacity: 1; cursor: default; }
+.hjump:disabled svg { display: none; }
+@media (hover: hover) { .hjump:not(:disabled):hover { background: var(--hover); } }
+.lsub { font-size: 14px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vlist { touch-action: pan-y; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.vspace { position: relative; }
+.plain { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
+.row {
+  position: absolute; left: 0; right: 0; height: 60px; width: 100%; display: flex; align-items: center; gap: 12px;
+  padding: 0 16px 0 6px; border: 0; background: transparent; text-align: left; cursor: pointer; color: var(--text);
+}
+.plain .row { position: relative; }
+.row .num {
+  width: 44px; flex: none; display: flex; justify-content: flex-end; color: var(--dim);
+  font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.row .num svg { width: 22px; height: 22px; fill: currentColor; }
+.row .num svg.line { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.row .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.row .t1, .row .t2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .t2 { font-size: 14px; color: var(--dim); }
+.row .end {
+  flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 14px; color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.row .tag { font-size: 13px; }
+.row.now .t1, .row.now .num, .row.now .tag { color: var(--accent); font-weight: 600; }
+.row.played .t1 { color: var(--dim); }
+.row.wait .t1 { width: 55%; height: 14px; margin: 3px 0; border-radius: 4px; background: var(--input); }
+.row.wait .t2 { width: 35%; height: 12px; margin: 3px 0; border-radius: 4px; background: var(--input); }
+@media (hover: hover) { .row:not(.wait):hover, .back:hover { background: var(--hover); } }
+.section { margin: 18px 20px 6px; font-size: 14px; font-weight: 600; color: var(--dim); letter-spacing: 0.04em; text-transform: uppercase; }
+.back {
+  flex: none; height: 44px; padding: 0 12px 0 4px; border: 0; border-radius: 8px; background: transparent;
+  display: flex; align-items: center; gap: 2px; cursor: pointer; color: var(--text);
+}
+.back svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.playall {
+  flex: none; height: 44px; padding: 0 18px 0 12px; border: 0; border-radius: 22px; cursor: pointer;
+  background: var(--accent); color: var(--on-accent); font-weight: 600; display: flex; align-items: center; gap: 6px;
+}
+.playall svg { width: 22px; height: 22px; fill: currentColor; }
+/* a narrow screen: the way back is its arrow alone */
+@media (max-width: 520px) { .back span { display: none; } #pv .lhead { padding-left: 8px; } }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+.empty h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+.empty p { margin: 0 0 14px; }
+.empty button { height: 44px; padding: 0 18px; border: 1px solid var(--border); border-radius: 10px; background: transparent; cursor: pointer; }
+
+/* the library: tiles or the tree's levels, the search, the way back */
+.libhead { gap: 8px; padding-left: 10px; }
+.vbtn {
+  flex: none; width: 44px; height: 44px; border: 1px solid transparent; border-radius: 10px; background: transparent;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--dim);
+}
+.vbtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* the view in use: a frame and the text colour, not a colour alone */
+.vbtn[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--input); }
+#bSearch {
+  flex: 1; min-width: 0; height: 44px; padding: 0 12px; font: inherit; color: var(--text);
+  background: var(--input); border: 1px solid var(--border); border-radius: 10px;
+}
+.subline { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; overflow-x: auto; white-space: nowrap; font-size: 14px; color: var(--dim); scrollbar-width: none; }
+.crumbs button { flex: none; height: 36px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.crumbs span { flex: none; padding: 0 8px; }
+.crumbs i { flex: none; font-style: normal; }
+/* one level up: fixed in front of the path, which can scroll away */
+.upbtn {
+  flex: none; width: 36px; height: 36px; margin-left: -6px; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.upbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .upbtn:not(:disabled):hover { background: var(--hover); } }
+.sortbtn {
+  flex: none; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: transparent;
+  display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px;
+}
+.sortbtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* the size of the tiles, for a device with a mouse (fingers pinch): two buttons in one frame */
+.sizebtns { flex: none; display: flex; height: 36px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.sizebtns[hidden] { display: none; }
+.sizebtns button { width: 36px; height: 100%; border: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.sizebtns button + button { border-left: 1px solid var(--border); }
+.sizebtns svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+@media (hover: hover) { .sizebtns button:not(:disabled):hover { background: var(--hover); } }
+.librow { padding: 0; gap: 0; cursor: default; }
+.rowmain {
+  flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 6px;
+  border: 0; background: transparent; text-align: left; color: inherit; cursor: pointer;
+}
+.rowmain .chev { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--dim); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.more { flex: none; width: 52px; height: 100%; border: 0; background: transparent; color: var(--dim); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.more svg { width: 22px; height: 22px; fill: currentColor; }
+.tile {
+  position: absolute; display: flex; flex-direction: column; gap: 2px; padding: 8px; border: 0; border-radius: 10px;
+  background: transparent; text-align: left; color: var(--text); cursor: pointer; overflow: hidden;
+}
+.tile .art {
+  position: relative; width: 100%; aspect-ratio: 1; flex: none; border-radius: 8px; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--dim);
+}
+.tile .art svg { width: 40%; height: 40%; fill: none; stroke: currentColor; stroke-width: 1.2; }
+.tile .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tile .t1 { font-size: 14px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .t2 { font-size: 13px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) { .tile:hover, .rowmain:hover, .more:hover, .vbtn:hover, .sortbtn:hover, .crumbs button:hover { background: var(--hover); } }
+
+/* several rows at once: the Select button, a disc per row, the bar under the list */
+.selbtn {
+  flex: none; height: 36px; padding: 0 12px 0 8px; border: 1px solid var(--border); border-radius: 8px; background: transparent;
+  display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px;
+}
+.selbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* on: a frame in the accent and the field's background, as the view buttons */
+.selbtn[aria-pressed="true"] { border-color: var(--accent); background: var(--input); font-weight: 600; }
+.tick {
+  width: 24px; height: 24px; flex: none; border-radius: 50%; border: 2px solid var(--dim);
+  display: flex; align-items: center; justify-content: center;
+}
+.tick svg { width: 14px; height: 14px; fill: none; stroke: var(--on-accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.tick.on { background: var(--accent); border-color: var(--accent); }
+/* a row that is ticked: the disc filled with a tick, and a tint */
+.row.picked, .tile.picked { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.tile .tick { position: absolute; top: 6px; left: 6px; z-index: 1; background: rgba(0, 0, 0, 0.45); border-color: #ffffff; }
+.tile .art .tick svg { width: 14px; height: 14px; fill: none; stroke: var(--on-accent); stroke-width: 3; }
+.tile .tick.on { background: var(--accent); border-color: var(--accent); }
+.tile.picked .art { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row.nopick .t1, .row.nopick .num { opacity: 0.55; }
+.selbar {
+  flex: none; display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 12px;
+  border-top: 1px solid var(--border); background: var(--panel);
+}
+.selbar .selcount { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.selcancel {
+  flex: none; height: 44px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: transparent; cursor: pointer;
+}
+.selgo {
+  flex: none; height: 44px; padding: 0 18px; border: 0; border-radius: 22px; cursor: pointer;
+  background: var(--accent); color: var(--on-accent); font-weight: 600;
+}
+/* a narrow phone: four things in the bar, so less air and the count as a number */
+@media (max-width: 430px) {
+  .selbar { gap: 6px; padding: 8px; }
+  .selcancel { padding: 0 10px; }
+  .selgo { padding: 0 14px; }
+  .selword { display: none; }
+}
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (hover: hover) { .selbtn:hover, .selcancel:hover { background: var(--hover); } .selbtn[aria-pressed="true"]:hover { background: var(--input); } }
+
+/* Settings: a row per setting, its state as a word as well as a shape */
+.settings { padding: 0 0 16px; }
+.settings > * { max-width: 640px; }
+.about { padding: 18px 20px 4px; font-size: 13px; color: var(--dim); }
+.setrow {
+  display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 16px 8px 20px;
+  border: 0; background: transparent; width: 100%; text-align: left; color: var(--text);
+}
+.setrow.col { flex-direction: column; align-items: stretch; gap: 8px; }
+.setname { flex: 1; min-width: 0; }
+.setname .lsub { white-space: normal; }
+button.setrow { cursor: pointer; }
+.setval { flex: none; color: var(--dim); font-size: 15px; display: flex; align-items: center; gap: 4px; }
+.setval svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.switch {
+  flex: none; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 4px; border: 0;
+  background: transparent; cursor: pointer; color: var(--text); font-size: 15px;
+}
+.switch .track {
+  width: 46px; height: 28px; border-radius: 14px; border: 2px solid var(--dim); position: relative; flex: none;
+}
+.switch .knob {
+  position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--dim);
+  transition: left 0.15s;
+}
+.switch[aria-checked="true"] .track { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"] .knob { left: 21px; background: var(--on-accent); }
+.switch .word { min-width: 28px; text-align: left; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.seg button {
+  flex: 1 1 0; min-width: 84px; min-height: 44px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 10px;
+  background: transparent; cursor: pointer; color: var(--text); font-size: 15px; line-height: 1.15;
+}
+/* the choice in use: filled, bold and with a tick */
+.seg button[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.seg button[aria-checked="true"]::before { content: "\2713\00a0"; }
+.swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.swatch {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 0; border: 0; border-radius: 10px;
+  background: transparent; cursor: pointer; color: var(--dim); font-size: 13px;
+}
+.swatch .dot {
+  width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  border: 3px solid transparent; font-size: 16px; font-weight: 700;
+}
+/* the accent in use: a ring around it, a tick in it and its name in bold */
+.swatch[aria-checked="true"] { color: var(--text); font-weight: 600; }
+.swatch[aria-checked="true"] .dot { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+@media (hover: hover) { button.setrow:hover, .switch:hover, .seg button:hover, .swatch:hover { background: var(--hover); } .seg button[aria-checked="true"]:hover { background: var(--accent); } }
+
+/* what a tap on a track offers */
+#sheet { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-end; justify-content: center; }
+#sheetBg { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5); }
+.sheetbox {
+  position: relative; width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 16px 16px 0 0;
+  padding: 18px 16px max(16px, env(safe-area-inset-bottom));
+}
+body[data-l="wide"] #sheet { align-items: center; }
+body[data-l="wide"] .sheetbox { border-radius: 16px; }
+#sheetTitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sheetSub { margin: -8px 0 6px; font-size: 14px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheetbtn {
+  height: 52px; border: 1px solid var(--border); border-radius: 10px; background: transparent; font-weight: 600; cursor: pointer;
+}
+@media (hover: hover) { .sheetbtn:hover, .empty button:hover { background: var(--hover); } }
+
+/* a phone on its side: the tabs as icons at the left, the cover beside the controls */
+body[data-l="rail"] #app { grid-template: auto 1fr / 64px minmax(0, 1fr); }
+body[data-l="rail"] nav, body[data-l="wide"] nav {
+  grid-row: 2; grid-column: 1; flex-direction: column; justify-content: flex-start; border-top: 0;
+  border-right: 1px solid var(--border); padding: 8px 0 0; overflow: auto;
+}
+body[data-l="rail"] .pane { grid-column: 2; }
+body[data-l="rail"] .tab { flex: none; height: 50px; }
+body[data-l="rail"] .tab span { display: none; }
+body[data-l="rail"] .tab[aria-selected="true"]::after, body[data-l="wide"] .tab[aria-selected="true"]::after {
+  left: 0; right: auto; top: 22%; bottom: 22%; width: 3px; height: auto; border-radius: 0 3px 3px 0;
+}
+body[data-l="rail"] .np {
+  max-width: none; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-auto-rows: min-content;
+  column-gap: 20px; row-gap: 4px; align-content: center; padding: 8px 18px;
+}
+body[data-l="rail"] .coverbox { grid-column: 1; grid-row: 1 / span 7; align-self: center; }
+body[data-l="rail"] .cover { width: calc(100vh - 28px); width: min(42cqw, calc(100cqh - 22px - var(--pathh))); max-width: 42vw; }
+body[data-l="rail"] .np > :not(.coverbox) { grid-column: 2; }
+body[data-l="rail"] .title { font-size: 18px; -webkit-line-clamp: 1; }
+body[data-l="rail"] .ibtn { width: 48px; height: 48px; }
+body[data-l="rail"] .ibtn.play { width: 54px; height: 54px; }
+body[data-l="rail"] .star { height: 38px; }
+body[data-l="rail"] .heart { height: 38px; grid-column: 3; grid-row: 1; }
+body[data-l="rail"] .rate { grid-template-columns: auto 1fr auto; }
+body[data-l="rail"] .stars { grid-column: 1; grid-row: 1; }
+body[data-l="rail"] #rateText { grid-column: 2; grid-row: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body[data-l="rail"] #favText { display: none; }
+
+/* a tablet on its side, a desktop: Playing always at the left, the chosen tab beside it */
+body[data-l="wide"] #app { grid-template: auto 1fr / 190px clamp(340px, 30%, 600px) minmax(0, 1fr); }
+body[data-l="wide"] .tab {
+  flex: none; height: 52px; flex-direction: row; justify-content: flex-start; gap: 14px; padding: 0 20px; font-size: 15px;
+}
+body[data-l="wide"] #tab-now { display: none; }
+body[data-l="wide"] #now { grid-column: 2; border-right: 1px solid var(--border); }
+body[data-l="wide"] #other { grid-column: 3; }
+body[data-l="wide"] .np { max-width: 460px; justify-content: center; }
+body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); width: min(100%, max(130px, calc(100cqh - 450px - var(--pathh)))); }
+</style>
+</head>
+<body data-l="stack">
+
+<div id="gate" hidden>
+  <main>
+    <section class="card" id="pair" hidden>
+      <h1>Aulumic remote</h1>
+      <p>Enter the code shown in Aulumic under Preferences &gt; Network &gt; Remote control.</p>
+      <form id="pairForm" autocomplete="off">
+        <div class="field">
+          <label for="code">Code</label>
+          <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" required>
+        </div>
+        <div class="field">
+          <label for="name">Name of this device</label>
+          <input id="name" maxlength="40" required>
+        </div>
+        <button class="primary" id="connect" type="submit">Connect</button>
+      </form>
+      <p class="note" id="pairNote" role="status" aria-live="polite"></p>
+    </section>
+    <section class="card" id="lost" hidden>
+      <h1>Aulumic remote</h1>
+      <p>Aulumic is not answering. It may be closed, or the remote control is switched off.</p>
+      <p class="small">Trying again by itself.</p>
+    </section>
+  </main>
+</div>
+
+<div id="app" hidden>
+  <div id="bar">
+    <div class="strip" id="offline" hidden role="status">
+      <i class="mark off" aria-hidden="true"></i><span id="offlineText">Not connected. Trying again.</span>
+    </div>
+    <div class="strip" id="note" hidden role="status"><span id="noteText"></span></div>
+    <div class="strip" id="hint" hidden>
+      <span id="hintText">Full screen, beside Settings, hides the browser's bars. Add to Home screen in the browser's menu gives a quick way back.</span>
+      <button type="button" id="hintOk">Got it</button>
+    </div>
+  </div>
+
+  <section class="pane" id="now" aria-label="Now playing">
+    <div class="np">
+      <div class="head">
+        <h2>Now playing</h2>
+        <div class="sig" id="sig" hidden><i class="mark" id="sigMark" aria-hidden="true"></i><span id="sigText"></span></div>
+      </div>
+      <div class="coverbox">
+        <div class="cover" id="cover">
+          <svg id="coverNone" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+          <img id="coverImg" alt="" hidden>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="title" id="title"></div>
+        <div class="sub" id="sub"></div>
+      </div>
+      <div class="srcs">
+        <div class="src" id="src"></div>
+        <div class="src" id="srcPath" hidden></div>
+      </div>
+      <div class="rate">
+        <div class="stars" id="stars" role="group" aria-label="Rating"></div>
+        <button type="button" class="ibtn heart" id="heart" aria-pressed="false" aria-label="Favourite">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.4-4.5-7.4-10A4.2 4.2 0 0 1 12 7.7a4.2 4.2 0 0 1 7.4 2.6c0 5.5-7.4 10-7.4 10z"/></svg>
+        </button>
+        <span class="words" id="rateText"></span>
+        <span class="words fav" id="favText"></span>
+      </div>
+      <div>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position" disabled>
+        <div class="times"><span id="tPos">0:00</span><span id="tDur">0:00</span></div>
+      </div>
+      <div class="transport">
+        <button type="button" class="ibtn" id="prev" aria-label="Previous track">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 6v12L10 12zM6 6h2.2v12H6z"/></svg>
+        </button>
+        <button type="button" class="ibtn play" id="play" aria-label="Play">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon" d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button type="button" class="ibtn" id="next" aria-label="Next track">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 6v12L14 12zM15.8 6H18v12h-2.2z"/></svg>
+        </button>
+      </div>
+      <div class="volume">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>
+        <input type="range" id="vol" min="0" max="100" value="0" aria-label="Volume">
+        <output id="volText" for="vol"></output>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane" id="other" hidden>
+    <div class="lv" id="qv" hidden>
+      <div class="lhead">
+        <div class="htext">
+          <h2><button type="button" class="hjump" id="qJump" title="Go to the playing track">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span id="qTitle">Queue</span>
+          </button></h2>
+          <div class="lsub" id="qSub"></div>
+        </div>
+        <button type="button" class="selbtn" id="qSelBtn" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.2l2.6 2.6 4.9-5.2"/></svg>Select
+        </button>
+      </div>
+      <div class="vlist" id="qBox"><div class="vspace" id="qSpace" role="list" aria-label="Queue"></div></div>
+      <div class="selbar" id="qSelBar" hidden>
+        <button type="button" class="selcancel" id="qSelCancel">Cancel</button>
+        <button type="button" class="selcancel" id="qSelAll">All</button>
+        <span class="selcount" id="qSelCount" role="status" aria-live="polite"></span>
+        <button type="button" class="selgo" id="qSelGo">Remove</button>
+      </div>
+      <div class="empty" id="qEmpty" hidden>
+        <h2>The queue is empty</h2>
+        <p>Start a playlist to fill it.</p>
+        <button type="button" id="qGo">Playlists</button>
+      </div>
+    </div>
+    <div class="lv" id="lv" hidden>
+      <div class="lhead"><div class="htext"><h2>Playlists</h2></div></div>
+      <div class="plain" id="lvBox" role="list" aria-label="Playlists"></div>
+    </div>
+    <div class="lv" id="pv" hidden>
+      <div class="lhead">
+        <button type="button" class="back" id="pBack" aria-label="Back to the playlists">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg><span>Playlists</span>
+        </button>
+        <div class="htext"><h2 id="pTitle"></h2><div class="lsub" id="pSub"></div></div>
+        <button type="button" class="playall" id="pPlay">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>Play
+        </button>
+      </div>
+      <div class="vlist" id="pBox"><div class="vspace" id="pSpace" role="list"></div></div>
+    </div>
+    <div class="lv" id="bv" hidden>
+      <div class="lhead libhead">
+        <button type="button" class="vbtn" id="bTiles" aria-pressed="true" aria-label="Albums as tiles">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="6" height="6" rx="1"/><rect x="13.5" y="4.5" width="6" height="6" rx="1"/><rect x="4.5" y="13.5" width="6" height="6" rx="1"/><rect x="13.5" y="13.5" width="6" height="6" rx="1"/></svg>
+        </button>
+        <button type="button" class="vbtn" id="bTree" aria-pressed="false" aria-label="Library as a list">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h10M9 12h10M9 17h10M5 7h.01M5 12h.01M5 17h.01"/></svg>
+        </button>
+        <input type="search" id="bSearch" placeholder="Search the library" aria-label="Search the library" maxlength="60" enterkeyhint="search" autocomplete="off">
+      </div>
+      <div class="subline">
+        <button type="button" class="upbtn" id="bUp" aria-label="Up one level" title="Up one level" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></svg>
+        </button>
+        <div class="crumbs" id="bCrumbs"></div>
+        <div class="sizebtns" id="bSize" role="group" aria-label="Tile size" hidden>
+          <button type="button" id="bSmaller" aria-label="Smaller tiles" title="Smaller tiles">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>
+          </button>
+          <button type="button" id="bLarger" aria-label="Larger tiles" title="Larger tiles">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg>
+          </button>
+        </div>
+        <button type="button" class="sortbtn" id="bSort" hidden></button>
+        <button type="button" class="selbtn" id="bSelBtn" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.2l2.6 2.6 4.9-5.2"/></svg>Select
+        </button>
+      </div>
+      <div class="vlist" id="bBox"><div class="vspace" id="bSpace" role="list" aria-label="Library"></div></div>
+      <div class="selbar" id="bSelBar" hidden>
+        <button type="button" class="selcancel" id="bSelCancel">Cancel</button>
+        <button type="button" class="selcancel" id="bSelAll">All</button>
+        <span class="selcount" id="bSelCount" role="status" aria-live="polite"></span>
+        <button type="button" class="selgo" id="bSelGo">Play or add</button>
+      </div>
+      <div class="empty" id="bEmpty" hidden><h2 id="bEmptyText"></h2></div>
+    </div>
+    <div class="lv" id="sv" hidden>
+      <div class="lhead"><div class="htext"><h2>Settings</h2></div></div>
+      <div class="plain settings">
+        <div class="section" role="heading" aria-level="3">Playback</div>
+        <div class="setrow col">
+          <div id="lShuffle">Shuffle</div>
+          <div class="seg" role="radiogroup" aria-labelledby="lShuffle" id="sShuffle" data-cmd="shuffle">
+            <button type="button" role="radio" data-v="0">Off</button><button type="button" role="radio" data-v="1">Tracks</button><button type="button" role="radio" data-v="2">Albums</button>
+          </div>
+        </div>
+        <div class="setrow col">
+          <div id="lRepeat">Repeat</div>
+          <div class="seg" role="radiogroup" aria-labelledby="lRepeat" id="sRepeat" data-cmd="repeat">
+            <button type="button" role="radio" data-v="0">Off</button><button type="button" role="radio" data-v="1">All</button><button type="button" role="radio" data-v="2">One track</button>
+          </div>
+        </div>
+        <div class="setrow">
+          <div class="setname">Stop after current track</div>
+          <button type="button" class="switch" id="sStop" role="switch" aria-checked="false" aria-label="Stop after current track">
+            <span class="track"><span class="knob"></span></span><span class="word" id="sStopWord">Off</span>
+          </button>
+        </div>
+        <div class="section" role="heading" aria-level="3">Sound</div>
+        <div class="setrow">
+          <div class="setname"><div>Tone Control</div><div class="lsub" id="sToneNote"></div></div>
+          <button type="button" class="switch" id="sTone" role="switch" aria-checked="false" aria-label="Tone Control">
+            <span class="track"><span class="knob"></span></span><span class="word" id="sToneWord">Off</span>
+          </button>
+        </div>
+        <button type="button" class="setrow" id="sPreset">
+          <span class="setname">Tone preset</span>
+          <span class="setval"><span id="sPresetText"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></span>
+        </button>
+        <div class="setrow col">
+          <div id="lRg">ReplayGain</div>
+          <div class="seg" role="radiogroup" aria-labelledby="lRg" id="sRg" data-cmd="rg">
+            <button type="button" role="radio" data-v="0">Disabled</button><button type="button" role="radio" data-v="1">Track</button><button type="button" role="radio" data-v="2">Album</button>
+          </div>
+        </div>
+        <div class="section" role="heading" aria-level="3">This device</div>
+        <div class="setrow col">
+          <div id="lTheme">Theme</div>
+          <div class="seg" role="radiogroup" aria-labelledby="lTheme" id="sTheme">
+            <button type="button" role="radio" data-v="system">System</button><button type="button" role="radio" data-v="dark">Dark</button><button type="button" role="radio" data-v="light">Light</button>
+          </div>
+        </div>
+        <div class="setrow col">
+          <div id="lAccent">Accent</div>
+          <div class="swatches" role="radiogroup" aria-labelledby="lAccent" id="sAccent"></div>
+        </div>
+        <div class="about" id="sAbout"></div>
+      </div>
+    </div>
+    <div class="later" id="later" hidden><h2 id="laterTitle"></h2><p>Coming in a later step.</p></div>
+  </section>
+
+  <nav id="tabs" role="tablist" aria-label="Sections">
+    <button type="button" class="tab" role="tab" id="tab-now" data-tab="now">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.3 8.8l5 3.2-5 3.2z"/></svg><span>Playing</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-queue" data-tab="queue">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg><span>Queue</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-library" data-tab="library">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5v14M9.5 5v14M13.5 6.5l4.5 12"/></svg><span>Library</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-playlists" data-tab="playlists">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h10M5 12h7M5 17h5M17.5 9v8"/><circle cx="15.3" cy="17" r="2.2"/><path d="M17.5 9l2.5 1"/></svg><span>Playlists</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-settings" data-tab="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.3"/><path class="teeth" d="M18 12h2.6M16.24 16.24l1.84 1.84M12 18v2.6M7.76 16.24l-1.84 1.84M6 12H3.4M7.76 7.76L5.92 5.92M12 6V3.4M16.24 7.76l1.84-1.84"/></svg><span>Settings</span>
+    </button>
+    <button type="button" class="tab" id="fsTab" hidden aria-label="Full screen" title="Full screen">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path id="fsIcon" d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15"/></svg><span id="fsWord">Full screen</span>
+    </button>
+  </nav>
+</div>
+
+<div id="sheet" hidden>
+  <div id="sheetBg"></div>
+  <div class="sheetbox" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div id="sheetTitle"></div>
+    <div id="sheetSub"></div>
+    <div id="sheetBtns" style="display: contents"></div>
+    <button type="button" class="sheetbtn" id="sheetCancel">Cancel</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var TAB_NAMES = { now: 'Playing', queue: 'Queue', library: 'Library', playlists: 'Playlists', settings: 'Settings' };
+  var ICON_PLAY = 'M8 5v14l11-7z';
+  var ICON_PAUSE = 'M6.5 5h4v14h-4zM13.5 5h4v14h-4z';
+  var STAR = 'M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z';
+
+  var pc = '';
+  var socket = null;
+  var retryMs = 1000;
+  var waitTimer = null;
+  var st = null;            /* the player's state as Aulumic sent it last */
+  var stAt = 0;             /* when it came */
+  var tab = 'now';
+  var layout = 'stack';
+  var seeking = false;
+  var volHold = 0;          /* the volume slider is in the hand until then */
+  var volSent = 0;
+  var coverShown = -1;
+
+  /* what the device keeps: the theme of the page, the tab, the hint */
+  function keep(key, value) {
+    try {
+      if (value === undefined) return localStorage.getItem(key);
+      localStorage.setItem(key, value);
+    } catch (err) { /* a browser that keeps nothing */ }
+    return null;
+  }
+
+  /* the accents of Aulumic: pastel in the dark theme, deeper in the light one */
+  var ACCENT_NAMES = ['Blue', 'Mint', 'Yellow', 'Peach', 'Rose', 'Lilac'];
+  var ACCENT_DARK = ['#75a3e1', '#6ce0bd', '#f0dc94', '#ecaa81', '#cd7a98', '#e2c7fd'];
+  var ACCENT_LIGHT = ['#006dca', '#069463', '#b48b07', '#be6243', '#9c466a', '#584584'];
+  var darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function luminance(hex) {
+    var v = [1, 3, 5].map(function (i) {
+      var c = parseInt(hex.substr(i, 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  }
+
+  /* the text on an accent: white or near black, whichever stands out more */
+  function onAccent(hex) {
+    var l = luminance(hex);
+    return 1.05 / (l + 0.05) >= (l + 0.05) / (luminance('#111317') + 0.05) ? '#ffffff' : '#111317';
+  }
+
+  function themeChoice() {
+    var t = keep('theme');
+    return t === 'dark' || t === 'light' ? t : 'system';
+  }
+
+  function accentChoice() {
+    var a = parseInt(keep('accent'), 10);
+    return a >= 0 && a < ACCENT_NAMES.length ? a : 0;
+  }
+
+  function isDark() {
+    var t = themeChoice();
+    if (t !== 'system') return t === 'dark';
+    return darkQuery ? darkQuery.matches : true;
+  }
+
+  function applyTheme() {
+    var t = themeChoice(), root = document.documentElement;
+    if (t !== 'system') root.setAttribute('data-theme', t); else root.removeAttribute('data-theme');
+    var acc = (isDark() ? ACCENT_DARK : ACCENT_LIGHT)[accentChoice()];
+    root.style.setProperty('--accent', acc);
+    root.style.setProperty('--on-accent', onAccent(acc));
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', isDark() ? '#14161c' : '#f4f5f8');
+    if ($('sAccent')) showDeviceSettings();
+  }
+
+  /* ---- which arrangement the window has room for ---- */
+  var layoutW = 0;
+  function typing() {
+    var a = document.activeElement;
+    return !!a && (a.tagName === 'INPUT' && a.type !== 'range' || a.tagName === 'TEXTAREA');
+  }
+
+  function doLayout() {
+    /* the size of the page, not of what a pinch or the keyboard leaves in view */
+    var de = document.documentElement;
+    var w = de.clientWidth || window.innerWidth, h = de.clientHeight || window.innerHeight, l;
+    /* the on-screen keyboard takes height, not width: a phone held upright
+       stays arranged as it is while something is typed */
+    if (layoutW === w && typing()) { showTab(tab); return; }
+    layoutW = w;
+    if (w >= 900 && w > h && h >= 520) l = 'wide';
+    else if (w > h && h < 520) l = 'rail';
+    else l = 'stack';
+    if (l !== layout) {
+      layout = l;
+      document.body.setAttribute('data-l', l);
+    }
+    showTab(tab);
+  }
+
+  function showTab(name) {
+    tab = name;
+    keep('tab', name);
+    /* with Playing always in view, its tab stands for the first of the others */
+    var shown = (layout === 'wide' && name === 'now') ? 'queue' : name;
+    var tabs = document.querySelectorAll('.tab[data-tab]');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].setAttribute('aria-selected', tabs[i].getAttribute('data-tab') === shown ? 'true' : 'false');
+    }
+    $('now').hidden = layout !== 'wide' && shown !== 'now';
+    $('other').hidden = shown === 'now';
+    $('qv').hidden = shown !== 'queue';
+    $('lv').hidden = shown !== 'playlists' || !!plOpen;
+    $('pv').hidden = shown !== 'playlists' || !plOpen;
+    $('bv').hidden = shown !== 'library';
+    $('sv').hidden = shown !== 'settings';
+    $('later').hidden = true;
+    $('laterTitle').textContent = TAB_NAMES[shown] || '';
+    if (!qList) return;
+    checkSel();
+    if (shown === 'queue') queueSeen();
+    if (shown === 'library') {
+      if (!lib.lid) openLibRoot(); else bList.draw();
+    }
+    if (shown === 'playlists') {
+      if (!lists || (st && st.lver !== listsVer)) askLists();
+      if (plOpen) pList.draw();
+    }
+  }
+
+  /* ---- first connection ---- */
+  function gate(view) {
+    $('app').hidden = view !== '';
+    $('gate').hidden = view === '';
+    $('pair').hidden = view !== 'pair';
+    $('lost').hidden = view !== 'lost';
+  }
+
+  function guessName() {
+    var ua = navigator.userAgent || '';
+    if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android phone' : 'Android tablet';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua)) return 'iPad';
+    if (/Windows/.test(ua)) return 'Windows PC';
+    if (/Macintosh/.test(ua)) return 'Mac';
+    return 'Browser';
+  }
+
+  function pauseNote(seconds) {
+    var left = seconds;
+    var btn = $('connect');
+    clearInterval(waitTimer);
+    btn.disabled = true;
+    function tick() {
+      if (left <= 0) {
+        clearInterval(waitTimer);
+        btn.disabled = false;
+        $('pairNote').textContent = '';
+        return;
+      }
+      $('pairNote').textContent = 'Too many wrong codes. Try again in ' + left + ' s.';
+      left -= 1;
+    }
+    tick();
+    waitTimer = setInterval(tick, 1000);
+  }
+
+  function setOnline(on) {
+    $('offline').hidden = on;
+    $('offlineText').textContent = 'Aulumic' + (pc ? ' on ' + pc : '') + ' is not answering. Trying again.';
+    document.body.classList.toggle('offline', !on);
+  }
+
+  function hello() {
+    fetch('/api/hello', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        retryMs = 1000;
+        if (j.paired) {
+          pc = j.pc || 'this PC';
+          gate('');
+          if (!socket) setOnline(false);
+          openSocket();
+        } else {
+          gate('pair');
+          if (!$('name').value) $('name').value = guessName();
+          if (j.wait > 0) pauseNote(j.wait);
+          $('code').focus();
+        }
+      })
+      .catch(function () {
+        /* a remote that was in use stays in view, with its note */
+        if ($('app').hidden) gate('lost'); else setOnline(false);
+        setTimeout(hello, retryMs);
+        retryMs = Math.min(retryMs * 2, 8000);
+      });
+  }
+
+  function openSocket() {
+    if (socket) return;
+    var s = new WebSocket('ws://' + location.host + '/ws');
+    socket = s;
+    s.onmessage = function (e) {
+      var m;
+      try { m = JSON.parse(e.data); } catch (err) { return; }
+      if (!m) return;
+      if (m.t === 'hello') {
+        if (m.pc) pc = m.pc;
+        $('sAbout').textContent = m.ver ? 'Aulumic ' + m.ver + (m.built ? '  ·  built ' + m.built : '') + (pc ? '  ·  on ' + pc : '') : '';
+        setOnline(true);
+        /* a program started again counts its versions from the start: what
+           the lists have is asked for again */
+        endSel();
+        qList.ver = null;
+        pList.ver = null;
+        listsVer = -1;
+        listsAsked = 0;
+        if (tab === 'playlists' || plOpen) askLists();
+        lib.lid = 0;
+        bList.ver = null;
+        if (!$('bv').hidden) openLibRoot();
+      } else if (m.t === 'state') {
+        st = m;
+        stAt = Date.now();
+        render();
+      } else {
+        listMessage(m);
+      }
+    };
+    s.onclose = function (e) {
+      socket = null;
+      if (e.code === 4001) {
+        /* this device was removed in Preferences */
+        gate('pair');
+        $('pairNote').textContent = 'This device was removed in Aulumic. Enter the code to connect again.';
+        return;
+      }
+      setOnline(false);
+      setTimeout(hello, retryMs);
+      retryMs = Math.min(retryMs * 2, 8000);
+    };
+  }
+
+  function send(text) {
+    if (socket && socket.readyState === 1) socket.send(text);
+  }
+
+  /* ---- the lists ---- */
+  var ROW_H = 60;
+  var PAGE = 100;
+  var ICON_NOW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+  var ICON_LIST = '<svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h10M5 12h7M5 17h5M17.5 9v8"/><circle cx="15.3" cy="17" r="2.2"/></svg>';
+  var ICON_AUTO = '<svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6h15l-6 7v5l-3 1.5V13z"/></svg>';
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* the length of a list: as a clock up to ten hours, then in hours */
+  function totalText(sec) {
+    return sec < 36000 ? clock(sec) : Math.round(sec / 3600).toLocaleString('en-GB') + ' hours';
+  }
+
+  function tracksText(n) {
+    return n.toLocaleString('en-GB') + (n === 1 ? ' track' : ' tracks');
+  }
+
+  /* A list that only has the rows in view: they are asked for a hundred at a
+     time as it scrolls, and dropped when the list changed (another version). */
+  function VList(box, space, ask, rowHtml, onTap) {
+    var self = this;
+    this.box = box;
+    this.space = space;
+    this.ask = ask;
+    this.rowHtml = rowHtml;
+    this.ver = null;
+    this.count = 0;
+    this.pages = {};
+    this.asked = {};
+    this.key = '';
+    this.mark = '';
+    this.cols = 1;            /* tiles: several in a row */
+    this.rowH = ROW_H;
+    this.cellW = 0;           /* 0: the whole width */
+    this.measure = null;      /* sets cols, rowH and cellW before a draw */
+    this.onMore = null;       /* the button at the end of a row */
+    box.addEventListener('scroll', function () { self.draw(); }, { passive: true });
+    space.addEventListener('click', function (e) {
+      var m = e.target.closest ? e.target.closest('[data-more]') : null;
+      var r = e.target.closest ? e.target.closest('[data-i]') : null;
+      var i = m ? +m.getAttribute('data-more') : (r ? +r.getAttribute('data-i') : -1);
+      var row = i >= 0 ? self.row(i) : null;
+      if (!row) return;
+      if (m && self.onMore) self.onMore(i, row); else if (r) onTap(i, row);
+    });
+    /* a cover that is not there leaves the picture of "no cover" */
+    space.addEventListener('error', function (e) {
+      if (e.target && e.target.tagName === 'IMG') e.target.remove();
+    }, true);
+  }
+  VList.prototype.fit = function () {
+    this.space.style.height = (Math.ceil(this.count / this.cols) * this.rowH) + 'px';
+  };
+  /* where item i is drawn */
+  VList.prototype.place = function (i) {
+    var s = 'top:' + (Math.floor(i / this.cols) * this.rowH) + 'px;height:' + this.rowH + 'px';
+    if (this.cellW > 0) s += ';left:' + ((i % this.cols) * this.cellW) + 'px;width:' + this.cellW + 'px';
+    return ' style="' + s + '"';
+  };
+  /* AQuiet: rows follow at once (put draws), so nothing is drawn or asked for yet */
+  VList.prototype.reset = function (count, ver, quiet) {
+    if (ver !== this.ver) {
+      this.pages = {};
+      this.asked = {};
+      this.ver = ver;
+    }
+    this.count = count;
+    this.fit();
+    this.key = '';
+    if (!quiet) this.draw();
+  };
+  VList.prototype.put = function (from, rows) {
+    var p = Math.floor(from / PAGE);
+    this.pages[p] = rows;
+    delete this.asked[p];
+    this.key = '';
+    this.draw();
+  };
+  VList.prototype.row = function (i) {
+    var p = this.pages[Math.floor(i / PAGE)];
+    return p ? p[i % PAGE] || null : null;
+  };
+  VList.prototype.draw = function () {
+    if (!this.box.offsetParent) return;          /* not on the screen */
+    if (this.measure) {
+      var c = this.cols, rh = this.rowH, cw = this.cellW;
+      this.measure(this);
+      if (c !== this.cols || rh !== this.rowH || cw !== this.cellW) { this.fit(); this.key = ''; }
+    }
+    var top = this.box.scrollTop, h = this.box.clientHeight;
+    var first = Math.max(0, (Math.floor(top / this.rowH) - 3) * this.cols);
+    var last = Math.min(this.count - 1, (Math.ceil((top + h) / this.rowH) + 3) * this.cols - 1);
+    var now = Date.now();
+    if (last >= first) {
+      for (var p = Math.floor(first / PAGE); p <= Math.floor(last / PAGE); p++) {
+        if (!this.pages[p] && !(this.asked[p] > now - 3000)) {
+          this.asked[p] = now;
+          this.ask(p * PAGE);
+        }
+      }
+    }
+    var key = first + ':' + last + ':' + this.mark;
+    if (key === this.key) return;
+    this.key = key;
+    var html = '';
+    for (var i = first; i <= last; i++) html += this.rowHtml(i, this.row(i), this.place(i));
+    this.space.innerHTML = html;
+  };
+
+  function rowParts(top, i, cls, num, title, sub, sec, tag, tap) {
+    if (!tap) {
+      return '<div class="row wait"' + top + ' role="listitem"><span class="num">' + num +
+        '</span><span class="txt"><span class="t1"></span><span class="t2"></span></span></div>';
+    }
+    return '<button type="button" class="row' + cls + '" data-i="' + i + '"' + top + ' role="listitem">' +
+      '<span class="num">' + num + '</span><span class="txt"><span class="t1">' + esc(title) +
+      '</span><span class="t2">' + esc(sub) + '</span></span><span class="end"><span>' +
+      (sec > 0 ? clock(sec) : '') + '</span><span class="tag">' + tag + '</span></span></button>';
+  }
+
+  /* the queue: in the order it plays, the playing track with a shape and a
+     word, the one after it, the ones played before it */
+  var qList, qScrolledFor = null;
+  function queueRow(i, r, at) {
+    var cls = '', tag = '', num = String(i + 1);
+    var playing = !!st && i === st.qpos;
+    if (playing) { cls = ' now'; tag = 'Playing'; num = ICON_NOW; }
+    else if (st && i === st.qnext) tag = 'Next';
+    else if (st && st.qpos >= 0 && i < st.qpos) { cls = ' played'; tag = 'Played'; }
+    if (!r) return rowParts(at, i, '', String(i + 1), '', '', 0, '', false);
+    /* selecting: a disc in place of the number; the playing track stays */
+    if (sel && sel.where === 'queue') {
+      if (playing) cls += ' nopick';
+      else {
+        num = tickHtml(selOn(r.id));
+        if (selOn(r.id)) cls += ' picked';
+      }
+    }
+    return rowParts(at, i, cls, num, r.t, r.s, r.sec, tag, true);
+  }
+
+  function showQueueHead() {
+    var n = st ? st.qcount : 0;
+    $('qTitle').textContent = st && st.qname ? 'Queue  ·  ' + st.qname : 'Queue';
+    $('qSub').textContent = n > 0 ? tracksText(n) + (st.qsec > 0 ? '  ·  ' + totalText(st.qsec) : '') : '';
+    $('qBox').hidden = n === 0;
+    $('qEmpty').hidden = n > 0 || !st;
+    /* nothing can be taken out of an auto-playlist */
+    $('qSelBtn').hidden = !st || n === 0 || !!st.qauto;
+    $('qJump').disabled = !st || n === 0 || !(st.qpos >= 0);
+  }
+
+  /* the playing track near the top of the list, as when the queue is first shown */
+  function queueJump() {
+    if (!st || !(st.qpos >= 0) || !qList.box.offsetParent) return;
+    qList.box.scrollTop = Math.max(0, (st.qpos - 2) * ROW_H);
+    qList.draw();
+  }
+
+  function queueSeen() {
+    if (!st) return;
+    showQueueHead();
+    var mark = st.qpos + ':' + st.qnext;
+    if (st.qver !== qList.ver || st.qcount !== qList.count) qList.reset(st.qcount, st.qver);
+    if (mark !== qList.mark) {
+      qList.mark = mark;
+      /* a ticked track that starts to play is no longer ticked */
+      var r = sel && sel.where === 'queue' && st.qpos >= 0 ? qList.row(st.qpos) : null;
+      if (r && sel.picked[r.id]) {
+        delete sel.picked[r.id];
+        sel.n--;
+        showSel();
+      } else if (r && sel.all && sel.out[r.id]) {
+        /* ... and one left out of All is no longer counted as left out */
+        delete sel.out[r.id];
+        sel.nout--;
+        showSel();
+      } else if (sel && sel.where === 'queue' && sel.all) showSel();
+      qList.draw();
+    }
+    /* a queue shown for the first time (or made from another playlist): the
+       playing track in view */
+    if (qScrolledFor !== st.qname && qList.box.offsetParent && st.qpos >= 0) {
+      qScrolledFor = st.qname;
+      queueJump();
+    }
+  }
+
+  /* the playlists: the list of them, and one playlist's tracks */
+  var lists = null, listsVer = -1, listsAsked = 0, plOpen = null, pList;
+  function askLists() {
+    var now = Date.now();
+    if (now - listsAsked < 1500) return;
+    listsAsked = now;
+    send('lists');
+  }
+
+  function showLists(m) {
+    lists = m.items || [];
+    listsVer = m.ver;
+    listsAsked = 0;
+    var html = '', i, it, autoDone = false;
+    for (i = 0; i < lists.length; i++) {
+      it = lists[i];
+      if (it[2] && !autoDone) {
+        autoDone = true;
+        html += '<div class="section" role="presentation">Auto-playlists</div>';
+      }
+      html += '<button type="button" class="row' + (it[3] ? ' now' : '') + '" data-n="' + i + '" role="listitem">' +
+        '<span class="num">' + (it[2] ? ICON_AUTO : ICON_LIST) + '</span><span class="txt"><span class="t1">' +
+        esc(it[0]) + '</span><span class="t2">' + tracksText(it[1]) + (it[2] ? '  ·  Auto' : '') +
+        '</span></span><span class="end"><span class="tag">' + (it[3] ? 'Playing' : '') + '</span></span></button>';
+    }
+    $('lvBox').innerHTML = html;
+    /* a playlist that is open stays open, wherever it is in the new list */
+    if (plOpen) {
+      var at = -1;
+      for (i = 0; i < lists.length; i++) if (lists[i][0] === plOpen.name) at = i;
+      if (at < 0) closePlaylist();
+      else openPlaylist(at, true);
+    }
+  }
+
+  function openPlaylist(n, again) {
+    var it = lists[n];
+    var top = again && plOpen ? $('pBox').scrollTop : 0;
+    plOpen = { n: n, name: it[0], count: it[1] };
+    $('pTitle').textContent = it[0];
+    $('pSub').textContent = tracksText(it[1]) + (it[2] ? '  ·  Auto' : '');
+    $('pPlay').disabled = it[1] === 0;
+    showTab('playlists');
+    pList.reset(it[1], listsVer + ':' + n);
+    $('pBox').scrollTop = top;
+    pList.draw();
+  }
+
+  function closePlaylist() {
+    plOpen = null;
+    showTab('playlists');
+  }
+
+  function listRow(i, r, at) {
+    if (!r) return rowParts(at, i, '', String(i + 1), '', '', 0, '', false);
+    return rowParts(at, i, '', String(i + 1), r.t, r.s, r.sec, '', true);
+  }
+
+  function playFrom(i) {
+    if (!plOpen) return;
+    send('pplay ' + listsVer + ' ' + plOpen.n + ' ' + i);
+    /* on a phone the Playing tab shows what was started */
+    if (layout !== 'wide') showTab('now');
+  }
+
+  /* ---- the library: albums as tiles or the tree level by level ---- */
+  var SORTS = ['Artist', 'Album', 'Year', 'Added to library', 'Composer', 'Folder'];
+  var SORT_MENU = [0, 4, 1, 2, 3, 5];
+  var KIND_ICONS = [
+    'M4 7.5h6l2 2h8v9H4z',                                                        /* a group */
+    'M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5.5 19.5c.6-3.4 3.2-5 6.5-5s5.9 1.6 6.5 5',   /* artist */
+    'M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', /* album */
+    'M4.5 12.5v-8h8l7 7-8 8zM8.5 8.5h.01',                                        /* genre */
+    'M4 7.5h6l2 2h8v9H4z',                                                        /* folder */
+    'M10 17.5V6l8-1.5V16M10 17.5a2.3 2.3 0 1 1-4.6 0 2.3 2.3 0 0 1 4.6 0zM18 16a2.3 2.3 0 1 1-4.6 0 2.3 2.3 0 0 1 4.6 0z', /* track */
+    'M5 19l1-4L16.5 4.5l3 3L9 18zM14.5 6.5l3 3',                                  /* composer */
+    'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'  /* a virtual folder */
+  ];
+  var ICON_MORE = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>';
+  var ICON_CHEV = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>';
+  var ICON_DISC = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>';
+
+  var bList, lib = { lid: 0, path: [], q: '', ver: 0 };
+  var libView = 1, libBefore = 0, searchTimer = null;
+  function viewTiles() { return (libView & 1) !== 0; }
+  function viewRev() { return (libView & 2) !== 0; }
+  function viewSort() { var s = libView >> 2; return s >= 0 && s < SORTS.length ? s : 0; }
+
+  function setView(tiles, rev, sort) {
+    endSel();
+    libView = (tiles ? 1 : 0) + (rev ? 2 : 0) + sort * 4;
+    keep('libview', String(libView));
+    showLibHead();
+    /* the same place, shown the other way */
+    bList.ver = null;
+    bList.reset(0, 'wait');
+    if (lib.lid) send('lrows ' + lib.lid + ' ' + libView + ' 0'); else openLibRoot();
+  }
+
+  /* Another list than the one shown is waited for: the list left, the list
+     wanted when its number is known, and how long the wait counts. Only then
+     does an answer for another list change what is shown; an answer for the
+     list left, or one that comes late, would put that list back and ask for
+     its rows again, and two such answers keep each other going. */
+  var libNav = null;
+  function libGo(to) {
+    endSel();
+    libNav = { from: lib.lid, to: to || 0, until: Date.now() + 6000 };
+  }
+
+  function openLibRoot() {
+    lib = { lid: 0, path: [], q: '', ver: 0 };
+    libGo(0);
+    send('lopen 0 0 ' + libView + ' 0');
+  }
+
+  function showLibHead() {
+    $('bTiles').setAttribute('aria-pressed', viewTiles() ? 'true' : 'false');
+    $('bTree').setAttribute('aria-pressed', viewTiles() ? 'false' : 'true');
+    var sort = $('bSort');
+    sort.hidden = !viewTiles();
+    showTileSize();
+    sort.innerHTML = esc(SORTS[viewSort()]) + '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+      (viewRev() ? 'M12 5v14M6.5 13.5L12 19l5.5-5.5' : 'M12 19V5M6.5 10.5L12 5l5.5 5.5') + '"/></svg>';
+    sort.setAttribute('aria-label', 'Order: ' + SORTS[viewSort()] + (viewRev() ? ', backwards' : ''));
+    /* the way back: the library, then the names down to this place */
+    var html = '', i;
+    if (lib.q) {
+      html = '<button type="button" data-up="1">Library</button><i>›</i><span>Search: ' + esc(lib.q) + '</span>';
+    } else if (lib.path.length === 0) {
+      html = '<span>' + (viewTiles() ? 'All albums' : 'Library') + '</span>';
+    } else {
+      html = '<button type="button" data-up="' + lib.path.length + '">Library</button>';
+      for (i = 0; i < lib.path.length; i++) {
+        html += '<i>›</i>' + (i < lib.path.length - 1
+          ? '<button type="button" data-up="' + (lib.path.length - 1 - i) + '">' + esc(lib.path[i]) + '</button>'
+          : '<span>' + esc(lib.path[i]) + '</span>');
+      }
+    }
+    $('bUp').disabled = !(lib.q || lib.path.length > 0);
+    $('bCrumbs').innerHTML = html;
+    $('bCrumbs').scrollLeft = 100000;
+  }
+
+  /* the width a tile should have, set by a pinch and kept on the device; 0 = the page's own choice */
+  var TILE_MIN_W = 72;
+  var tileW = 0;
+
+  function tileColsMax(w) { return Math.max(3, Math.floor(w / TILE_MIN_W)); }
+
+  function tileCols(w) {
+    if (!(tileW > 0)) return Math.max(3, Math.floor(w / 150));
+    return Math.min(tileColsMax(w), Math.max(2, Math.round(w / tileW)));
+  }
+
+  /* another number of tiles in a row; the album at the top stays at the top */
+  function setTileCols(n) {
+    var l = bList, w = l.box.clientWidth;
+    n = Math.min(tileColsMax(w), Math.max(2, n));
+    if (n === l.cols || !viewTiles()) return;
+    var first = Math.floor(l.box.scrollTop / l.rowH) * l.cols;
+    tileW = w / n;
+    keep('tilew', String(Math.round(tileW)));
+    l.draw();
+    l.box.scrollTop = Math.floor(first / l.cols) * l.rowH;
+    l.draw();
+    showTileSize();
+  }
+
+  /* The two size buttons are for a device with a mouse; a finger pinches.
+     Larger tiles are fewer in a row. */
+  var hasMouse = !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+  function showTileSize() {
+    var on = hasMouse && viewTiles() && !!bList;
+    $('bSize').hidden = !on;
+    if (!on) return;
+    var cols = tileCols(bList.box.clientWidth), max = tileColsMax(bList.box.clientWidth);
+    $('bLarger').disabled = cols <= 2;
+    $('bSmaller').disabled = cols >= max;
+  }
+
+  /* Ctrl and the wheel over the tiles change their size, not the page's (a
+     pinch on a trackpad arrives the same way). A step needs some turning: a
+     trackpad sends many small ones. */
+  function watchTileWheel(box) {
+    var turned = 0;
+    box.addEventListener('wheel', function (e) {
+      if (!e.ctrlKey || !viewTiles()) return;
+      e.preventDefault();
+      turned += e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
+      if (Math.abs(turned) < 50) return;
+      setTileCols(bList.cols + (turned > 0 ? 1 : -1));
+      turned = 0;
+    }, { passive: false });
+  }
+
+  /* two fingers on the tiles: apart for larger tiles, together for smaller ones */
+  function watchPinch(box) {
+    var d0 = 0, c0 = 0;
+    function dist(e) {
+      var a = e.touches[0], b = e.touches[1];
+      return Math.sqrt((a.clientX - b.clientX) * (a.clientX - b.clientX) + (a.clientY - b.clientY) * (a.clientY - b.clientY));
+    }
+    box.addEventListener('touchstart', function (e) {
+      if (e.touches.length === 2 && viewTiles()) { d0 = dist(e); c0 = bList.cols; } else d0 = 0;
+    }, { passive: true });
+    box.addEventListener('touchmove', function (e) {
+      if (!(d0 > 0) || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      var d = dist(e);
+      if (d > 10) setTileCols(Math.round(c0 * d0 / d));
+    }, { passive: false });
+    box.addEventListener('touchend', function (e) { if (e.touches.length < 2) d0 = 0; }, { passive: true });
+    box.addEventListener('touchcancel', function () { d0 = 0; }, { passive: true });
+  }
+
+  function libMeasure(l) {
+    if (viewTiles()) {
+      var w = l.box.clientWidth;
+      l.cols = tileCols(w);
+      l.cellW = Math.floor(w / l.cols);
+      l.rowH = l.cellW + 42;
+    } else {
+      l.cols = 1;
+      l.cellW = 0;
+      l.rowH = lib.q ? ROW_H : 52;
+    }
+  }
+
+  function libRow(i, r, at) {
+    var picking = !!sel && sel.where === 'lib', on = picking && selOn(i);
+    if (viewTiles()) {
+      if (!r) return '<div class="tile"' + at + '><span class="art"></span></div>';
+      return '<button type="button" class="tile' + (on ? ' picked' : '') + '" data-i="' + i + '"' + at + ' role="listitem"><span class="art">' +
+        (picking ? tickHtml(on) : '') + ICON_DISC +
+        (r.hash ? '<img loading="lazy" alt="" src="/thumb?h=' + encodeURIComponent(r.hash) + '">' : '') +
+        '</span><span class="t1">' + esc(r.t) + '</span><span class="t2">' + esc(r.s) + '</span></button>';
+    }
+    if (!r) return rowParts(at, i, '', '', '', '', 0, '', false);
+    var icon = '<svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (KIND_ICONS[r.kind] || KIND_ICONS[5]) + '"/></svg>';
+    /* selecting: a disc in place of the icon, no way into a level; a group
+       (all artists ...) cannot be ticked */
+    if (picking) {
+      var can = selCan(r);
+      return '<div class="row librow' + (on ? ' picked' : '') + (can ? '' : ' nopick') + '"' + at + ' role="listitem">' +
+        '<button type="button" class="rowmain" data-i="' + i + '"><span class="num">' + (can ? tickHtml(on) : icon) +
+        '</span><span class="txt"><span class="t1">' + esc(r.t) + '</span>' +
+        (r.s ? '<span class="t2">' + esc(r.s) + '</span>' : '') + '</span></button></div>';
+    }
+    return '<div class="row librow"' + at + ' role="listitem"><button type="button" class="rowmain" data-i="' + i + '">' +
+      '<span class="num">' + icon + '</span><span class="txt"><span class="t1">' + esc(r.t) + '</span>' +
+      (r.s ? '<span class="t2">' + esc(r.s) + '</span>' : '') + '</span>' + (r.kids ? ICON_CHEV : '') + '</button>' +
+      (r.kids && r.kind !== 0 ? '<button type="button" class="more" data-more="' + i + '" aria-label="Play or add ' +
+        esc(r.t) + '">' + ICON_MORE + '</button>' : '') + '</div>';
+  }
+
+  function libSheet(i, r) {
+    /* with the version of the library the row was seen in: Aulumic does
+       nothing with a row of an older one */
+    var at = lib.lid + ' ' + libView + ' ' + i + ' ' + lib.ver;
+    var buttons = [{ label: 'Play now', run: function () {
+      send('lplay ' + at);
+      if (layout !== 'wide') showTab('now');
+    } }];
+    if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { send('lnext ' + at); } });
+    if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { send('ladd ' + at); } });
+    var sub = r.s || '';
+    if (r.n > 0 && viewTiles()) sub += (sub ? '  ·  ' : '') + tracksText(r.n);
+    openSheet(r.t, sub, buttons);
+  }
+
+  function libTap(i, r) {
+    if (sel && sel.where === 'lib') {
+      pick(i, selCan(r), 'Open a group to select what is in it.');
+      return;
+    }
+    /* a row with a level below it opens; a track or an album offers what to do */
+    if (!viewTiles() && r.kids) { libGo(0); send('lopen ' + lib.lid + ' ' + i + ' ' + libView + ' ' + lib.ver); }
+    else libSheet(i, r);
+  }
+
+  function libMessage(m) {
+    if (m.gone) { openLibRoot(); return; }
+    if (m.view !== libView) return;              /* asked for before the view changed */
+    var fresh = m.lid !== lib.lid;
+    if (fresh) {
+      /* the wait stays open for its time: a search typed on sends several
+         questions, and the answer to the last one must still be taken */
+      if (!libNav || Date.now() > libNav.until || m.lid === libNav.from || (libNav.to && m.lid !== libNav.to)) return;
+    }
+    lib = { lid: m.lid, path: m.path || [], q: m.q || '', ver: m.ver };
+    checkSel();
+    var ver = m.lid + ':' + m.view + ':' + m.ver;
+    if (ver !== bList.ver || m.count !== bList.count) bList.reset(m.count, ver, true);
+    if (fresh) $('bBox').scrollTop = 0;
+    showLibHead();
+    $('bBox').hidden = m.count === 0;
+    $('bEmpty').hidden = m.count > 0;
+    /* the top of the tree holds only groups: nothing there to tick */
+    $('bSelBtn').hidden = m.count === 0 || (!viewTiles() && !lib.q && lib.path.length === 0);
+    $('bEmptyText').textContent = lib.q ? 'Nothing found for "' + lib.q + '".'
+      : (viewTiles() ? 'No albums here.' : (lib.path.length ? 'Nothing here.' : 'The library is empty.'));
+    bList.put(m.from, (m.rows || []).map(function (a) {
+      return viewTiles() ? { t: a[0], s: a[1], hash: a[2], n: a[3], found: a[4] }
+        : { kind: a[0], t: a[1], s: a[2], kids: a[3] === 1, n: a[4] };
+    }));
+  }
+
+  /* a text of at most so many bytes as Aulumic takes, cut between two
+     characters (a letter of another alphabet is two or three bytes) */
+  function cutBytes(text, max) {
+    if (!window.TextEncoder) return text.slice(0, Math.floor(max / 3));
+    var enc = new TextEncoder();
+    while (text && enc.encode(text).length > max) text = Array.from(text).slice(0, -1).join('');
+    return text;
+  }
+
+  function libSearch() {
+    var text = cutBytes($('bSearch').value.trim(), 100);
+    var bytes = window.TextEncoder ? new TextEncoder().encode(text).length : text.length;
+    if (bytes >= 2) {
+      if (!lib.q) libBefore = lib.lid;
+      libGo(0);
+      send('lfind ' + libView + ' ' + text);
+    } else if (lib.q) {
+      /* the search is left: the place it began at */
+      if (libBefore) { libGo(libBefore); send('lrows ' + libBefore + ' ' + libView + ' 0'); } else openLibRoot();
+    }
+  }
+
+  var noteTimer = null;
+  function showNote(text) {
+    $('noteText').textContent = text;
+    $('note').hidden = false;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(function () { $('note').hidden = true; }, 3500);
+  }
+
+  /* ---- Settings ---- */
+  function setChecked(box, value) {
+    var b = box.children;
+    for (var i = 0; i < b.length; i++) b[i].setAttribute('aria-checked', b[i].getAttribute('data-v') === String(value) ? 'true' : 'false');
+  }
+
+  function setSwitch(id, on) {
+    $(id).setAttribute('aria-checked', on ? 'true' : 'false');
+    $(id + 'Word').textContent = on ? 'On' : 'Off';
+  }
+
+  /* ---- full screen: the browser's bars hidden, asked for by a tap ---- */
+  var ICON_FS_ON = 'M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15';
+  var ICON_FS_OFF = 'M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5';
+  var fsAble = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+  function isFull() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function toggleFull() {
+    var de = document.documentElement;
+    try {
+      if (isFull()) {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } else if (de.requestFullscreen) {
+        var p = de.requestFullscreen({ navigationUI: 'hide' });
+        if (p && p.catch) p.catch(function () { showFull(); });
+      } else if (de.webkitRequestFullscreen) {
+        de.webkitRequestFullscreen();
+      }
+    } catch (err) { /* a browser that refuses it: nothing changes */ }
+  }
+
+  function showFull() {
+    var on = isFull();
+    $('fsTab').hidden = !fsAble;
+
+    $('fsIcon').setAttribute('d', on ? ICON_FS_OFF : ICON_FS_ON);
+    $('fsWord').textContent = on ? 'Exit' : 'Full screen';
+    $('fsTab').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen');
+    $('fsTab').title = on ? 'Leave full screen' : 'Full screen';
+
+  }
+
+  function showDeviceSettings() {
+    setChecked($('sTheme'), themeChoice());
+    var box = $('sAccent');
+    if (!box.children.length) {
+      ACCENT_NAMES.forEach(function (name, i) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'swatch';
+        b.setAttribute('role', 'radio');
+        b.setAttribute('data-v', i);
+        b.innerHTML = '<span class="dot"></span><span>' + name + '</span>';
+        box.appendChild(b);
+      });
+    }
+    var colours = isDark() ? ACCENT_DARK : ACCENT_LIGHT;
+    for (var i = 0; i < box.children.length; i++) {
+      var dot = box.children[i].firstChild;
+      dot.style.background = colours[i];
+      dot.style.color = onAccent(colours[i]);
+      dot.textContent = i === accentChoice() ? '✓' : '';
+    }
+    setChecked(box, accentChoice());
+  }
+
+  /* what Aulumic has: the state of every setting, at every state that comes */
+  function showSettings() {
+    if (!st) return;
+    setSwitch('sTone', !!st.tone);
+    $('sToneNote').textContent = st.tonedsd ? 'Not used while DSD plays as DSD.' : '';
+    $('sPresetText').textContent = st.preset || '';
+    setChecked($('sRg'), st.rg);
+    setChecked($('sShuffle'), st.shuffle);
+    setChecked($('sRepeat'), st.repeat);
+    setSwitch('sStop', !!st.stopafter);
+  }
+
+  function presetSheet() {
+    if (!st) return;
+    var names = ['Flat'].concat(st.presets || []);
+    var buttons = names.map(function (n, i) {
+      return { label: (n === st.preset ? '✓  ' : '') + n, run: function () { send('preset ' + st.pver + ' ' + i); } };
+    });
+    openSheet('Tone preset', st.preset === 'Custom' ? 'Now: Custom' : '', buttons, true);
+  }
+
+  /* ---- several rows at once: Select, then a tap ticks a row ----
+     One list at a time: the rows of the library list shown (by their places
+     in it) or tracks of the queue (by their entries). Another list, another
+     view or tab, or a change of the list ends it. */
+  var SEL_MAX = 100;
+  var ICON_TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9"/></svg>';
+  var sel = null;
+
+  function tickHtml(on) {
+    return '<span class="tick' + (on ? ' on' : '') + '" aria-hidden="true">' + (on ? ICON_TICK : '') + '</span>' +
+      (on ? '<span class="vh">Selected: </span>' : '');
+  }
+
+  /* a row of the library that can be ticked: any but a whole group */
+  function selCan(r) { return viewTiles() || r.kind !== 0; }
+
+  /* the list a selection belongs to */
+  function selKey(where) {
+    return where === 'lib' ? lib.lid + ':' + libView + ':' + lib.ver : String(st ? st.qver : '');
+  }
+
+  /* the rows drawn again; a row that had the keyboard's focus keeps it */
+  function redrawKeepingFocus(l) {
+    if (!l) return;
+    var a = document.activeElement, i = null;
+    if (a && l.space.contains(a)) i = a.getAttribute('data-i');
+    l.key = '';
+    l.draw();
+    if (i !== null) {
+      var b = l.space.querySelector('[data-i="' + i + '"]');
+      if (b) b.focus({ preventScroll: true });
+    }
+  }
+
+  /* how many rows of the list can be ticked: all of the library list shown,
+     all of the queue but the playing track */
+  function selTotal() {
+    if (!sel) return 0;
+    if (sel.where === 'lib') return bList ? bList.count : 0;
+    return st ? Math.max(0, st.qcount - (st.qpos >= 0 ? 1 : 0)) : 0;
+  }
+
+  /* how many are ticked, and whether a row is */
+  function selCount() {
+    if (!sel) return 0;
+    return sel.all ? Math.max(0, selTotal() - sel.nout) : sel.n;
+  }
+  function selOn(key) { return !!sel && (sel.all ? !sel.out[key] : !!sel.picked[key]); }
+
+  function showSel() {
+    var onLib = !!sel && sel.where === 'lib', onQ = !!sel && sel.where === 'queue';
+    var n = selCount(), total = selTotal(), text = '';
+    if (sel) {
+      if (n === 0) text = 'None';
+      else if (sel.all && sel.nout === 0) text = 'All ' + total;
+      else if (sel.all) text = n + ' of ' + total;
+      else text = String(n);
+      /* (numbers and fixed words only; the word goes where the bar is narrow) */
+      text += '<span class="selword"> selected</span>';
+    }
+    /* the button beside Cancel: All, and None once every row is ticked */
+    var every = !!sel && total > 0 && n === total;
+    $('bSelBtn').setAttribute('aria-pressed', onLib ? 'true' : 'false');
+    $('qSelBtn').setAttribute('aria-pressed', onQ ? 'true' : 'false');
+    $('bSelBar').hidden = !onLib;
+    $('qSelBar').hidden = !onQ;
+    $('bSelCount').innerHTML = onLib ? text : '';
+    $('qSelCount').innerHTML = onQ ? text : '';
+    $('bSelGo').disabled = !onLib || n === 0;
+    $('qSelGo').disabled = !onQ || n === 0;
+    ['bSelAll', 'qSelAll'].forEach(function (id) {
+      $(id).textContent = every ? 'None' : 'All';
+      $(id).setAttribute('aria-label', every ? 'Select none' : 'Select all');
+      $(id).disabled = total === 0;
+    });
+    redrawKeepingFocus(bList);
+    redrawKeepingFocus(qList);
+  }
+
+  /* picked: the rows ticked one by one (n of them). all: every row of the
+     list is ticked but those in out (nout of them) - a list can be far
+     longer than what one command may name, so All is said as "all but". */
+  function startSel(where) {
+    sel = { where: where, key: selKey(where), picked: {}, n: 0, all: false, out: {}, nout: 0 };
+    showSel();
+  }
+
+  /* All ticks every row; None, shown once every row is ticked, clears them */
+  function selAllOrNone() {
+    if (!sel) return;
+    var total = selTotal(), every = total > 0 && selCount() === total;
+    sel.picked = {};
+    sel.n = 0;
+    sel.out = {};
+    sel.nout = 0;
+    sel.all = !every && total > 0;
+    showSel();
+  }
+
+  function endSel(note) {
+    if (!sel) return;
+    sel = null;
+    showSel();
+    if (note) showNote(note);
+  }
+
+  /* the selection ends when its list is no longer the one shown */
+  function checkSel() {
+    if (!sel) return;
+    if (sel.where === 'queue' && (!st || st.qauto || st.qcount === 0)) endSel();
+    else if (sel.where === 'lib' && $('bv').hidden || sel.where === 'queue' && $('qv').hidden) endSel();
+    else if (selKey(sel.where) !== sel.key) endSel(selCount() > 0 ? 'The list changed. Select again.' : '');
+  }
+
+  function pick(key, can, why) {
+    if (!can) { showNote(why); return; }
+    if (sel.all) {
+      /* in All a tap takes a row out, or puts it back */
+      if (sel.out[key]) {
+        delete sel.out[key];
+        sel.nout--;
+      } else if (sel.nout >= SEL_MAX) {
+        showNote('At most ' + SEL_MAX + ' can be left out of All.');
+        return;
+      } else {
+        sel.out[key] = true;
+        sel.nout++;
+      }
+      showSel();
+      return;
+    }
+    if (sel.picked[key]) {
+      delete sel.picked[key];
+      sel.n--;
+    } else if (sel.n >= SEL_MAX) {
+      showNote('At most ' + SEL_MAX + ' at once.');
+      return;
+    } else {
+      sel.picked[key] = true;
+      sel.n++;
+    }
+    showSel();
+  }
+
+  function selPicked() {
+    return Object.keys(sel.all ? sel.out : sel.picked).map(Number).sort(function (a, b) { return a - b; });
+  }
+
+  /* after an action the selection ends; the keyboard goes back to Select */
+  function selDone(btn) {
+    endSel();
+    if (btn && btn.offsetParent) btn.focus();
+  }
+
+  /* the ticked rows of the library: what the sheet of one row offers */
+  function selLibSheet() {
+    var count = selCount();
+    if (!sel || sel.where !== 'lib' || count === 0) return;
+    /* the rows ticked, or - for All - the rows left out */
+    var rows = selPicked(), word = sel.all ? 'lall ' : 'lsel ';
+    var at = lib.lid + ' ' + libView + ' ' + lib.ver + (rows.length ? ' ' + rows.join(' ') : '');
+    function go(what) {
+      send(word + what + ' ' + at);
+      selDone($('bSelBtn'));
+    }
+    var buttons = [{ label: 'Play now', run: function () {
+      go(0);
+      if (layout !== 'wide') showTab('now');
+    } }];
+    if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { go(1); } });
+    if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { go(2); } });
+    /* albums do not share tracks: their tracks can be counted */
+    var sub = '';
+    if (viewTiles()) {
+      var n = 0;
+      /* (the rows of All are not all here to be counted) */
+      if (!sel.all) rows.forEach(function (i) { var r = bList.row(i); n += r && r.n > 0 ? r.n : 0; });
+      sub = (count === 1 ? '1 album' : count + ' albums') + (n > 0 ? '  ·  ' + tracksText(n) : '');
+    }
+    openSheet(count + ' selected', sub, buttons);
+  }
+
+  /* the ticked tracks of the queue leave the playlist that plays */
+  function selQueueSheet() {
+    var count = selCount();
+    if (!sel || sel.where !== 'queue' || count === 0) return;
+    /* the entries ticked, or - for All - the queue as it was seen and the
+       entries left out */
+    var ids = selPicked();
+    var text = sel.all ? 'qall ' + st.qver + (ids.length ? ' ' + ids.join(' ') : '') : 'qsel ' + ids.join(' ');
+    openSheet(count + ' selected', st && st.qname ? st.qname : '', [{
+      label: 'Remove ' + tracksText(count) + ' from playlist',
+      run: function () {
+        send(text);
+        selDone($('qSelBtn'));
+      }
+    }]);
+  }
+
+  /* ---- what a tap on a track offers ---- */
+  var sheetFrom = null;
+  function openSheet(title, sub, buttons, plain) {
+    sheetFrom = document.activeElement;
+    $('sheetTitle').textContent = title;
+    $('sheetSub').textContent = sub;
+    var box = $('sheetBtns');
+    box.innerHTML = '';
+    buttons.forEach(function (b, k) {
+      var el = document.createElement('button');
+      el.type = 'button';
+      el.className = k === 0 && !plain ? 'primary' : 'sheetbtn';
+      el.textContent = b.label;
+      el.addEventListener('click', function () { closeSheet(); b.run(); });
+      box.appendChild(el);
+    });
+    $('sheet').hidden = false;
+    if (box.firstChild) box.firstChild.focus();
+  }
+
+  function closeSheet() {
+    if ($('sheet').hidden) return;
+    $('sheet').hidden = true;
+    if (sheetFrom && sheetFrom.focus && document.body.contains(sheetFrom)) sheetFrom.focus();
+    sheetFrom = null;
+  }
+
+  function queueTap(i, r) {
+    if (sel && sel.where === 'queue') {
+      pick(r.id, !(st && i === st.qpos), 'The playing track stays in the queue.');
+      return;
+    }
+    var buttons = [{ label: 'Play this track', run: function () { send('qplay ' + r.id); } }];
+    /* never the playing track, never from an auto-playlist */
+    if (st && !st.qauto && i !== st.qpos) {
+      buttons.push({ label: 'Remove from playlist', run: function () { send('qremove ' + r.id); } });
+    }
+    openSheet(r.t, r.s, buttons);
+  }
+
+  function listTap(i, r) {
+    openSheet(r.t, r.s, [{ label: 'Play from this track', run: function () { playFrom(i); } }]);
+  }
+
+  function takeRows(rows, withId) {
+    return (rows || []).map(function (a) {
+      return withId ? { id: a[0], t: a[1], s: a[2], sec: a[3] } : { t: a[0], s: a[1], sec: a[2] };
+    });
+  }
+
+  function listMessage(m) {
+    if (m.t === 'lib') {
+      libMessage(m);
+    } else if (m.t === 'note') {
+      showNote(m.text || '');
+    } else if (m.t === 'queue') {
+      if (st && m.ver !== st.qver) return;       /* rows of a queue that is no longer the one */
+      if (m.ver !== qList.ver || m.count !== qList.count) qList.reset(m.count, m.ver, true);
+      qList.put(m.from, takeRows(m.rows, true));
+    } else if (m.t === 'lists') {
+      showLists(m);
+    } else if (m.t === 'pl') {
+      /* asked for from a list that changed meanwhile: the list first */
+      if (m.gone || m.ver !== listsVer) { listsAsked = 0; askLists(); return; }
+      if (!plOpen || m.n !== plOpen.n) return;
+      $('pSub').textContent = tracksText(m.count) + (m.sec > 0 ? '  ·  ' + totalText(m.sec) : '') + (m.auto ? '  ·  Auto' : '');
+      if (m.count !== pList.count) pList.reset(m.count, pList.ver, true);
+      pList.put(m.from, takeRows(m.rows, false));
+    }
+  }
+
+  /* ---- Playing ---- */
+  function clock(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+    return (h > 0 ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  /* where the track is now: what Aulumic said, and the time since */
+  function posNow() {
+    if (!st || !st.track) return 0;
+    var p = st.pos;
+    if (st.playing) p += (Date.now() - stAt) / 1000;
+    return st.dur > 0 ? Math.min(p, st.dur) : p;
+  }
+
+  function showPos() {
+    if (!st || seeking) return;
+    var p = posNow();
+    $('tPos').textContent = clock(p);
+    $('seek').value = st.dur > 0 ? Math.round(p / st.dur * 1000) : 0;
+  }
+
+  function render() {
+    if (!st) return;
+    var has = !!st.track;
+    $('title').textContent = has ? st.title : 'Nothing is playing';
+    var sub = [];
+    if (has && st.artist) sub.push(st.artist);
+    if (has && st.album) sub.push(st.album);
+    $('sub').textContent = sub.join('  ·  ');
+    $('src').textContent = has ? st.source : '';
+    /* what is done on the way to the device, as the program's banner says it */
+    $('srcPath').textContent = has && st.path ? st.path : '';
+    $('srcPath').hidden = !(has && st.path);
+    document.querySelector('#now .np').classList.toggle('haspath', !!(has && st.path));
+
+    /* the signal path: a shape and a word, never the colour alone */
+    $('sig').hidden = !has || !st.signal;
+    $('sigMark').className = 'mark ' + (st.signal === 1 ? 'ok' : 'dot');
+    $('sigMark').textContent = st.signal === 1 ? '✓' : '';
+    $('sigText').textContent = st.signal === 1 ? 'Bit-perfect' : 'Processed';
+
+    if (st.cover !== coverShown) {
+      coverShown = st.cover;
+      var img = $('coverImg');
+      if (st.cover > 0) {
+        img.src = '/cover?id=' + st.cover;
+        img.hidden = false;
+        $('coverNone').style.display = 'none';
+      } else {
+        img.hidden = true;
+        img.removeAttribute('src');
+        $('coverNone').style.display = '';
+      }
+    }
+
+    var stars = $('stars').children;
+    for (var i = 0; i < stars.length; i++) {
+      var on = has && i < st.rating;
+      stars[i].classList.toggle('on', on);
+      stars[i].setAttribute('aria-pressed', has && st.rating === i + 1 ? 'true' : 'false');
+      stars[i].disabled = !has;
+    }
+    $('rateText').textContent = !has ? '' : (st.rating > 0 ? st.rating + ' of 5' : 'No rating');
+    $('heart').disabled = !has;
+    $('heart').classList.toggle('on', has && st.fav);
+    $('heart').setAttribute('aria-pressed', has && st.fav ? 'true' : 'false');
+    $('favText').textContent = !has ? '' : ('Favourite: ' + (st.fav ? 'on' : 'off'));
+
+    $('seek').disabled = !has || !(st.dur > 0);
+    $('tDur').textContent = has && st.dur > 0 ? clock(st.dur) : '0:00';
+    if (!has) { $('tPos').textContent = '0:00'; $('seek').value = 0; }
+    showPos();
+
+    $('playIcon').setAttribute('d', st.playing ? ICON_PAUSE : ICON_PLAY);
+    $('play').setAttribute('aria-label', st.playing ? 'Pause' : 'Play');
+
+    $('vol').disabled = !!st.volfixed;
+    if (Date.now() > volHold) $('vol').value = st.volfixed ? 100 : Math.round(st.vol / 10);
+    showVol();
+
+    showSettings();
+    /* the lists follow the program: another version, rows asked again */
+    queueSeen();
+    if (lists && st.lver !== listsVer && !$('other').hidden && tab === 'playlists') askLists();
+    /* the library changed (a scan, tags saved): the list shown is asked for again */
+    if (lib.lid && st.libver !== lib.ver && !$('bv').hidden) {
+      lib.ver = st.libver;
+      send('lrows ' + lib.lid + ' ' + libView + ' 0');
+    }
+    checkSel();
+  }
+
+  function showVol() {
+    if (!st) return;
+    var t;
+    if (st.volfixed) t = 'Fixed';
+    else if (st.muted && Date.now() > volHold) t = 'Muted';
+    else t = $('vol').value + ' %';
+    $('volText').textContent = t;
+  }
+
+  function sendVol() {
+    var now = Date.now();
+    volHold = now + 700;
+    showVol();
+    /* a few times a second while the slider moves */
+    if (now - volSent < 90) return;
+    volSent = now;
+    send('volume ' + ($('vol').value * 10));
+  }
+
+  function build() {
+    var box = $('stars');
+    for (var i = 1; i <= 5; i++) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'star';
+      b.setAttribute('aria-label', i + (i === 1 ? ' star' : ' stars'));
+      b.setAttribute('data-n', i);
+      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + STAR + '"/></svg>';
+      box.appendChild(b);
+    }
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.star') : null;
+      if (!b || !st || !st.track) return;
+      var n = +b.getAttribute('data-n');
+      /* the rating that is set, tapped again, takes the rating away */
+      send('rate ' + (st.rating === n ? 0 : n));
+    });
+    $('heart').addEventListener('click', function () { send('heart'); });
+    $('play').addEventListener('click', function () { send('playpause'); });
+    $('prev').addEventListener('click', function () { send('prev'); });
+    $('next').addEventListener('click', function () { send('next'); });
+
+    /* the position goes to Aulumic when the bar is let go */
+    $('seek').addEventListener('input', function () {
+      seeking = true;
+      if (st && st.dur > 0) $('tPos').textContent = clock(this.value / 1000 * st.dur);
+    });
+    $('seek').addEventListener('change', function () {
+      seeking = false;
+      if (!st || !(st.dur > 0)) return;
+      send('seek ' + this.value);
+      st.pos = this.value / 1000 * st.dur;
+      stAt = Date.now();
+    });
+
+    $('vol').addEventListener('input', sendVol);
+    $('vol').addEventListener('change', function () {
+      volSent = 0;
+      sendVol();
+    });
+    $('vol').addEventListener('wheel', function (e) {
+      if (this.disabled) return;
+      e.preventDefault();
+      this.value = +this.value + (e.deltaY < 0 ? 2 : -2);
+      volSent = 0;
+      sendVol();
+    }, { passive: false });
+
+    $('tabs').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.tab') : null;
+      if (!b) return;
+      if (b.id === 'fsTab') { toggleFull(); return; }
+      /* the Playlists tab tapped again: back to the list of them */
+      if (b.getAttribute('data-tab') === 'playlists' && tab === 'playlists' && plOpen) plOpen = null;
+      /* the Library tab tapped again: back to the top of the library */
+      if (b.getAttribute('data-tab') === 'library' && tab === 'library' && lib.lid && (lib.q || lib.path.length > 0)) {
+        $('bSearch').value = '';
+        openLibRoot();
+      }
+      showTab(b.getAttribute('data-tab'));
+    });
+
+    qList = new VList($('qBox'), $('qSpace'), function (from) { send('queue ' + from); }, queueRow, queueTap);
+    pList = new VList($('pBox'), $('pSpace'), function (from) {
+      if (plOpen) send('pl ' + listsVer + ' ' + plOpen.n + ' ' + from);
+    }, listRow, listTap);
+    $('qGo').addEventListener('click', function () { showTab('playlists'); });
+    $('lvBox').addEventListener('click', function (e) {
+      var r = e.target.closest ? e.target.closest('.row') : null;
+      if (r && lists) openPlaylist(+r.getAttribute('data-n'), false);
+    });
+    $('pBack').addEventListener('click', closePlaylist);
+    $('pPlay').addEventListener('click', function () { playFrom(0); });
+    bList = new VList($('bBox'), $('bSpace'), function (from) {
+      if (lib.lid) send('lrows ' + lib.lid + ' ' + libView + ' ' + from);
+    }, libRow, libTap);
+    bList.measure = libMeasure;
+    bList.onMore = libSheet;
+    var w0 = parseInt(keep('tilew'), 10);
+    if (w0 >= TILE_MIN_W && w0 <= 2000) tileW = w0;
+    watchPinch($('bBox'));
+    watchTileWheel($('bBox'));
+    $('bSmaller').addEventListener('click', function () { setTileCols(bList.cols + 1); });
+    $('bLarger').addEventListener('click', function () { setTileCols(bList.cols - 1); });
+    var v0 = parseInt(keep('libview'), 10);
+    if (v0 >= 0 && v0 < SORTS.length * 4) libView = v0;
+    showLibHead();
+    $('bTiles').addEventListener('click', function () { if (!viewTiles()) setView(true, viewRev(), viewSort()); });
+    $('bTree').addEventListener('click', function () { if (viewTiles()) setView(false, viewRev(), viewSort()); });
+    $('bSort').addEventListener('click', function () {
+      var buttons = SORT_MENU.map(function (s) {
+        return { label: (s === viewSort() ? '✓  ' : '') + SORTS[s], run: function () { setView(true, viewRev(), s); } };
+      });
+      buttons.push({ label: viewRev() ? 'Forwards' : 'Backwards', run: function () { setView(true, !viewRev(), viewSort()); } });
+      openSheet('Order of the albums', '', buttons, true);
+    });
+    $('bCrumbs').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button') : null;
+      if (!b || !lib.lid) return;
+      if (lib.q) $('bSearch').value = '';
+      libGo(0);
+      send('lup ' + lib.lid + ' ' + b.getAttribute('data-up') + ' ' + libView);
+    });
+    $('bSearch').addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(libSearch, 350);
+    });
+    /* Enter or the keyboard's search key: searched at once, and the
+       on-screen keyboard goes away */
+    $('bSearch').addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      clearTimeout(searchTimer);
+      libSearch();
+      this.blur();
+    });
+    /* the settings of Aulumic go there; the page shows them when Aulumic
+       has taken them (a moment later, with the state) */
+    $('sTone').addEventListener('click', function () {
+      if (!st) return;
+      setSwitch('sTone', !st.tone);
+      send('tone ' + (st.tone ? 0 : 1));
+    });
+    $('sStop').addEventListener('click', function () {
+      if (!st) return;
+      setSwitch('sStop', !st.stopafter);
+      send('stopafter ' + (st.stopafter ? 0 : 1));
+    });
+    $('sPreset').addEventListener('click', presetSheet);
+    ['sRg', 'sShuffle', 'sRepeat'].forEach(function (id) {
+      $(id).addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('button') : null;
+        if (!b) return;
+        setChecked(this, b.getAttribute('data-v'));
+        send(this.getAttribute('data-cmd') + ' ' + b.getAttribute('data-v'));
+      });
+    });
+    /* the theme and the accent belong to this device alone */
+    $('sTheme').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button') : null;
+      if (!b) return;
+      keep('theme', b.getAttribute('data-v'));
+      applyTheme();
+    });
+    $('sAccent').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button') : null;
+      if (!b) return;
+      keep('accent', b.getAttribute('data-v'));
+      applyTheme();
+    });
+    if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
+    showDeviceSettings();
+    document.addEventListener('fullscreenchange', showFull);
+    document.addEventListener('webkitfullscreenchange', showFull);
+    showFull();
+    /* a browser that cannot go full screen gets the hint about the home screen alone */
+    if (!fsAble) $('hintText').textContent = 'Add to Home screen in the browser\'s menu gives a quick way back.';
+    $('sheetBg').addEventListener('click', closeSheet);
+    $('sheetCancel').addEventListener('click', closeSheet);
+    /* Select: on and off; Cancel ends it, the bar's button acts on the rows */
+    [['b', 'lib'], ['q', 'queue']].forEach(function (p) {
+      $(p[0] + 'SelBtn').addEventListener('click', function () {
+        if (sel && sel.where === p[1]) endSel(); else startSel(p[1]);
+      });
+      $(p[0] + 'SelCancel').addEventListener('click', function () { selDone($(p[0] + 'SelBtn')); });
+    });
+    $('qJump').addEventListener('click', queueJump);
+    $('bSelAll').addEventListener('click', selAllOrNone);
+    $('qSelAll').addEventListener('click', selAllOrNone);
+    /* one level up; out of a search, to the top */
+    $('bUp').addEventListener('click', function () {
+      if (!lib.lid || !(lib.q || lib.path.length > 0)) return;
+      if (lib.q) $('bSearch').value = '';
+      libGo(0);
+      send('lup ' + lib.lid + ' 1 ' + libView);
+    });
+    $('bSelGo').addEventListener('click', selLibSheet);
+    $('qSelGo').addEventListener('click', selQueueSheet);
+    window.addEventListener('resize', function () {
+      if (qList) qList.draw();
+      if (pList) pList.draw();
+      if (bList) { bList.draw(); showTileSize(); }
+    });
+
+    /* a keyboard: Space plays and pauses, the arrows seek and set the volume */
+    document.addEventListener('keydown', function (e) {
+      if (!$('sheet').hidden) {
+        if (e.key === 'Escape') { closeSheet(); e.preventDefault(); }
+        return;
+      }
+      /* Escape ends a selection, as its Cancel does */
+      if (sel && e.key === 'Escape') {
+        selDone($(sel.where === 'lib' ? 'bSelBtn' : 'qSelBtn'));
+        e.preventDefault();
+        return;
+      }
+      if ($('app').hidden || e.ctrlKey || e.altKey || e.metaKey) return;
+      var t = e.target && e.target.tagName;
+      if (t === 'INPUT' || t === 'BUTTON' || t === 'TEXTAREA') return;
+      var used = true;
+      if (e.key === ' ') send('playpause');
+      else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && st && st.track && st.dur > 0) {
+        var p = Math.max(0, Math.min(st.dur - 1, posNow() + (e.key === 'ArrowLeft' ? -10 : 10)));
+        send('seek ' + Math.round(p / st.dur * 1000));
+      } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && st && !st.volfixed) {
+        $('vol').value = +$('vol').value + (e.key === 'ArrowUp' ? 2 : -2);
+        volSent = 0;
+        sendVol();
+      } else used = false;
+      if (used) e.preventDefault();
+    });
+
+    $('hintOk').addEventListener('click', function () {
+      keep('hint', '1');
+      $('hint').hidden = true;
+    });
+    var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+    $('hint').hidden = standalone || keep('hint') === '1';
+
+    window.addEventListener('resize', doLayout);
+    /* a phone that is turned says so before its new size is there: looked at
+       again a moment later, and whenever the page's size really changes */
+    window.addEventListener('orientationchange', function () {
+      setTimeout(doLayout, 150);
+      setTimeout(doLayout, 600);
+    });
+    if (window.ResizeObserver) new ResizeObserver(doLayout).observe(document.documentElement);
+    document.addEventListener('focusout', function () { setTimeout(doLayout, 300); });
+    setInterval(showPos, 500);
+    /* a page that comes back from the background asks at once */
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !socket && !$('app').hidden) { retryMs = 1000; hello(); }
+    });
+  }
+
+  $('code').addEventListener('input', function () {
+    this.value = this.value.replace(/[^0-9]/g, '').slice(0, 6);
+  });
+
+  $('pairForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = $('code').value;
+    var note = $('pairNote');
+    if (code.length !== 6) {
+      note.textContent = 'The code has six digits.';
+      return;
+    }
+    $('connect').disabled = true;
+    note.textContent = '';
+    fetch('/api/pair', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'code=' + encodeURIComponent(code) + '&name=' + encodeURIComponent($('name').value)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        $('connect').disabled = false;
+        if (j.ok) {
+          $('code').value = '';
+          hello();
+        } else if (j.full) {
+          note.textContent = 'Too many devices are connected. Remove one in Preferences first.';
+        } else if (j.wait > 0) {
+          pauseNote(j.wait);
+        } else {
+          note.textContent = "That code isn't right. Check it in Preferences.";
+          $('code').select();
+        }
+      })
+      .catch(function () {
+        $('connect').disabled = false;
+        note.textContent = 'Aulumic is not answering.';
+      });
+  });
+
+  applyTheme();
+  build();
+  var t0 = keep('tab');
+  if (t0 && TAB_NAMES[t0]) tab = t0;
+  doLayout();
+  hello();
+})();
+</script>
+</body>
+</html>

@@ -2174,7 +2174,7 @@ begin
       begin
         if FHeldTimer = nil then
         begin
-          FHeldTimer := TTimer.Create(Self);
+          FHeldTimer := TAuTimer.Create(Self);
           FHeldTimer.Interval := 60;
           FHeldTimer.OnTimer := @HeldTimerTick;
         end;

@@ -144,9 +144,16 @@ begin
         FUpdateCheck := TUpdateCheck.Create(UpdateOwnVersion);
         FUpdateCheckTick := GetTickCount64;
       end;
+      StartRemote;
+    end;
+    if FRemoteLoaded then
+    begin
+      CheckRemote;
+      RemoteTick;
     end;
     if FUpdateCheck <> nil then CheckUpdateAtStart;    CheckWatcher;
     CheckPlaylistSave;
+    CheckSettingsSave;
     CheckSaves;
     { play counting, about once a second (also while minimized) }
     if GetTickCount64 - FPlayCountTick >= 1000 then
@@ -1047,7 +1054,6 @@ end;
 procedure TMainForm.ShowTone;
 var
   T: TToneState;
-  A: TManagerConfig;
   Si: TSignalInfo;
   TL, TT, TW, TH: Integer;
 begin
@@ -1076,21 +1082,7 @@ begin
     FTone.Hide;
     Exit;
   end;
-  A := AppSettings.Data.Audio;
-  T.DirectMode := A.ToneDirect;
-  T.BassDB := A.ToneBassDB;
-  T.LowMidDB := A.ToneLowMidDB;
-  T.MidDB := A.ToneMidDB;
-  T.HighMidDB := A.ToneHighMidDB;
-  T.TrebleDB := A.ToneTrebleDB;
-  T.BassHz := A.ToneBassHz;
-  T.LowMidHz := A.ToneLowMidHz;
-  T.MidHz := A.ToneMidHz;
-  T.HighMidHz := A.ToneHighMidHz;
-  T.TrebleHz := A.ToneTrebleHz;
-  T.LowMidWidth := A.ToneLowMidWidth;
-  T.MidWidth := A.ToneMidWidth;
-  T.HighMidWidth := A.ToneHighMidWidth;
+  T := ToneStateFromSettings;
   FTone.SetValues(T);
   FTone.SetDsdNote(FIsCurrentDoP);
   Si := FPlayback.GetSignalInfo;
@@ -1106,11 +1098,40 @@ begin
   AppSettings.Data.TonePresets := FTone.Presets;
 end;
 
-procedure TMainForm.ToneChanged(Sender: TObject);
+{ the tone control as the settings hold it }
+function TMainForm.ToneStateFromSettings: TToneState;
 var
-  T: TToneState;
+  A: TManagerConfig;
 begin
-  T := FTone.Values;
+  Result := Default(TToneState);
+  A := AppSettings.Data.Audio;
+  Result.DirectMode := A.ToneDirect;
+  Result.BassDB := A.ToneBassDB;
+  Result.LowMidDB := A.ToneLowMidDB;
+  Result.MidDB := A.ToneMidDB;
+  Result.HighMidDB := A.ToneHighMidDB;
+  Result.TrebleDB := A.ToneTrebleDB;
+  Result.BassHz := A.ToneBassHz;
+  Result.LowMidHz := A.ToneLowMidHz;
+  Result.MidHz := A.ToneMidHz;
+  Result.HighMidHz := A.ToneHighMidHz;
+  Result.TrebleHz := A.ToneTrebleHz;
+  Result.LowMidWidth := A.ToneLowMidWidth;
+  Result.MidWidth := A.ToneMidWidth;
+  Result.HighMidWidth := A.ToneHighMidWidth;
+end;
+
+procedure TMainForm.ToneChanged(Sender: TObject);
+begin
+  ApplyToneState(FTone.Values);
+end;
+
+{ A new setting of the tone control: into the settings and the engine (it
+  glides there), the tone button follows. The Tone Control window is told
+  when the change did not come from it (the remote control). }
+procedure TMainForm.ApplyToneState(const T: TToneState; AFromOutside: Boolean);
+begin
+  if AFromOutside and (FTone <> nil) then FTone.SetValues(T);
   AppSettings.Data.Audio.ToneDirect := T.DirectMode;
   AppSettings.Data.Audio.ToneBassDB := T.BassDB;
   AppSettings.Data.Audio.ToneLowMidDB := T.LowMidDB;
@@ -1325,9 +1346,14 @@ begin
   finally
     F.Free;
   end;
-  AppSettings.Data.Audio.ResamplePCM := True;
-  if SampleRateFamily(Chosen) = RATE_FAMILY_44K then AppSettings.Data.Audio.TargetSampleRate44 := Chosen
-  else AppSettings.Data.Audio.TargetSampleRate48 := Chosen;
+  ChooseResampleRate(Chosen);
+  if PrefsOpen then
+  begin
+    // already at work: OK of the open dialog has nothing to apply for these
+    FPrefsOld.Audio.ResamplePCM := AppSettings.Data.Audio.ResamplePCM;
+    FPrefsOld.Audio.TargetSampleRate44 := AppSettings.Data.Audio.TargetSampleRate44;
+    FPrefsOld.Audio.TargetSampleRate48 := AppSettings.Data.Audio.TargetSampleRate48;
+  end;
   AddLog(SafeFormat(FMT_LOG_FALLBACK_RESAMPLE, [FormatRateKHz(Chosen)]));
   UpdateManagerConfig;
   FPlayback.RetryCurrent;
