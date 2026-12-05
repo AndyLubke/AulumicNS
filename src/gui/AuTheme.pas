@@ -15,9 +15,18 @@ unit AuTheme;
 interface
 
 uses
-  Windows, SysUtils, Classes, Graphics, Forms, Controls, Registry, AuGfx;
+  Windows, SysUtils, Classes, Graphics, Forms, Controls, ExtCtrls, Registry, AuGfx;
 
 type
+  { A timer whose handler runs at the scaling of the window its owner (a
+    control or a form) is on. A timer does not run inside a message of that
+    window, so S() would take the scaling of whichever window of the program
+    handled a message last. }
+  TAuTimer = class(TTimer)
+  protected
+    procedure DoOnTimer; override;
+  end;
+
   TAuThemeMode = (tmDark, tmLight, tmSystem);
 
   { colour roles - used by controls that store a colour so that a theme switch
@@ -92,6 +101,14 @@ function UIScale: Single;
 procedure UseDpiOf(C: TControl);
 function MonitorDpiAt(X, Y: Integer): Integer;
 function WindowDpi(H: HWND): Integer;
+{ The work area a new tool window is sized for and the scaling its size is
+  divided by: the primary monitor's area and the scaling in use - or, when the
+  main window is on a monitor with another scaling than the primary one, that
+  monitor's area and scaling. }
+procedure OpeningWorkArea(out AWidth, AHeight: Integer; out AScale: Single);
+{ the choice OpeningWorkArea makes, from the numbers handed in }
+procedure ChooseOpeningArea(APrimaryW, APrimaryH, APrimaryDpi, AMainW, AMainH, AMainDpi: Integer;
+  ACurScale: Single; out AWidth, AHeight: Integer; out AScale: Single);
 const
   ROW_DENSITY_COMPACT = 0.82;
 
@@ -259,6 +276,52 @@ begin
   Result := 0;
   F := TGetDpiForWindow(GetProcAddress(GetModuleHandle('user32.dll'), 'GetDpiForWindow'));
   if Assigned(F) and (H <> 0) then Result := F(H);
+end;
+
+procedure TAuTimer.DoOnTimer;
+begin
+  if Owner is TControl then UseDpiOf(TControl(Owner));
+  inherited DoOnTimer;
+end;
+
+procedure ChooseOpeningArea(APrimaryW, APrimaryH, APrimaryDpi, AMainW, AMainH, AMainDpi: Integer;
+  ACurScale: Single; out AWidth, AHeight: Integer; out AScale: Single);
+begin
+  if (APrimaryDpi >= 48) and (AMainDpi >= 48) and (AMainDpi <> APrimaryDpi) and (AMainW > 0) and (AMainH > 0) then
+  begin
+    AWidth := AMainW;
+    AHeight := AMainH;
+    AScale := AMainDpi / 96;
+  end
+  else
+  begin
+    AWidth := APrimaryW;
+    AHeight := APrimaryH;
+    AScale := ACurScale;
+  end;
+end;
+
+procedure OpeningWorkArea(out AWidth, AHeight: Integer; out AScale: Single);
+var
+  M, P: TMonitor;
+  R: TRect;
+  PW, PH: Integer;
+  K: Single;
+begin
+  PW := Screen.WorkAreaWidth;
+  PH := Screen.WorkAreaHeight;
+  K := UIScale;
+  AWidth := PW;
+  AHeight := PH;
+  AScale := K;
+  { the screenshot mode keeps its scaling on any screen }
+  if (ForcedDpi > 0) or (Application.MainForm = nil) or not Application.MainForm.HandleAllocated then Exit;
+  M := Screen.MonitorFromWindow(Application.MainForm.Handle);
+  P := Screen.PrimaryMonitor;
+  if (M = nil) or (P = nil) then Exit;
+  R := M.WorkareaRect;
+  ChooseOpeningArea(PW, PH, P.PixelsPerInch, R.Right - R.Left, R.Bottom - R.Top, M.PixelsPerInch,
+    K, AWidth, AHeight, AScale);
 end;
 
 function S(V: Integer): Integer;

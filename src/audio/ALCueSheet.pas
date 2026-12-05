@@ -103,8 +103,12 @@ type
     FTimes: array of Int64;
     function Names(const ASheet: TCueSheet; const AMusicFile: string): Integer;
   public
+    // The folder with no sheet read (the start of Create and of Clone)
+    constructor CreateEmpty(const ADir: string);
     constructor Create(const ADir: string);
     destructor Destroy; override;
+    // The same sheets as an object of its own, without reading the disk
+    function Clone: TCueFolder;
     function Count: Integer;
     // The sheet that splits AMusicFile (a file of this folder) and which of
     // its files that is; ACueTime: the file time of the sheet
@@ -138,8 +142,8 @@ function CueImageOrdinal(const ASheet: TCueSheet; AFileIndex: Integer): Integer;
 function EmbeddedCueSheet(const AText: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
 
 // The sheet of one music file, and of one cue track (a path made by
-// AuAudioTypes.CueTrackPath). The sheets of the folder asked for last are
-// kept for a moment, so the tracks of an album read them once.
+// AuAudioTypes.CueTrackPath). The sheets of the few folders asked for last
+// are kept for a moment, so the tracks of an album read them once. Any thread.
 // AEmbedded: the text of the file's own sheet when the caller has read its
 // tags already ('': asked for through CueEmbeddedTextOf when needed).
 function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
@@ -164,11 +168,15 @@ uses
 const
   MAX_CUE_BYTES    = 4 * 1024 * 1024;
   CACHE_KEEP_MS    = 3000;
+  CACHE_FOLDERS    = 4;
 
 var
   CacheLock: TRTLCriticalSection;
-  CacheFolder: TCueFolder = nil;
-  CacheTick: QWord = 0;
+  // the folders asked for last, each with the time it was read
+  CacheFolders: array[0..CACHE_FOLDERS - 1] of record
+    Folder: TCueFolder;
+    Tick: QWord;
+  end;
   // the sheet inside the file asked for last
   CacheEmbFile: string = '';
   CacheEmbText: string = '';
@@ -670,15 +678,20 @@ end;
 
 { TCueFolder }
 
+constructor TCueFolder.CreateEmpty(const ADir: string);
+begin
+  inherited Create;
+  FDir := IncludeTrailingPathDelimiter(ADir);
+  FNames := TStringList.Create;
+end;
+
 constructor TCueFolder.Create(const ADir: string);
 var
   SR: TSearchRec;
   I: Integer;
   Times: TStringList;
 begin
-  inherited Create;
-  FDir := IncludeTrailingPathDelimiter(ADir);
-  FNames := TStringList.Create;
+  CreateEmpty(ADir);
   Times := TStringList.Create;
   try
     if FindFirst(LongPath(FDir + '*.cue'), faAnyFile and not faDirectory, SR) = 0 then
@@ -711,6 +724,16 @@ destructor TCueFolder.Destroy;
 begin
   FNames.Free;
   inherited Destroy;
+end;
+
+{ The sheets and times are never changed once the folder is read, so the
+  copy shares them }
+function TCueFolder.Clone: TCueFolder;
+begin
+  Result := TCueFolder.CreateEmpty(FDir);
+  Result.FNames.Assign(FNames);
+  Result.FSheets := FSheets;
+  Result.FTimes := FTimes;
 end;
 
 function TCueFolder.Count: Integer;
@@ -819,45 +842,78 @@ function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIn
 var
   Dir, Text: string;
   T: Int64;
-  Fresh: TCueFolder;
+  Mine: TCueFolder;
   Known: Boolean;
+  I, Slot: Integer;
+  Tick: QWord;
 begin
+  ASheet := Default(TCueSheet);
+  AFileIndex := -1;
+  Result := False;
+  if not CueFilesEnabled then
+    Exit;
   { The disk is read outside the lock (a folder listed, its cue files and a
-    FLAC file's tags read: seconds on a drive that spins up), so a question
-    about another folder does not wait for it. The lock only guards the
-    cache: the look-up and what is put into it. }
+    FLAC file's tags read, the question whether a named file is there:
+    seconds on a drive that spins up), so a question about another folder
+    does not wait for it. The lock only guards the cache: under it a thread
+    takes a copy of its folder, or puts one in, and works on its own copy
+    afterwards. A few folders are kept, so threads at work in different
+    folders do not put each other's out. }
   Dir := IncludeTrailingPathDelimiter(ExtractFilePath(AMusicFile));
+  Mine := nil;
   EnterCriticalSection(CacheLock);
   try
-    Known := (CacheFolder <> nil) and SameText(CacheFolder.FDir, Dir) and
-             (GetTickCount64 - CacheTick <= CACHE_KEEP_MS);
+    Tick := GetTickCount64;
+    for I := 0 to High(CacheFolders) do
+      if (CacheFolders[I].Folder <> nil) and SameText(CacheFolders[I].Folder.FDir, Dir) and
+         (Tick - CacheFolders[I].Tick <= CACHE_KEEP_MS) then
+      begin
+        Mine := CacheFolders[I].Folder.Clone;
+        Break;
+      end;
   finally
     LeaveCriticalSection(CacheLock);
   end;
-  Fresh := nil;
-  if not Known then
-    Fresh := TCueFolder.Create(Dir);
+  if Mine = nil then
+  begin
+    Mine := TCueFolder.Create(Dir);
+    EnterCriticalSection(CacheLock);
+    try
+      // the place of this folder, else an empty one, else the oldest
+      Slot := -1;
+      for I := 0 to High(CacheFolders) do
+        if (CacheFolders[I].Folder <> nil) and SameText(CacheFolders[I].Folder.FDir, Dir) then
+          Slot := I;
+      if Slot < 0 then
+        for I := High(CacheFolders) downto 0 do
+          if CacheFolders[I].Folder = nil then
+            Slot := I;
+      if Slot < 0 then
+      begin
+        Slot := 0;
+        for I := 1 to High(CacheFolders) do
+          if CacheFolders[I].Tick < CacheFolders[Slot].Tick then
+            Slot := I;
+      end;
+      FreeAndNil(CacheFolders[Slot].Folder);
+      CacheFolders[Slot].Folder := Mine.Clone;
+      CacheFolders[Slot].Tick := GetTickCount64;
+    finally
+      LeaveCriticalSection(CacheLock);
+    end;
+  end;
+  try
+    Result := Mine.SheetFor(AMusicFile, ASheet, AFileIndex, T);
+  finally
+    Mine.Free;
+  end;
+  if Result then
+    Exit;
+  // no cue file beside it: the sheet a FLAC file carries itself
+  if not SameText(ExtractFileExt(AMusicFile), '.flac') then
+    Exit;
   EnterCriticalSection(CacheLock);
   try
-    if Fresh <> nil then
-    begin
-      FreeAndNil(CacheFolder);
-      CacheFolder := Fresh;
-      CacheTick := GetTickCount64;
-    end
-    else if (CacheFolder = nil) or not SameText(CacheFolder.FDir, Dir) then
-    begin
-      { another thread put its folder in meanwhile: this one once more }
-      FreeAndNil(CacheFolder);
-      CacheFolder := TCueFolder.Create(Dir);
-      CacheTick := GetTickCount64;
-    end;
-    Result := CacheFolder.SheetFor(AMusicFile, ASheet, AFileIndex, T);
-    if Result or not CueFilesEnabled then
-      Exit;
-    // no cue file beside it: the sheet a FLAC file carries itself
-    if not SameText(ExtractFileExt(AMusicFile), '.flac') then
-      Exit;
     Text := AEmbedded;
     Known := Text <> '';
     if (not Known) and SameText(CacheEmbFile, AMusicFile) and
@@ -962,10 +1018,13 @@ begin
 end;
 
 procedure ForgetCueSheets;
+var
+  I: Integer;
 begin
   EnterCriticalSection(CacheLock);
   try
-    FreeAndNil(CacheFolder);
+    for I := 0 to High(CacheFolders) do
+      FreeAndNil(CacheFolders[I].Folder);
     CacheEmbFile := '';
     CacheEmbText := '';
   finally
@@ -978,7 +1037,7 @@ initialization
   InitCriticalSection(NoteLock);
 
 finalization
-  FreeAndNil(CacheFolder);
+  ForgetCueSheets;
   DoneCriticalSection(CacheLock);
   FreeAndNil(NotedFiles);
   FreeAndNil(WaitingNotes);

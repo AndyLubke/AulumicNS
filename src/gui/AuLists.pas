@@ -483,6 +483,14 @@ begin
   for C := 0 to High(FCols) do
     if FCols[C].Visible and FCols[C].Flex then
       FCols[C].Width := Math.Max(FCols[C].MinWidth, (Avail - Fixed) div NFlex);
+  { each column is rounded to pixels by itself, so several of them can come
+    out a pixel wider than the room: the first flex column gives it back }
+  for C := 0 to High(FCols) do
+    if FCols[C].Visible and FCols[C].Flex then
+    begin
+      while (TotalWidth > VW) and (FCols[C].Width > FCols[C].MinWidth) do Dec(FCols[C].Width);
+      Break;
+    end;
   UpdateScrollBars;
   Invalidate;
 end;

@@ -409,7 +409,7 @@ begin
   FHoverIdx := -1;
   FHoverPart := -1;
   BackRole := crCard;
-  FSubTimer := TTimer.Create(Self);
+  FSubTimer := TAuTimer.Create(Self);
   FSubTimer.Enabled := False;
   FSubTimer.Interval := 280;
   FSubTimer.OnTimer := @SubTimer;

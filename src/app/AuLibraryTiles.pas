@@ -878,7 +878,7 @@ begin
   end;
   Dec(ABudget);
   F := AppCacheThumbsDir + T^.Hash + '.jpg';
-  if FileExists(LongPath(F)) then Result := ImageFromFile(F, FThumbPx);
+  if ThumbnailReady(F) then Result := ImageFromFile(F, FThumbPx);
   FThumbs.AddObject(T^.Hash, TObject(Result));
 end;
 

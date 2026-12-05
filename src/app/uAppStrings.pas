@@ -164,6 +164,16 @@ const
   FMT_ERR_NAME_DUPLICATE      = 'The name "%s" already exists.' + sLineBreak + 'Please choose a different name.';
   FMT_ERR_PLAYEDIT_RESERVED   = '"%s" is a reserved system playlist name.' + sLineBreak + 'Please choose a different name.';
 
+  // Scan now / Repair in Preferences > Library with a folder taken off the
+  // list (TPrefsForm.MayApplyFolders): the folders, one per line
+  TITLE_TAKE_OUT_FOLDERS      = 'Remove folders from the library';
+  FMT_MSG_TAKE_OUT_FOLDERS    = 'The scan removes these folders and their tracks from the library:' + sLineBreak + sLineBreak +
+                                '%s' + sLineBreak + sLineBreak +
+                                'This happens at once. Cancel in Preferences does not bring them back.' + sLineBreak + sLineBreak +
+                                'Are you sure you want to remove them and scan?';
+  BTN_REMOVE_AND_SCAN         = 'Remove and scan';
+  BTN_DO_NOT_SCAN             = 'Cancel';
+
   // A file of the program's own data that another program holds at the start
   // (TMainForm.AskFileInUse): what the file is, then its path
   FMT_MSG_FILE_IN_USE         = 'The %s cannot be opened because another program is using it:' + sLineBreak + sLineBreak +
@@ -172,6 +182,9 @@ const
   FILE_IN_USE_LIBRARY         = 'library file';
   FILE_IN_USE_STATS           = 'file with the ratings and play counts';
   FILE_IN_USE_PLAYLISTS       = 'playlists file';
+  FILE_IN_USE_SETTINGS        = 'settings file';
+  FMT_LOG_SETTINGS_IN_USE     = '[Start-up] The settings file is in use by another program: %s';
+  LOG_SETTINGS_IN_USE_TOOL    = '[Start-up] The settings file is in use by another program; this test run goes on with the default settings and writes none.';
   BTN_TRY_AGAIN               = 'Try again';
   BTN_QUIT                    = 'Quit';
   // The data folder at the start (uAppLifetime.CheckDataFolderAtStart): it
@@ -342,14 +355,14 @@ const
   // ===========================================================================
   // 7E. LAST.FM SCRAPER STATUS & ERROR STRINGS (uLastFmScraper)
   // ===========================================================================
-  ERR_LASTFM_MISSING_API_KEY = 'Wikipedia has no biography for this artist. Last.fm knows more artists; it needs the API key of a Last.fm Pro account, entered in Preferences > System > Internet.';
+  ERR_LASTFM_MISSING_API_KEY = 'Wikipedia has no biography for this artist. Last.fm knows more artists; it needs the API key of a Last.fm Pro account, entered in Preferences > Network.';
   ERR_LASTFM_NETWORK_PREFIX  = 'Last.fm network error: ';
   ERR_LASTFM_API_PREFIX      = 'Last.fm: ';
   ERR_LASTFM_GENERIC         = 'Last.fm returned an error.';
   // Last.fm does not know the artist (or has no text) and Wikipedia has no article
   ERR_BIO_NOT_FOUND          = 'No biography found on Last.fm or Wikipedia.';
   // Last.fm error 10 (invalid key) / 26 (suspended key)
-  ERR_LASTFM_KEY_REJECTED    = 'Artist information is not available: Last.fm did not accept the API key. Check it in Preferences > System > Internet. Saved biographies and pictures still work.';
+  ERR_LASTFM_KEY_REJECTED    = 'Artist information is not available: Last.fm did not accept the API key. Check it in Preferences > Network. Saved biographies and pictures still work.';
   LOG_LASTFM_KEY_REJECTED    = '[Artist Info] Last.fm did not accept the API key (invalid or blocked). Biographies of new artists cannot be fetched until the key is replaced.';
   // Last.fm error 33: the key's owner has no Pro subscription; Wikipedia had nothing either
   ERR_LASTFM_NEEDS_PRO       = 'No biography found on Wikipedia. Last.fm now needs a key with a Pro subscription.';
@@ -602,7 +615,8 @@ const
                                 'It was skipped and its library entries were kept. Rescan when the folder is available again.';
   FMT_LOG_LIB_ROOT_OFFLINE    = '[Library Manager] Library folder "%s" is not available (%s). ' +
                                 'It was skipped and its library entries were kept.';
-  FMT_LOG_LIB_ASIDE_BACK      = '[Library Manager] A tag save was interrupted before it had ended: the file "%s" has its name again.';
+  FMT_LOG_LIB_THUMBS_REMOVED  = '[Library Manager] Thumbnail cache: %d file(s) removed (thumbnails no album uses any more, leftover temporary files).';
+  FMT_LOG_LIB_ASIDE_BACK      ='[Library Manager] A tag save was interrupted before it had ended: the file "%s" has its name again.';
   FMT_LOG_LIB_ASIDE_FAILED    = '[Library Manager] A tag save was interrupted before it had ended, and "%s" could not get its own name back. ' +
                                 'The track is missing in the library until the file is renamed.';
   FMT_LOG_LIB_ASIDE_LEFT      = '[Library Manager] A tag save left the file "%s" behind. It is no track of the library and is never deleted by the program.';

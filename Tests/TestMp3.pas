@@ -48,6 +48,9 @@ type
     procedure TheLengthIsWhatTheFileWasMadeFrom;
     procedure OddReadSizesGiveTheSameSamples;
     procedure ASeekContinuesWithTheSameSamples;
+    procedure AFileWithErrorProtectionIsCutAsItsHeaderFrameSays;
+    procedure ASeekAtAVeryLowBitRateGivesTheSameSamples;
+    procedure APaddingBelowTheDecoderDelayLosesNoSample;
     procedure TagsAroundTheSoundAreNoSound;
     procedure WithoutAHeaderFrameOnlyTheDecoderDelayIsCut;
     procedure ADamagedFrameIsSilenceOfItsLength;
@@ -284,6 +287,141 @@ begin
     AssertTrue('Back at the start', FnvOf(ReadAll(R, 4096)) = MP3_FIXA_HASH);
     R.Seek(1.0);
     AssertEquals('Nothing behind the end', 0, Length(ReadAll(R, 4096)));
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TTestMp3.AFileWithErrorProtectionIsCutAsItsHeaderFrameSays;
+var
+  R: TMp3Reader;
+  C, D: TBytes;
+  I, Loud, V: Integer;
+begin
+  C := BytesOf(DecodeStringBase64(MP3_FIXC_B64));
+  AssertEquals('The first frame says it carries a checksum', 0, C[1] and 1);
+  WriteFileBytes(FDir + 'c.mp3', C);
+  R := TMp3Reader.Create(FDir + 'c.mp3');
+  try
+    AssertEquals('The samples the file was made from', Int64(MP3_FIXC_FRAMES), R.TotalFrames);
+    D := ReadAll(R, 4096);
+    AssertEquals(MP3_FIXC_FRAMES * 6, Length(D));
+  finally
+    R.Free;
+  end;
+  // the tone starts with the first sample: the header frame is no sound
+  Loud := 0;
+  for I := 0 to 63 do
+  begin
+    V := D[I * 6] or (D[I * 6 + 1] shl 8) or (ShortInt(D[I * 6 + 2]) shl 16);
+    if Abs(V) > 200000 then Inc(Loud);
+  end;
+  AssertTrue('Sound within the first 64 samples', Loud > 0);
+  AssertTrue('The samples as they were when the decoder was checked against another one: ' +
+    IntToHex(FnvOf(D), 16), FnvOf(D) = MP3_FIXC_HASH);
+end;
+
+procedure TTestMp3.ASeekAtAVeryLowBitRateGivesTheSameSamples;
+var
+  R: TMp3Reader;
+  Full, D: TBytes;
+  Total, Target, Step: Integer;
+begin
+  // frames of 26 bytes, of which 13 are sound: a frame leans on up to twenty
+  // frames before it
+  WriteFileBytes(FDir + 'd.mp3', BytesOf(DecodeStringBase64(MP3_FIXD_B64)));
+  Full := Decoded(FDir + 'd.mp3');
+  AssertTrue('The samples as they were when the decoder was checked against another one: ' +
+    IntToHex(FnvOf(Full), 16), FnvOf(Full) = MP3_FIXD_HASH);
+  R := TMp3Reader.Create(FDir + 'd.mp3');
+  try
+    AssertEquals(1, Integer(R.Channels));
+    AssertEquals(22050, Integer(R.SampleRate));
+    Total := R.TotalFrames;
+    AssertEquals('Every frame, less the delay of the decoder',
+      MP3_FIXD_SOUND_FRAMES * 576 - MP3_DECODER_DELAY, Total);
+    AssertEquals(Total * 3, Length(Full));
+    for Step := 1 to 40 do
+    begin
+      R.Seek(((Step * 17) mod 41) / 41);
+      Target := Round(((Step * 17) mod 41) / 41 * Total);
+      D := ReadAll(R, 4096);
+      AssertEquals(Format('Step %d: what is left', [Step]), (Total - Target) * 3, Length(D));
+      AssertTrue(Format('Step %d (sample %d): the same samples', [Step, Target]),
+        SameBytes(Full, D, Target * 3, 0, Length(D)));
+    end;
+  finally
+    R.Free;
+  end;
+end;
+
+// Where the header frame of AData keeps the encoder's delay and padding: two
+// numbers of 12 bits in three bytes (-1: no such frame)
+function DelayBytesAt(const AData: TBytes): Integer;
+var
+  I, Flags: Integer;
+begin
+  Result := -1;
+  for I := 0 to Length(AData) - 160 do
+    if ((AData[I] = Ord('X')) and (AData[I + 1] = Ord('i')) and (AData[I + 2] = Ord('n')) and (AData[I + 3] = Ord('g'))) or
+       ((AData[I] = Ord('I')) and (AData[I + 1] = Ord('n')) and (AData[I + 2] = Ord('f')) and (AData[I + 3] = Ord('o'))) then
+    begin
+      Flags  := AData[I + 7];
+      Result := I + 8;
+      if (Flags and 1) <> 0 then Inc(Result, 4);
+      if (Flags and 2) <> 0 then Inc(Result, 4);
+      if (Flags and 4) <> 0 then Inc(Result, 100);
+      if (Flags and 8) <> 0 then Inc(Result, 4);
+      Inc(Result, 21);
+      Exit;
+    end;
+end;
+
+procedure TTestMp3.APaddingBelowTheDecoderDelayLosesNoSample;
+var
+  A, Plain, D, Tail: TBytes;
+  R: TMp3Reader;
+  P, Pad, Total: Integer;
+begin
+  A := FixA;
+  P := DelayBytesAt(A);
+  AssertTrue('The file has a header frame with delay and padding', P > 0);
+  Pad := ((A[P + 1] and $0F) shl 8) or A[P + 2];
+  AssertTrue('Its padding is longer than the delay of the decoder', Pad >= MP3_DECODER_DELAY);
+  WriteFileBytes(FDir + 'a.mp3', A);
+  Plain := Decoded(FDir + 'a.mp3');
+  AssertEquals(MP3_FIXA_FRAMES * 6, Length(Plain));
+
+  // the same frames, said to be music to the last sample
+  A[P + 1] := A[P + 1] and $F0;
+  A[P + 2] := 0;
+  WriteFileBytes(FDir + 'none.mp3', A);
+  Total := MP3_FIXA_FRAMES + Pad;
+  R := TMp3Reader.Create(FDir + 'none.mp3');
+  try
+    AssertEquals('Padding 0: every sample the frames hold', Int64(Total), R.TotalFrames);
+    D := ReadAll(R, 4096);
+    AssertEquals('Padding 0: all of them are read', Total * 6, Length(D));
+    AssertTrue('The music before is the same', SameBytes(Plain, D, 0, 0, Length(Plain)));
+    // a seek into the last samples gives what the straight read gave
+    R.Seek((Total - 100) / Total);
+    Tail := ReadAll(R, 4096);
+    AssertEquals('The last hundred samples', 100 * 6, Length(Tail));
+    AssertTrue('The same after a seek', SameBytes(D, Tail, (Total - 100) * 6, 0, Length(Tail)));
+  finally
+    R.Free;
+  end;
+
+  // a padding of 300
+  A[P + 1] := (A[P + 1] and $F0) or (300 shr 8);
+  A[P + 2] := 300 and $FF;
+  WriteFileBytes(FDir + 'some.mp3', A);
+  R := TMp3Reader.Create(FDir + 'some.mp3');
+  try
+    AssertEquals('Padding 300', Int64(Total - 300), R.TotalFrames);
+    Tail := ReadAll(R, 4096);
+    AssertEquals((Total - 300) * 6, Length(Tail));
+    AssertTrue('The same samples as far as they go', SameBytes(D, Tail, 0, 0, Length(Tail)));
   finally
     R.Free;
   end;

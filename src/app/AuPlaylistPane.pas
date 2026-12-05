@@ -2706,7 +2706,7 @@ begin
   if FThumbs.Find(Hash, Idx) then Exit(TGfxBitmap(FThumbs.Objects[Idx]));
   Result := nil;
   F := AppCacheThumbsDir + Hash + '.jpg';
-  if FileExists(LongPath(F)) then Result := ImageFromFile(F, FThumbPx);
+  if ThumbnailReady(F) then Result := ImageFromFile(F, FThumbPx);
   FThumbs.AddObject(Hash, TObject(Result));
 end;
 

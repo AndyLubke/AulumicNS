@@ -41,6 +41,10 @@ const
 type
   TMemoryOutputRecorder = class;
 
+  // A call back into the test from the play thread (see OnOpened, OnWait)
+  TRecorderEvent = procedure of object;
+  TRecorderWaitEvent = procedure(AFullBuffers: Integer) of object;
+
   // One Open call of the play thread
   TRecordedOpen = record
     Rate      : Cardinal;
@@ -103,6 +107,9 @@ type
     FGoOnEvent     : THandle;   // set by GoOn
     FOutputsMade   : Integer;
     FOutputsAlive  : Integer;
+    FOnOpened      : TRecorderEvent;
+    FOnWait        : TRecorderWaitEvent;
+    FOnBuffer      : TRecorderWaitEvent;
 
     // TMemoryOutput's calls (play thread)
     function  OpenResultFor(ARate: Cardinal; AIsDoP: Boolean; out AErrorText: string): TOutputOpenResult;
@@ -131,6 +138,14 @@ type
     // After ACount full buffers the next WaitForBuffer holds until GoOn (or
     // the stop event, or 10 s); once
     procedure HoldAfterBuffers(ACount: Integer);
+    // Called on the play thread: inside an Open that succeeds, before it
+    // returns; in every WaitForBuffer before it answers; and after every
+    // full buffer that was handed over - the last two with the number of
+    // full buffers so far. For a test that stops or seeks at an exact point
+    // of the play thread's work.
+    property OnOpened: TRecorderEvent read FOnOpened write FOnOpened;
+    property OnWait: TRecorderWaitEvent read FOnWait write FOnWait;
+    property OnBuffer: TRecorderWaitEvent read FOnBuffer write FOnBuffer;
 
     // The TAudioOutputFactory for TPlayThread.OutputFactory (play thread)
     function  CreateOutput: TAudioOutput;
@@ -212,6 +227,8 @@ begin
   Rec.Result   := Result;
   Rec.Format   := FFormat;
   FRecorder.RecordOpen(Rec);
+  if (Result = oorOK) and Assigned(FRecorder.FOnOpened) then
+    FRecorder.FOnOpened();
 end;
 
 function TMemoryOutput.Format: TAudioOutputFormat;
@@ -256,6 +273,9 @@ begin
       Exit(owStop);
   end;
 
+  if Assigned(FRecorder.FOnWait) then
+    FRecorder.FOnWait(FRecorder.BuffersFull);
+
   // The "device" always wants the next buffer at once
   Result := owBufferReady;
 end;
@@ -276,6 +296,8 @@ end;
 procedure TMemoryOutput.ReleaseBuffer(AFull: Boolean);
 begin
   FRecorder.RecordBuffer(FBuffer, AFull);
+  if AFull and Assigned(FRecorder.FOnBuffer) then
+    FRecorder.FOnBuffer(FRecorder.BuffersFull);
 end;
 
 procedure TMemoryOutput.Close;
@@ -372,7 +394,7 @@ begin
     begin
       Result := FFailures[FNextFailure];
       Inc(FNextFailure);
-      if Result in [oorFormatUnsupported, oorFailed] then
+      if Result in [oorFormatUnsupported, oorFailed, oorTimedOut] then
         AErrorText := MEMORY_OUTPUT_REFUSED_TEXT;
       Exit;
     end;

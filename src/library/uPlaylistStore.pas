@@ -60,6 +60,7 @@ type
     FGeneration: QWord;
     FItems: TFPList;              // PStoredPlaylist
     FDirty: Boolean;
+    FRevision: Integer;
     FLoadFailed: Boolean;
     FFileInUse: Boolean;
     FSnapshotTries: Integer;
@@ -76,6 +77,7 @@ type
     function ApplyJournal(AAtStart: Boolean; const AKeepName: string = ''): Integer;
     procedure ReadUnreadJournal(const AKeepName: string = '');
     procedure PutItem(const AItem: TStoredPlaylist);
+    procedure MarkChanged;
   public
     { AFile: the snapshot (playlists.adb); ADefaultName: the Default playlist }
     constructor Create(const AFile, ADefaultName: string);
@@ -100,6 +102,9 @@ type
       auto-playlists (each sorted); AList.Objects = Ord(TPlaylistKind) }
     procedure GetNames(AList: TStrings);
     property Dirty: Boolean read FDirty;
+    { counts every change of a playlist, its name or the list of them (also
+      one a load brought) }
+    property Revision: Integer read FRevision;
     property DefaultName: string read FDefaultName;
     property FileName: string read FFile;
     { the file of the store that Load could not open because another program
@@ -340,6 +345,12 @@ begin
   Result := SameText(AName, FDefaultName);
 end;
 
+procedure TPlaylistStore.MarkChanged;
+begin
+  FDirty := True;
+  if FRevision = High(Integer) then FRevision := 0 else Inc(FRevision);
+end;
+
 procedure TPlaylistStore.PutItem(const AItem: TStoredPlaylist);
 var
   I: Integer;
@@ -476,7 +487,7 @@ begin
   if not FJournal.Unread then Exit;
   if ApplyJournal(False, AKeepName) > 0 then
   begin
-    FDirty := True;
+    MarkChanged;
     EnsureDefault;
   end;
 end;
@@ -560,7 +571,7 @@ begin
   { a journal next to a snapshot that was not read belongs to that snapshot:
     it is neither read nor written }
   FJournal.Held := FLoadFailed;
-  if (not FLoadFailed) and (ApplyJournal(True) > 0) then FDirty := True;
+  if (not FLoadFailed) and (ApplyJournal(True) > 0) then MarkChanged;
   EnsureDefault;
 end;
 
@@ -615,7 +626,7 @@ begin
   Result^.GroupMode := -1;
   Result^.Modified := Now;
   FItems.Add(Result);
-  FDirty := True;
+  MarkChanged;
   JournalPut(Result);
 end;
 
@@ -635,7 +646,7 @@ begin
   Old := P^.Name;
   P^.Name := N;
   P^.Modified := Now;
-  FDirty := True;
+  MarkChanged;
   { the new name first: cut off between the two records (a crash, a full
     disk), the playlist is there under both names, never under none. A name
     that only changed its capitals is one record - the record of the new
@@ -657,7 +668,7 @@ begin
   if I < 0 then Exit;
   Dispose(Item(I));
   FItems.Delete(I);
-  FDirty := True;
+  MarkChanged;
   JournalDelete(AName);
   Result := True;
 end;
@@ -667,7 +678,7 @@ begin
   if P = nil then Exit;
   ReadUnreadJournal(P^.Name);
   P^.Modified := Now;
-  FDirty := True;
+  MarkChanged;
   JournalPut(P);
 end;
 

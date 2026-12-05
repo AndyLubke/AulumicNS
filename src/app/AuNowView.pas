@@ -30,7 +30,7 @@ unit AuNowView;
 interface
 
 uses
-  Windows, Classes, SysUtils, Math, Controls, Forms, LCLType, ExtCtrls,
+  Windows, ActiveX, ShlObj, Classes, SysUtils, Math, Controls, Forms, LCLType, ExtCtrls,
   AuGfx, AuTheme, AuIcons, AuControls, AuExtra, AuForms, AuAppIcon;
 
 type
@@ -127,6 +127,7 @@ type
     function CoverSide: Integer; override;
     procedure Layout; override;
     procedure Draw(G: TGfx); override;
+    procedure NowOnScreen; override;
   public
     Meter: TAuPeakMeter;
     BtnLeave, BtnQuit: TAuIconButton;
@@ -348,6 +349,26 @@ begin
   DoAction(naQuit);
 end;
 
+{ Windows moves the taskbar behind a window that covers the monitor only when
+  it takes that window for the active one, and it may look while the window
+  is still cloaked. So once the window is on the screen the shell is told
+  that it is a full screen window, and it is made the foreground window }
+procedure TFullScreenForm.NowOnScreen;
+var
+  Bar: ITaskbarList2;
+begin
+  inherited NowOnScreen;
+  if not HandleAllocated then Exit;
+  Bar := nil;
+  if Succeeded(CoCreateInstance(CLSID_TaskbarList, nil, CLSCTX_INPROC_SERVER, ITaskbarList2, Bar)) and
+    (Bar <> nil) then
+  begin
+    if Succeeded(Bar.HrInit) then Bar.MarkFullscreenWindow(Handle, True);
+    Bar := nil;
+  end;
+  SetForegroundWindow(Handle);
+end;
+
 { ---- TFullScreenForm ---- }
 
 constructor TFullScreenForm.CreateView(AOwner: TComponent);
@@ -376,7 +397,7 @@ begin
   BtnNext.TabOrder := 5;
   FLastMove := GetTickCount64;
   GetCursorPos(FLastMouse);
-  FIdleTimer := TTimer.Create(Self);
+  FIdleTimer := TAuTimer.Create(Self);
   FIdleTimer.Interval := 250;
   FIdleTimer.OnTimer := @IdleTick;
   FIdleTimer.Enabled := True;

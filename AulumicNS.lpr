@@ -33,7 +33,7 @@ uses
   AuAudioTypes, AuDecoder, AuDecFlac, AuDecWav, AuDecDsd, AuResample, uToneControl, uAudioUtils,
   { the library (stored by uDbStore) }
   uDbStore, uLibraryTypes, uLibraryQuery, uTagParser, uUserStatsManager,
-  uLibraryScanner, uLibraryManager, uLibraryWatcher, AuLogForm, AuDebugQueue, AuPrefs, uSettingsLog, AuPlaylistEditor, AuPlaylistManager, uMetadataCustodian, AuTagLoader, uInspectorSummary, AuPropertiesForm, AuLoudness, uReplayGainScan, uReplayGainThread, AuReplayGainForm, AuVirtualFolderForm, uLastFmScraper, AuCoverViewer, AuArtistInfo, AuPdf, AuBooklet, AuSignalPath, AuDemoLibrary, AuHelp, uVersionHelper, uUpdateCheck, AuAbout,
+  uLibraryScanner, uLibraryManager, uLibraryWatcher, AuLogForm, AuDebugQueue, AuPrefs, uSettingsLog, AuPlaylistEditor, AuPlaylistManager, uMetadataCustodian, AuTagLoader, uInspectorSummary, AuPropertiesForm, AuLoudness, uReplayGainScan, uReplayGainThread, AuReplayGainForm, AuVirtualFolderForm, uLastFmScraper, AuCoverViewer, AuArtistInfo, AuPdf, AuBooklet, AuSignalPath, AuDemoLibrary, AuHelp, uVersionHelper, uUpdateCheck, AuAbout, AuRemoteQr, AuRemoteProto, AuRemoteAccess, AuRemoteLink, AuRemoteLists, AuRemoteServer,
   uPlaylistFile, uPlaylistRows, uAutoPlaylist, uPlaylistImport, uPlaylistStore,
   { tags (the AulumicTag units) }
   audiotag, basetag, commonfunctions, id3v1genres, song, registerallreader, file_dsf, file_dff, file_dummy,
@@ -45,6 +45,7 @@ uses
 { the help text and its screenshots (written by Tools\MakeHelpShots.ps1) }
 {$R AulumicNS_help.rc}
 {$R AulumicNS_notices.rc}
+{$R AulumicNS_remote.rc}
 
 { The manifest already declares per-monitor V2 DPI awareness; this is the
   fallback in case the manifest is missing (it fails harmlessly otherwise). }
@@ -69,6 +70,28 @@ begin
   end;
   F2 := TSetAware(GetProcAddress(Lib, 'SetProcessDPIAware'));
   if Assigned(F2) then F2();
+end;
+
+{ What the settings decide before a window exists: animations, the way of
+  painting, the text size, the row height and the theme }
+procedure UseSettingsAtStart;
+begin
+  {$IFDEF DEBUG}
+  { the screenshots always show the default look }
+  if Application.HasOption('shots') then
+  begin
+    AppSettings.Data.UIFontSize := 100;
+    AppSettings.Data.Accent := 0;
+  end;
+  {$ENDIF}
+  { animations: the setting; never in the tool modes of the debug build (their
+    pictures and measurements want the end state at once) }
+  AnimationsOn := AppSettings.Data.Animations {$IFDEF DEBUG} and not (Application.HasOption('shots') or
+    Application.HasOption('ui-bench') or Application.HasOption('touch-probe')) {$ENDIF};
+  GpuPaintAllowed := AppSettings.Data.GpuPaint {$IFDEF DEBUG} and not Application.HasOption('no-gpu-paint') {$ENDIF};
+  FontScale := AppSettings.Data.UIFontSize / 100;
+  if AppSettings.Data.CompactRows then RowDensity := ROW_DENSITY_COMPACT else RowDensity := 1.0;
+  SetTheme(TAuThemeMode(AppSettings.Data.ThemeMode mod 3), AppSettings.Data.Accent);
 end;
 
 var
@@ -158,22 +181,7 @@ begin
   Application.Scaled := False;          // all sizes are scaled by AuTheme.S()
   Randomize;
   AppSettings.Load;
-  {$IFDEF DEBUG}
-  { the screenshots always show the default look }
-  if Application.HasOption('shots') then
-  begin
-    AppSettings.Data.UIFontSize := 100;
-    AppSettings.Data.Accent := 0;
-  end;
-  {$ENDIF}
-  { animations: the setting; never in the tool modes of the debug build (their
-    pictures and measurements want the end state at once) }
-  AnimationsOn := AppSettings.Data.Animations {$IFDEF DEBUG} and not (Application.HasOption('shots') or
-    Application.HasOption('ui-bench') or Application.HasOption('touch-probe')) {$ENDIF};
-  if not AppSettings.Data.GpuPaint then GpuPaintAllowed := False;
-  FontScale := AppSettings.Data.UIFontSize / 100;
-  if AppSettings.Data.CompactRows then RowDensity := ROW_DENSITY_COMPACT;
-  SetTheme(TAuThemeMode(AppSettings.Data.ThemeMode mod 3), AppSettings.Data.Accent);
+  UseSettingsAtStart;
   Application.Title := APP_TITLE;
   {$PUSH}{$WARN 5044 OFF}   // MainFormOnTaskBar is Windows only (as is the whole program)
   Application.MainFormOnTaskBar := True;
@@ -198,6 +206,9 @@ begin
     { the data folder: said when it cannot be written or another copy uses it
       (Quit = EQuitAtStart), before the main window reads and writes in it }
     CheckDataFolderAtStart;
+    { a settings file another program held when it was read: asked about
+      until it is read, then its look is the one the windows are built with }
+    if CheckSettingsFileAtStart then UseSettingsAtStart;
     Application.CreateForm(TMainForm, MainForm);
     Application.Run;
   except

@@ -1761,7 +1761,7 @@ begin
           end;
 
           ThumbHash := GenerateAlbumHash(EffAlbumArtist, EffAlbum, EffFolder);
-          if (ThumbHash <> '') and (not FileExists(LongPath(AppCacheThumbsDir + ThumbHash + '.jpg'))) then
+          if (ThumbHash <> '') and (not ThumbnailIsWhole(AppCacheThumbsDir + ThumbHash + '.jpg')) then
           begin
             TempMeta := Default(TAudioMetadata);
             // Oversized covers were not written (R6), so thumbnail from the file instead

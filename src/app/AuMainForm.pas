@@ -42,7 +42,7 @@ uses
   Windows, Classes, SysUtils, Math, Controls, Forms, ExtCtrls, LCLType, LMessages, Dialogs,
   AuGfx, AuAnim, AuTheme, AuIcons, AuControls, AuMenus, AuForms, AuExtra, AuTree, AuGroupList,
   AuAppIcon, AuTitleBar, AuSingle, AuSettings, AuBanner, AuTransport, AuLibraryPane, AuLibraryTiles, AuLibraryCheck, AuTileGrid, AuPlaylistPane,
-  AuToneForm, AuVolumePopup, AuNowView, AuLog, AuDialogs, AuPrefs, AuPlaylistManager, AuPlaylistEditor, uPlaylistFormat,
+  AuToneForm, AuVolumePopup, AuNowView, AuRemoteLink, AuRemoteLists, AuLog, AuDialogs, AuPrefs, AuPlaylistManager, AuPlaylistEditor, uPlaylistFormat,
   ALAudioTypes, ALMetadata, uAppConsts, uAppStrings, uSettingsManager, uPlaybackManager,
   uAudioUtils, uMetaUtils, uOSUtils, uLibraryTypes, uLibraryManager, uUserStatsManager,
   uLibraryWatcher, uEngineStateManager, uPlaylistStore, uPlaylistFile, uPlaylistRows,
@@ -50,6 +50,30 @@ uses
   AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
+  { a library list a device of the remote control has open: the place in the
+    library tree (the names from the top down, joined by #1; '' the top) or
+    what was searched for }
+  TRemoteLibList = record
+    Id: Integer;
+    Place, Query: string;
+  end;
+
+  { the rows of a playlist and the tracks of a search as the remote control
+    made them last: a few of each are kept, so two devices that look at
+    different ones do not make each other's again and again }
+  TRemoteRowsKept = record
+    Name: string;
+    Ver, Sec: Integer;
+    Rows: TRemoteRows;
+    Used: QWord;
+  end;
+  TRemoteFoundKept = record
+    Key: string;
+    Rows: TRemoteLibRows;
+    Paths: array of string;
+    Used: QWord;
+  end;
+
   { what the program saves by itself, as CheckSaves looks at it }
   TSaveKind = (skLibrary, skStats, skPlaylists, skSettings);
 
@@ -84,6 +108,7 @@ type
     FSaveNoteText: string;            // the note in the status line ...
     FSaveNoteTick: QWord;             // ... and since when it is shown (0 = none)
     FSaveRetryTick: QWord;            // when a failed save was last tried again
+    FSettingsLookTick: QWord;         // when the settings were last looked at for a change
     FCloseSavesAsked: Boolean;        // SaveBeforeClose has run for this close
     {$IFDEF DEBUG}
     FNotSavedAnswers: Integer;        // --test-not-saved: the answers given so far
@@ -150,6 +175,43 @@ type
     FPrefsOldDevName: string;
     FUpdateCheck: TUpdateCheck;      // the check for a newer version at start, nil when done
     FUpdateCheckTick: QWord;         // when it began
+    FRemoteLoaded: Boolean;          // the remote control's code and devices were taken from the settings
+    FRemoteSeen: Integer;            // the server's state (TRemoteState) as the log has it
+    FRemoteBusy: Boolean;            // a command of a device is being carried out
+    FRemotePushTick: QWord;          // when the devices last got the player's state
+    FRemoteCoverKey: string;         // the cover the devices have: its length and checksum
+    FRemoteCoverBytes: TBytes;       // ... and the bytes that key was made from (held, so their place is not given to another cover)
+    FRemotePending: TRemoteCommands; // commands taken from the devices and not carried out yet
+    FRemoteRowsKept: array[0..3] of TRemoteRowsKept;
+    FRemoteFoundKept: array[0..3] of TRemoteFoundKept;
+    { the remote's lists (AuMainForm_remote.inc): each made again when what it
+      was made from changed (the signature), its version counted up then }
+    FRemoteQSig: string;
+    FRemoteQVer, FRemoteQSec: Integer;
+    FRemoteQRows: TRemoteRows;       // the queue in its play order
+    FRemoteLSig: string;
+    FRemoteLVer: Integer;            // the list of playlists and their rows
+    FRemoteLItems: TRemoteListItems;
+    FRemoteLItemsVer: Integer;       // the version FRemoteLItems was made for (0: none)
+    FRemoteRows: TRemoteRows;        // the rows of one playlist ...
+    FRemoteRowsName: string;         // ... this one
+    FRemoteRowsVer, FRemoteRowsSec: Integer;
+    FRemotePlEdits: Integer;         // counts the changes of the shown playlist
+    FRemoteHeld: TRemoteCommands;    // commands that wait for an open window to close
+    { the remote's library: a library pane that is never shown gives the
+      tree's levels and the tiles as the program makes them }
+    FRemoteLibHost: TForm;
+    FRemoteLibPane: TLibraryPane;
+    FRemoteLibSig: string;
+    FRemoteLibVer: Integer;
+    FRemoteLibs: array of TRemoteLibList;
+    FRemoteLibNext: Integer;         // the number of the list made last
+    FRemoteTilesKey: string;         // what the hidden pane's tiles were made for
+    FRemoteFound: TRemoteLibRows;    // the tracks a search found ...
+    FRemoteFoundPaths: array of string;
+    FRemoteFoundKey: string;         // ... this search
+    FRemotePresetSig: string;        // the names of the tone presets the devices have ...
+    FRemotePresetVer: Integer;       // ... and their version
     FUpdateFound: string;            // the version the New version box is shown for
     FActivePlaySeconds: Double;  // play counting
     FIsScrobbled: Boolean;
@@ -183,6 +245,15 @@ type
     FShotWorks: Boolean;         // the screenshot of the work headings can be made
     FShotTimer: TTimer;
     FDebugScan: Boolean;         // --add-folder: scan at start
+    FRemoteDemo: Boolean;        // --remote-demo: the remote control shows a made-up track
+    FRemoteDemoNow: TRemoteNow;  // ... as it stands
+    FRemoteDemoTrack: Integer;
+    FRemoteDemoPos: Double;      // its position in seconds at FRemoteDemoAt
+    FRemoteDemoAt: QWord;
+    FRemoteDemoQ: TRemoteRows;   // ... its queue
+    FRemoteDemoQList, FRemoteDemoQVer, FRemoteDemoLVer: Integer;
+    FRemoteDemoRows: TRemoteRows;   // the rows of the made-up playlist asked for last
+    FRemoteDemoRowsN: Integer;
     FShotWait: Integer;
     FShotForm: TAuForm;          // the dialog of a dialog screenshot
     FShotName: string;
@@ -221,6 +292,51 @@ type
     procedure SetAppIcon;
     procedure ApplyWindowSettings;
     procedure SaveWindowSettings;
+    procedure GatherSettings;
+    procedure CheckSettingsSave;
+    procedure StartRemote;
+    procedure CheckRemote;
+    procedure CheckRemotePauses;
+    { ---- AuMainForm_remote.inc ---- }
+    procedure RemoteTick;
+    procedure RunRemoteCommand(const ACmd: TRemoteCommand);
+    procedure PushRemoteState;
+    function RemoteLibChange: Integer;
+    procedure RemoteCheckLists;
+    procedure RemoteMakeQueue;
+    function RemotePlayingEntries(out AKnown: TRemoteRows): TObject;
+    procedure RemoteMakeLists;
+    function RemoteMakeListRows(AList: Integer): Boolean;
+    procedure RemoteAnswer(const ACmd: TRemoteCommand);
+    procedure RemoteQueuePlay(AId: Integer);
+    procedure RemoteQueueDrop(const ADrop: array of Boolean);
+    procedure RemoteQueueRemove(const AIds: array of Integer);
+    procedure RemoteQueueRemoveAllBut(AVer: Integer; const AKeep: array of Integer);
+    procedure RemoteListPlay(AVer, AList, AIndex: Integer);
+    procedure RemoteLibCheck;
+    function RemoteLibPane: TLibraryPane;
+    function RemoteLibListId(const APlace, AQuery: string): Integer;
+    function RemoteLibListOf(ALid: Integer; out APlace, AQuery: string): Boolean;
+    function RemoteLibNode(const APlace: string): TAuTreeNode;
+    procedure RemoteLibTiles(const APlace, AQuery: string; AView: Integer);
+    procedure RemoteLibSearch(const AQuery: string);
+    procedure RemoteLibReply(AConn, ALid, AView, AFrom: Integer);
+    procedure RemoteLibAnswer(const ACmd: TRemoteCommand);
+    function RemoteLibCollect(ALid, AView: Integer; const ARows: array of Integer; AAllBut: Boolean;
+      AList: TTrackList; out AName: string): Boolean;
+    procedure RemoteLibAction(const ACmd: TRemoteCommand);
+    function RemoteCanAdd(out ACanNext: Boolean): Boolean;
+    procedure RemoteAddTracks(AList: TTrackList; ANext: Boolean);
+    function RemotePlayingCount: Integer;
+    procedure RemoteSetting(const ACmd: TRemoteCommand);
+    procedure RemoteFillSettings(var N: TRemoteNow);
+    {$IFDEF DEBUG}
+    procedure RemoteDemoShow(ATrack: Integer);
+    procedure RemoteDemoCommand(const ACmd: TRemoteCommand);
+    procedure RemoteDemoPush;
+    function RemoteDemoListItems: TRemoteListItems;
+    function RemoteDemoListRows(AList: Integer): TRemoteRows;
+    {$ENDIF}
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     function ConfirmCloseWhileBusy: Boolean;
     // A save that failed: noted in the status line when it happens, tried
@@ -312,6 +428,9 @@ type
     procedure CollectMusicFiles(const APath: string; AList: TStrings);
     procedure AddPaths(const Paths: array of string; PlayNow, Replace: Boolean);
     procedure PlayEntry(E: Integer);
+    procedure StartQueueAt(AIndex: Integer);
+    function ToneStateFromSettings: TToneState;
+    procedure ApplyToneState(const T: TToneState; AFromOutside: Boolean = False);
     procedure SyncQueueWithList(AKeepPlaying: Boolean = False);
     procedure RemoveSelected;
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
@@ -324,7 +443,8 @@ type
     procedure ShowPlaylist(const AName: string; AForce: Boolean = False);
     procedure RememberPlSelection(const AName: string; const ASel: TPlSelection);
     function RecallPlSelection(const AName: string; out ASel: TPlSelection): Boolean;
-    procedure ApplyView(P: PStoredPlaylist; const ADateSuffix: string);
+    procedure ApplyView(APane: TPlaylistPane; P: PStoredPlaylist; const ADateSuffix: string);
+    procedure FillPlaylistPane(APane: TPlaylistPane; P: PStoredPlaylist);
     function PlGroupMode(P: PStoredPlaylist): TGroupingMode;
     procedure SaveShownPlaylist(ANow: Boolean);
     procedure CheckPlaylistSave;
@@ -385,6 +505,7 @@ type
     procedure RestartWatcher;
     procedure CheckWatcher;
     procedure LibPlay(const ANodes: TAuTreeNodeArray);
+    procedure LibPlayTracks(AList: TTrackList);
     procedure LibAdd(const ANodes: TAuTreeNodeArray; AReplace: Boolean);
     procedure MnLibPlay(Sender: TObject);
     procedure MnLibAdd(Sender: TObject);
@@ -553,7 +674,8 @@ implementation
 uses
   AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
-  AuAbout, uVersionHelper, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes;
+  AuAbout, uVersionHelper, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes, AuRemoteServer, AuRemoteAccess, contnrs
+  {$IFDEF DEBUG}, AuDemoLibrary{$ENDIF};
 
 const
   { what NowViewAsync does once the click or key that asked for it is over }
@@ -603,7 +725,7 @@ begin
     if Assigned(Sender) then
       Msg := Msg + SafeFormat(FMT_LOG_EXCEPTION_SENDER, [Sender.ClassName]);
     AddLog(Msg, True, True);
-    SaveLog(True, True);
+    SaveLog(True);
   except
     // logging must never raise from inside the exception handler
   end;
@@ -662,6 +784,7 @@ end;
 {$I AuMainForm_playlist.inc}
 {$I AuMainForm_dialogs.inc}
 {$I AuMainForm_nowview.inc}
+{$I AuMainForm_remote.inc}
 
 { ---- creation ---- }
 
@@ -723,7 +846,7 @@ begin
   FPl.List.OnDragOver := @PlDragOver;
   FPl.List.OnDragDrop := @PlDragDrop;
   FPl.List.OnEndDrag := @PlEndDrag;
-  ApplyView(nil, '');           // the default grouping and formats (also for the screenshots)
+  ApplyView(FPl, nil, '');      // the default grouping and formats (also for the screenshots)
   ApplyWindowSettings;
   { the keyboard starts in the playlist: Space, Enter and the arrow keys do
     what they say at once (in the search box, the first tab stop, Space and
@@ -772,7 +895,7 @@ begin
     FShotDir := IncludeTrailingPathDelimiter(Application.GetOptionValue('shots'));
     ForceDirectories(FShotDir);
     PrefsDemoDevices := True;
-    FShotTimer := TTimer.Create(Self);
+    FShotTimer := TAuTimer.Create(Self);
     FShotTimer.Interval := 700;
     FShotTimer.OnTimer := @ShotTick;
     if FDebugScan then FLib.Init(FLibrary) else FLib.FillDemo;
@@ -804,7 +927,7 @@ begin
     begin
       FViewTestFile := Application.GetOptionValue('test-views');
       FViewTestLog := TStringList.Create;
-      FViewTestTimer := TTimer.Create(Self);
+      FViewTestTimer := TAuTimer.Create(Self);
       FViewTestTimer.Interval := 500;
       FViewTestTimer.OnTimer := @ViewTestTick;
       FViewTestTimer.Enabled := True;
@@ -990,7 +1113,7 @@ begin
   FBanner.ShowMeter := not Application.HasOption('ui-bench-nometer');
   FBanner.Meter.Active := FBanner.ShowMeter;
   FTransport.Seek.Enabled := True;
-  FUiBenchTimer := TTimer.Create(Self);
+  FUiBenchTimer := TAuTimer.Create(Self);
   FUiBenchTimer.Interval := UI_TIMER_INTERVAL_MS;
   FUiBenchTimer.OnTimer := @UiBenchTimer;
   FUiBenchTick := GetTickCount64;
@@ -1088,6 +1211,11 @@ begin
   WriteShutDownTrace('Destroy: closing the tool windows');
   try
     StopHangWatch;     // (when the close did not go through FormCloseQuery)
+    { no request of a phone reaches a window that is being taken apart }
+    RemoteShutdown;
+    { the remote's library pane holds the library: gone before it }
+    FRemoteLibPane := nil;
+    FreeAndNil(FRemoteLibHost);
     { from here on the handler that needs no main window }
   InstallErrorBox;
     Application.RemoveOnQueryEndSessionHandler(@AppQueryEndSession);
@@ -1319,7 +1447,7 @@ begin
   FLib.TabOrder := 0;
   FPl.TabOrder := 1;
 
-  FUiTimer := TTimer.Create(Self);
+  FUiTimer := TAuTimer.Create(Self);
   FUiTimer.Interval := UI_TIMER_IDLE_INTERVAL_MS;
   FUiTimer.OnTimer := @UiTimerTick;
 end;
@@ -1518,7 +1646,13 @@ begin
   Dat := AppSettings.Data;
   Position := poDesigned;
   if (Dat.WinLeft <> VAL_UNINITIALIZED_POS) and (Dat.WinWidth >= MIN_FORM_WIDTH) then
-    SetBounds(Dat.WinLeft, Dat.WinTop, Dat.WinWidth, Dat.WinHeight)
+  begin
+    { the size is stored in pixels: it follows a scaling that is another one
+      now than when it was stored (nothing changes while it is the same) }
+    RescaleRememberedWindow(MonitorWorkAreas, Dat.WinDpi, PixelsPerInch, Constraints.MinWidth, Constraints.MinHeight,
+      Dat.WinLeft, Dat.WinTop, Dat.WinWidth, Dat.WinHeight);
+    SetBounds(Dat.WinLeft, Dat.WinTop, Dat.WinWidth, Dat.WinHeight);
+  end
   else
   begin
     Width := Math.Min(S(1440), Screen.WorkAreaWidth - S(40));
@@ -1531,6 +1665,31 @@ end;
 
 procedure TMainForm.SaveWindowSettings;
 begin
+  GatherSettings;
+  AppSettings.SaveValues;
+end;
+
+const
+  SETTINGS_LOOK_MS = 30000;
+
+{ From the UI timer: what changed in the settings since they were saved - a
+  tone preset, the device, the theme, a pane's size - is written once it has
+  stayed the same from one look to the next, so that it does not wait for
+  the close (which a crash or a power cut never reaches). }
+procedure TMainForm.CheckSettingsSave;
+begin
+  {$IFDEF DEBUG}
+  if FShotDir <> '' then Exit;   // screenshot mode leaves no trace
+  {$ENDIF}
+  if GetTickCount64 - FSettingsLookTick < SETTINGS_LOOK_MS then Exit;
+  FSettingsLookTick := GetTickCount64;
+  GatherSettings;
+  AppSettings.SaveWhenSettled;
+end;
+
+{ what the settings hold of the window as it is now }
+procedure TMainForm.GatherSettings;
+begin
   { the width the user chose, not the one a narrow window allows just now
     (the tiles have one of their own only once the border was dragged
     while they were shown: MainSplitMoved) }
@@ -1539,13 +1698,24 @@ begin
   FLib.SaveView;
   if FMini <> nil then
   begin
-    AppSettings.Data.MiniLeft := FMini.Left;
-    AppSettings.Data.MiniTop := FMini.Top;
+    AppSettings.Data.MiniLeft := PlaceToStore(FMini.Left);
+    AppSettings.Data.MiniTop := PlaceToStore(FMini.Top);
+  end;
+  if FTone <> nil then
+  begin
+    AppSettings.Data.ToneWinLeft := PlaceToStore(FTone.Left);
+    AppSettings.Data.ToneWinTop := PlaceToStore(FTone.Top);
   end;
   AppSettings.Data.TopPanelHeight := Round(FBanner.Height / UIScale);
   AppSettings.Data.LibraryFontSize := EnsureRange(Round(FLib.Tree.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   AppSettings.Data.PlayListFontSize := EnsureRange(Round(FPl.List.TextSize) - 2, FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
-  AppSettings.Save(Self);
+  { the remote control: a new code, a device let in or removed }
+  if FRemoteLoaded then
+  begin
+    AppSettings.Data.RemoteCode := RemoteAccess.Code;
+    AppSettings.Data.RemoteDevices := RemoteAccess.DevicesText;
+  end;
+  AppSettings.TakeWindow(Self);
 end;
 
 { the close is traced step by step (uCrashTracer: written to
@@ -1589,8 +1759,8 @@ begin
     if FUiTimer <> nil then FUiTimer.Enabled := False;
     if FTone <> nil then
     begin
-      AppSettings.Data.ToneWinLeft := FTone.Left;
-      AppSettings.Data.ToneWinTop := FTone.Top;
+      AppSettings.Data.ToneWinLeft := PlaceToStore(FTone.Left);
+      AppSettings.Data.ToneWinTop := PlaceToStore(FTone.Top);
     end;
     if FPlayback <> nil then FPlayback.Stop;
   except
@@ -1621,7 +1791,7 @@ begin
   try
     { always when Preferences > System says so, else only
       when an error was logged }
-    SaveLog(True, not AppSettings.Data.AlwaysSaveLog);
+    SaveLog(not AppSettings.Data.AlwaysSaveLog);
   except
     LogShutdownStepError('Close: save the log');
   end;
@@ -1800,8 +1970,8 @@ begin
   try
     if FTone <> nil then
     begin
-      AppSettings.Data.ToneWinLeft := FTone.Left;
-      AppSettings.Data.ToneWinTop := FTone.Top;
+      AppSettings.Data.ToneWinLeft := PlaceToStore(FTone.Left);
+      AppSettings.Data.ToneWinTop := PlaceToStore(FTone.Top);
     end;
     SaveWindowSettings;
   except
@@ -1819,7 +1989,7 @@ begin
   try
     { always when Preferences > System says so, else only
       when an error was logged }
-    SaveLog(True, not AppSettings.Data.AlwaysSaveLog);
+    SaveLog(not AppSettings.Data.AlwaysSaveLog);
   except
     LogShutdownStepError('Session end: save the log');
   end;
@@ -2337,6 +2507,7 @@ begin
       not SameText(Old.DefaultHeaderFormat, New.DefaultHeaderFormat) or
       not SameText(Old.DefaultTrackFormat, New.DefaultTrackFormat);
     AnimationsOn := New.Animations;
+    if FRemoteLoaded and not ErrorBoxesOff then RemoteApply(New.RemoteEnabled, New.RemotePort);
     if Old.GpuPaint <> New.GpuPaint then
     begin
       GpuPaintAllowed := New.GpuPaint;
@@ -2995,11 +3166,11 @@ begin
            SL.Free;
          end;
        end;
-    4..11, 28..32, 35, 43:
+    4..11, 28..32, 35, 43, 47:
       begin
-        { Preferences. 4..10 and 28, 29: the nine pages with their cards
+        { Preferences. 4..10, 28, 29 and 35: the ten pages with their cards
           closed, 24-prefs-<page>; 11: the Output page in the light theme;
-          30, 31, 32, 35, 43: a page with one card open and in view,
+          30, 31, 32, 43, 47: a page with one card open and in view,
           24-prefs-<page>-<card> (the numbers are the ones the twelve pages
           of before had). prefs-fit.txt: the height each page needs with
           its cards closed. }
@@ -3014,8 +3185,9 @@ begin
             30: begin I := PREFS_APPEARANCE; Card := CARD_MAINWINDOW; end;
             31: begin I := PREFS_RESAMPLER; Card := CARD_FILTER; end;
             32: begin I := PREFS_SYSTEM; Card := CARD_THREAD; end;
-            35: begin I := PREFS_VOLUME; Card := CARD_RGSCAN; end;
+            35: I := PREFS_SHORTCUTS;
             43: begin I := PREFS_LIBRARY; Card := CARD_CUE; end;
+            47: begin I := PREFS_NETWORK; Card := CARD_REMOTE; end;
             28, 29: I := AIndex - 28 + 7;
           else
             I := AIndex - 4;

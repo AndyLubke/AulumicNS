@@ -19,6 +19,10 @@
 #  Lossy formats (MP3, AAC) are made by ffmpeg too, from $Lossy: mono and
 #  stereo in every sample rate the format has, at two or three bit rates.
 #
+#  The folder Layouts holds WAV and AIFF files in the channel layouts beside
+#  the usual ones ($OddLayouts): there the file itself says what its channels
+#  are, and the count alone would name them wrongly.
+#
 #    Tools\MakeFormatTest.ps1 [-Out <folder>] [-Check] [-CopyTo <folder>] [-Only <format>]
 #
 #  -Check   decodes every file with the engine (AudioSim bench) and lists the
@@ -66,6 +70,25 @@ $Layouts = @(
   @{ Name = '6.1';          Ff = '6.1';    Freq = @('440', '554.37', '659.26', '80', '987.77', '1318.51', '1760') },
   @{ Name = '7.1';          Ff = '7.1';    Freq = @('440', '554.37', '659.26', '80', '880', '1108.73', '1318.51', '1760') }
 )
+
+# Layouts whose channels are not those of the usual layout with as many
+# channels: ffmpeg's layout name and the channels in the order of the file
+$OddLayouts = @(
+  @{ Name = '2.1';          Ff = '2.1';         Ch = 'FL', 'FR', 'LFE' },
+  @{ Name = '3.1';          Ff = '3.1';         Ch = 'FL', 'FR', 'FC', 'LFE' },
+  @{ Name = '4.0';          Ff = '4.0';         Ch = 'FL', 'FR', 'FC', 'BC' },
+  @{ Name = '5.0 side';     Ff = '5.0(side)';   Ch = 'FL', 'FR', 'FC', 'SL', 'SR' },
+  @{ Name = '5.1 side';     Ff = '5.1(side)';   Ch = 'FL', 'FR', 'FC', 'LFE', 'SL', 'SR' },
+  @{ Name = '6.0';          Ff = '6.0';         Ch = 'FL', 'FR', 'FC', 'BC', 'SL', 'SR' },
+  @{ Name = 'hexagonal';    Ff = 'hexagonal';   Ch = 'FL', 'FR', 'FC', 'BL', 'BR', 'BC' },
+  @{ Name = '6.1 back';     Ff = '6.1(back)';   Ch = 'FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'BC' },
+  @{ Name = '7.0';          Ff = '7.0';         Ch = 'FL', 'FR', 'FC', 'BL', 'BR', 'SL', 'SR' },
+  @{ Name = '7.1 wide';     Ff = '7.1(wide)';   Ch = 'FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'FLC', 'FRC' },
+  @{ Name = 'octagonal';    Ff = 'octagonal';   Ch = 'FL', 'FR', 'FC', 'BL', 'BR', 'BC', 'SL', 'SR' }
+)
+# the pitch of a channel by its name
+$ChannelFreq = @{ FL = '440'; FR = '554.37'; FC = '659.26'; LFE = '80'; BL = '880'; BR = '1108.73'
+                  SL = '1318.51'; SR = '1760'; BC = '987.77'; FLC = '1174.66'; FRC = '1396.91' }
 
 $AllRates   = 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000
 $MultiRates = 44100, 96000, 192000
@@ -137,7 +160,7 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 if ($Only -ne '') {
   # one format: its folder alone is made again
-  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64')
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64', 'Layouts')
   if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
   $one = Join-Path $Out $Only
   if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
@@ -367,6 +390,30 @@ if (($Only -eq '') -or ($Only -eq 'WAV RF64')) {
   }
 }
 
+# ---- layouts beside the usual ones --------------------------------------------------
+# WAV (the channel mask of its header) and AIFF (its CHAN chunk), 16 bit at
+# 44.1 kHz. Which side each channel must be heard on is in the README.
+
+if (($Only -eq '') -or ($Only -eq 'Layouts')) {
+  foreach ($fmt in ($Formats | Where-Object { $_.Name -in 'WAV', 'AIFF' })) {
+    $dir = Join-Path $Out (Join-Path 'Layouts' $fmt.Name)
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $track = 0
+    foreach ($odd in $OddLayouts) {
+      $track++
+      $lay = @{ Name = $odd.Name; Ff = $odd.Ff; Freq = @($odd.Ch | ForEach-Object { $ChannelFreq[$_] }) }
+      $what = "$($fmt.Name) $($odd.Name): $($odd.Ch -join ' ')"
+      $file = Join-Path $dir ("{0:00} {1} 16-44.1 {2}.{3}" -f $track, $fmt.Name, $odd.Name, $fmt.Ext)
+      $a = @('-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', (Get-CheckSource $lay 44100)) +
+           $fmt.Args[16] +
+           @('-metadata', "title=$what", '-metadata', "album=Format test - layouts in $($fmt.Name)",
+             '-metadata', 'artist=Aulumic format test', '-metadata', "track=$track", $file)
+      & $Ffmpeg @a
+      if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $what") } else { $made++ }
+    }
+  }
+}
+
 # ---- DSD -----------------------------------------------------------------------
 
 if ($Only -eq '') {
@@ -444,6 +491,23 @@ The folder WAV RF64
 RF64 is how a WAV file of more than 4 GB is written. These two are small,
 but in that form: they must appear with their titles and play like any WAV
 file (the usual channel check). Their tags cannot be edited.
+
+The folder Layouts
+------------------
+WAV and AIFF files in channel layouts beside the usual ones. The file says
+what each channel is, and the title of a track lists its channels in the
+order of the beeps:
+
+  FL  front left          on the left
+  FR  front right         on the right
+  FC  centre              in the middle
+  LFE                     not heard (silence for that second)
+  BL, SL, FLC             back, side and front-of-centre left: on the left, lower
+  BR, SR, FRC             the same on the right
+  BC  back centre         in the middle, lower
+
+A second that is heard on the wrong side, or an LFE second that is heard,
+means the layout of the file was not read.
 Made by Tools\MakeFormatTest.ps1; the folder can be deleted and made again.
 '@
 [IO.File]::WriteAllText((Join-Path $Out 'README.txt'), $note, (New-Object Text.UTF8Encoding $false))

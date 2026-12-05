@@ -338,6 +338,16 @@ begin
   AssertEquals('one less', 5, FPane.EntryCount);
   for I := 0 to FPane.EntryCount - 1 do
     AssertTrue('the track meant is gone', FPane.Entry(I).FilePath <> Gone);
+  { several at once, in any order, one of them a number no entry has }
+  SetLength(Ids, 3);
+  Ids[0] := FPane.Entry(3).Id;
+  Ids[1] := High(Integer);
+  Ids[2] := FPane.Entry(1).Id;
+  Gone := FPane.Entry(3).FilePath + '|' + FPane.Entry(1).FilePath;
+  FPane.RemoveEntriesById(Ids);
+  AssertEquals('two less', 3, FPane.EntryCount);
+  for I := 0 to FPane.EntryCount - 1 do
+    AssertTrue('the two meant are gone', Pos(FPane.Entry(I).FilePath, Gone) = 0);
 end;
 
 { a file that is in the playlist twice: the copy that was selected is selected

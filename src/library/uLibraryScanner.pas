@@ -51,6 +51,8 @@ type
     FExistingDict     : TStringList;
     FCheckedThumbs    : TStringList;
     FThumbUpgrade     : Boolean;      // the cache holds thumbnails of another size: they are made again
+    FScanStarted      : TDateTime;    // a thumbnail written later is in use, whatever this scan knows
+    FThumbsRemoved    : Integer;      // files TidyThumbnails took out of the thumbnail folder
     // The texts that repeat from track to track (folder,
     // artist, album ...) once, and their search forms per pool id: the
     // records of a scan take half the memory, and the search form of an
@@ -83,6 +85,12 @@ type
     FRootsLost        : TStringList;
     // Scan folders that were already unavailable when the scan started
     FRootsOffline     : TStringList;
+    // The records this scan made for paths the library did not know (owned
+    // by FScannedTracks)
+    FNewTracks        : TList;
+    // The library's records under the scan folders that were unavailable at
+    // the start (the library's own records: read under FLock)
+    FOfflineRecs      : TList;
     // Virtual folders (.aullink) found by this scan: link file -> TStringList
     // of target folders (owned). Swapped into the manager when the scan ends.
     FScannedLinks     : TStringList;
@@ -100,7 +108,9 @@ type
     procedure PreScanCount(const Dir: string);
     function  ScanRootGone(const APath: string): Boolean;
     procedure HandleLostRoots;
+    procedure KeepDatesOfMovedFiles;
     function ThumbNeeded(const AHash: string; out AForce: Boolean): Boolean;
+    procedure TidyThumbnails(AEveryFolderRead: Boolean);
     procedure ScanDirectory(const Dir: string);
     procedure MarkExistingTaken(const APath: string);
     procedure CarryOverExistingUnder(const ADir: string; IncludeSubDirs: Boolean);
@@ -138,6 +148,9 @@ type
     property ScannedTracks: TList read FScannedTracks;
     property RootsLostDuringScan: TStringList read FRootsLost;
     property RootsOfflineAtStart: TStringList read FRootsOffline;
+    // Thumbnails no album has any more and leftover temporary files that the
+    // scan deleted
+    property ThumbsRemoved: Integer read FThumbsRemoved;
     // Results read by TLibraryManager.HandleScannerFinished
     property TracksAdded: integer read FTracksAdded;
     property TracksModified: integer read FTracksModified;
@@ -215,6 +228,10 @@ begin
   FRootsOffline.Sorted        := True;
   FRootsOffline.Duplicates    := dupIgnore;
   FRootsOffline.CaseSensitive := False;
+
+
+  FNewTracks   := TList.Create;
+  FOfflineRecs := TList.Create;
 
   FScannedLinks               := TStringList.Create;
   FScannedLinks.Sorted        := True;
@@ -301,6 +318,8 @@ begin
   FTextPool.Free;
   FRootsLost.Free;
   FRootsOffline.Free;
+  FNewTracks.Free;
+  FOfflineRecs.Free;
   FScannedLinks.Free;
   FLinkKeepDirs.Free;
   FLinkKeepFiles.Free;
@@ -552,6 +571,8 @@ begin
   end;
 
   FScannedTracks.Add(PTrack);
+  if not Assigned(ExistingTrack) then
+    FNewTracks.Add(PTrack);
   Inc(FProgressCounter);
 end;
 
@@ -662,18 +683,67 @@ end;
 // Moves every scan folder that cannot be reached any more from
 // FFoldersToScan to FRootsLost and keeps all of its records that were not
 // re-read yet. Called after the pre-count and again after the actual scan.
-// An album's thumbnail has to be made: there is none, or (while the cache is
-// not current) it has another size - then AForce, to replace the file.
+// An album's thumbnail has to be made: there is none, the file that is there
+// is empty, or (while the cache is not current) it has another size - then
+// AForce, to replace the file. A file with bytes that are no picture is not
+// looked for here (every thumbnail would have to be opened at every scan):
+// the tiles and the playlist delete it when they come to show it.
 function TLibraryScannerThread.ThumbNeeded(const AHash: string; out AForce: Boolean): Boolean;
 var
   F: string;
 begin
   AForce := False;
   F := AppCacheThumbsDir + AHash + '.jpg';
-  if not FileExists(LongPath(F)) then
+  if ThumbnailMissingOrEmpty(F) then
     Exit(True);
   Result := FThumbUpgrade and ThumbnailHasOldSize(F);
   AForce := Result;
+end;
+
+// The thumbnail folder after the scan. Always: the temporary files of
+// thumbnails that a write left behind more than a day ago. After a refresh
+// that read every folder, also the thumbnails no album of the library has:
+// only then does the list of this scan hold every album, and a rebuild has
+// emptied the folder at its start. The names in use are those of the
+// records as the tiles and the playlist ask for them (the artist where a
+// record has no album artist), and those this scan checked or made. A
+// library without tracks deletes no thumbnail.
+procedure TLibraryScannerThread.TidyThumbnails(AEveryFolderRead: Boolean);
+var
+  Keep: TStringList;
+  I: Integer;
+  T, Prev: PTrackInfo;
+begin
+  Keep := nil;
+  try
+    if AEveryFolderRead and FIsRefresh and (FScannedTracks.Count > 0) then
+    begin
+      Keep := TStringList.Create;
+      Keep.CaseSensitive := False;
+      Keep.UseLocale := False;
+      Keep.AddStrings(FCheckedThumbs);
+      Prev := nil;
+      for I := 0 to FScannedTracks.Count - 1 do
+      begin
+        T := PTrackInfo(FScannedTracks[I]);
+        if T = nil then
+          Continue;
+        // the tracks of an album follow each other and share their texts
+        if (Prev <> nil) and (Pointer(T^.AlbumArtist) = Pointer(Prev^.AlbumArtist)) and
+           (Pointer(T^.Album) = Pointer(Prev^.Album)) and (Pointer(T^.FolderDir) = Pointer(Prev^.FolderDir)) and
+           (Pointer(T^.Artist) = Pointer(Prev^.Artist)) then
+          Continue;
+        Prev := T;
+        Keep.Add(GenerateAlbumHash(T^.AlbumArtist, T^.Album, T^.FolderDir));
+        if T^.AlbumArtist = '' then
+          Keep.Add(GenerateAlbumHash(T^.Artist, T^.Album, T^.FolderDir));
+      end;
+      Keep.Sorted := True;
+    end;
+    FThumbsRemoved := PruneThumbnailCache(Keep, FScanStarted);
+  finally
+    Keep.Free;
+  end;
 end;
 
 procedure TLibraryScannerThread.HandleLostRoots;
@@ -692,6 +762,118 @@ begin
       CarryOverExistingUnder(Root, True);
       FFoldersToScan.Delete(I);
     end;
+  end;
+end;
+
+// A record made for a path the library did not know may be a file it knew
+// under another path: its folder was renamed or moved, or the library folder
+// has another drive letter and was added a second time. Such a record takes
+// the "date added" of a record with the same file name, size and file time
+// that left the library in this scan or lies under a scan folder that cannot
+// be reached. Of several such records the one whose path ends most alike
+// gives its date, then the earliest.
+procedure TLibraryScannerThread.KeepDatesOfMovedFiles;
+var
+  Old: TStringList;
+
+  function KeyOf(const AName: string; ASize: Int64): string;
+  begin
+    Result := LowerCase(AName) + '|' + IntToStr(ASize);
+  end;
+
+  procedure AddOld(ARec: PTrackInfo);
+  begin
+    if Assigned(ARec) and (ARec^.DateAdded > 0) and (ARec^.FileSize > 0) then
+      Old.AddObject(KeyOf(ExtractFileName(ARec^.FilePath), ARec^.FileSize), TObject(ARec));
+  end;
+
+  function UnderUnreachedRoot(ARec: PTrackInfo): Boolean;
+  var
+    R: Integer;
+    Dir: string;
+  begin
+    Result := False;
+    if FRootsLost.Count = 0 then
+      Exit;
+    Dir := IncludeTrailingPathDelimiter(ARec^.FolderDir);
+    for R := 0 to FRootsLost.Count - 1 do
+      if StartsText(IncludeTrailingPathDelimiter(FRootsLost[R]), Dir) then
+        Exit(True);
+  end;
+
+  function SameTail(const A, B: string): Integer;
+  var
+    LA, LB: string;
+  begin
+    LA := LowerCase(A);
+    LB := LowerCase(B);
+    Result := 0;
+    while (Result < Length(LA)) and (Result < Length(LB)) and
+          (LA[Length(LA) - Result] = LB[Length(LB) - Result]) do
+      Inc(Result);
+  end;
+
+var
+  I, K, First, Tail, BestTail: Integer;
+  NewRec, Rec, Best: PTrackInfo;
+  Key: string;
+begin
+  if FNewTracks.Count = 0 then
+    Exit;
+  Old := TStringList.Create;
+  try
+    Old.CaseSensitive := True;
+    Old.UseLocale     := False;
+    FLock.Enter;
+    try
+      for K := 0 to FExistingDict.Count - 1 do
+      begin
+        Rec := PTrackInfo(FExistingDict.Objects[K]);
+        if not Assigned(Rec) then
+          Continue;
+        if (K > High(FExistingTaken)) or (not FExistingTaken[K]) or UnderUnreachedRoot(Rec) then
+          AddOld(Rec);
+      end;
+      for K := 0 to FOfflineRecs.Count - 1 do
+        AddOld(PTrackInfo(FOfflineRecs[K]));
+      if Old.Count = 0 then
+        Exit;
+      Old.Duplicates := dupAccept;
+      Old.Sorted     := True;
+
+      for I := 0 to FNewTracks.Count - 1 do
+      begin
+        NewRec := PTrackInfo(FNewTracks[I]);
+        Key    := KeyOf(ExtractFileName(NewRec^.FilePath), NewRec^.FileSize);
+        if not Old.Find(Key, First) then
+          Continue;
+        while (First > 0) and (Old[First - 1] = Key) do
+          Dec(First);
+        Best     := nil;
+        BestTail := -1;
+        K := First;
+        while (K < Old.Count) and (Old[K] = Key) do
+        begin
+          Rec := PTrackInfo(Old.Objects[K]);
+          if SameFileStamp(NewRec^.LastModified, NewRec^.FileSize, Rec^.LastModified, Rec^.FileSize) then
+          begin
+            Tail := SameTail(NewRec^.FilePath, Rec^.FilePath);
+            if (Tail > BestTail) or ((Tail = BestTail) and (Rec^.DateAdded < Best^.DateAdded)) then
+            begin
+              Best     := Rec;
+              BestTail := Tail;
+            end;
+          end;
+          Inc(K);
+        end;
+        if Assigned(Best) and (Best^.DateAdded < NewRec^.DateAdded) then
+          NewRec^.DateAdded := Best^.DateAdded;
+      end;
+    finally
+      FLock.Leave;
+    end;
+  finally
+    Old.Free;
   end;
 end;
 
@@ -943,8 +1125,7 @@ var
           if not FTempMeta.ReadOk then
           begin
             FTempMeta := Default(TAudioMetadata);
-            if not IsNew then
-              CarryOverSingle(VPath);
+            CarryOverSingle(VPath);
             Continue;
           end;
           if IsNew then
@@ -1213,10 +1394,10 @@ begin
                   if CountedAsAdded then
                     Dec(FTracksAdded)
                   else
-                  begin
                     Dec(FTracksModified);
-                    CarryOverSingle(FullPath);
-                  end;
+                  // (a rebuild counts every file as added: whether the
+                  // library knows this one is decided by its path)
+                  CarryOverSingle(FullPath);
                   Continue;
                 end;
 
@@ -1373,6 +1554,7 @@ var
   IsOffline: Boolean;
 begin
   FLastUITick         := GetTickCount64;
+  FScanStarted        := Now;
   FScannedFolderCount := 0;
   // (a repair empties the cache anyway)
   FThumbUpgrade       := FIsRefresh and not ThumbCacheIsCurrent;
@@ -1464,6 +1646,7 @@ begin
                 New(ClonedTrack);
                 ClonedTrack^ := Track^;
                 FScannedTracks.Add(ClonedTrack);
+                FOfflineRecs.Add(Track);
               end
               else
               begin
@@ -1547,6 +1730,9 @@ begin
       if not Terminated then
         HandleLostRoots;
 
+      if not Terminated then
+        KeepDatesOfMovedFiles;
+
       // every folder was there and read: the cache is complete at this size
       if (not Terminated) and (FRootsOffline.Count = 0) and (FRootsLost.Count = 0) then
       begin
@@ -1557,6 +1743,13 @@ begin
           CueRecheckEmbedded := False;
         if FRecheckCuePages or not FIsRefresh then
           CueRecheckCodePages := False;
+      end;
+
+      if not Terminated then
+      try
+        TidyThumbnails((FRootsOffline.Count = 0) and (FRootsLost.Count = 0));
+      except
+        // the cache is tidied by a later scan; the library is not affected
       end;
 
     except

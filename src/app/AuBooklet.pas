@@ -336,9 +336,13 @@ constructor TAuBookletForm.CreateBooklet(AOwner: TComponent);
     Result.OnClick := Click;
   end;
 
+var
+  AreaW, AreaH: Integer;
+  Scale: Single;
 begin
-  CreateAu(AOwner, 'Booklet', Min(1280, Round(Screen.WorkAreaWidth / UIScale * 0.85)),
-    Min(900, Round(Screen.WorkAreaHeight / UIScale * 0.88)));
+  OpeningWorkArea(AreaW, AreaH, Scale);
+  CreateAu(AOwner, 'Booklet', Min(1280, Round(AreaW / Scale * 0.85)),
+    Min(900, Round(AreaH / Scale * 0.88)));
   IsDialog := False;
   HelpKeyword := 'Booklet Viewer';
   BorderStyle := bsSizeable;
@@ -386,7 +390,7 @@ begin
   FView.Align := alClient;
   FView.TabStop := True;
 
-  FTimer := TTimer.Create(Self);
+  FTimer := TAuTimer.Create(Self);
   FTimer.Interval := 30;
   FTimer.OnTimer := @Tick;
   LayoutBar;

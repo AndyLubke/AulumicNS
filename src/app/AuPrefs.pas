@@ -56,7 +56,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, Forms, LCLType,
   AuGfx, AuAnim, AuTheme, AuIcons, AuControls, AuLists, AuForms, AuFolderPicker,
-  uAppConsts, uSettingsManager, uLibraryManager, uPlaybackManager;
+  uAppConsts, uSettingsManager, uLibraryManager, uPlaybackManager, AuRemoteQr, AuRemoteAccess;
 
 type
   { Scan / Repair: apply these folders and scan (FullRebuild = Repair) }
@@ -74,18 +74,17 @@ const
   PREFS_RESAMPLER = 5;
   PREFS_VOLUME = 6;
   PREFS_SYSTEM = 7;
-  PREFS_SHORTCUTS = 8;
-  PREFS_PAGE_COUNT = 9;
+  PREFS_NETWORK = 8;
+  PREFS_SHORTCUTS = 9;
+  PREFS_PAGE_COUNT = 10;
 
   { the cards (PrefsCards lists the ids of the open ones) }
   CARD_MAINWINDOW = 'mainwindow';
   CARD_PANETEXT = 'panetext';
   CARD_FILTER = 'filter';
-  CARD_RGSCAN = 'rgscan';
   CARD_THREAD = 'thread';
-  CARD_LOG = 'log';
-  CARD_ARTISTINFO = 'artistinfo';
   CARD_CUE = 'cue';
+  CARD_REMOTE = 'remote';
 
 { shows AppSettings.Data; with OK (True) its own settings are written back
   into AppSettings.Data and AFolders holds the new library folders. APage < 0
@@ -98,6 +97,9 @@ function ShowPreferences(AOwner: TComponent; AFolders: TStrings; ALibrary: TLibr
 procedure CopyPageDefaults(APage: Integer; const ADef: TAppSettingsData; var D: TAppSettingsData);
 { a page with settings that can be reset (not the list of shortcuts) }
 function PageHasSettings(APage: Integer): Boolean;
+{ the heading of the help that describes page APage (PREFS_*): the title
+  bar's help button and F1 open the help there }
+function PrefsPageTopic(APage: Integer): string;
 { the open dialog shows the scan's progress; '' = the scan has ended }
 procedure PrefsScanStatus(const AText: string);
 function PrefsOpen: Boolean;
@@ -108,11 +110,28 @@ function CreatePrefsForm(AOwner: TComponent; AFolders: TStrings; APage: Integer;
 { the height every page needs and has, one line per page (logical pixels;
   the screenshot run writes it next to the pictures) }
 function PrefsPageFit(AForm: TAuForm): string;
+{ The stored library folders that an edited list no longer holds - neither
+  themselves nor as part of a folder in it -, one per line ('': none) }
+function FoldersTakenOut(AStored, AEdited: TStrings): string;
+{ Scan now of the dialog AForm (from CreatePrefsForm), as a click does it,
+  with this library and scan event (tests) }
+procedure PrefsClickScan(AForm: TAuForm; ALibrary: TLibraryManager; AOnScan: TPrefsScanEvent);
+{ The answer in the window "Sample rate not supported": PCM is resampled, and
+  the files of ARate's family go to ARate. It goes into AppSettings.Data and,
+  while the dialog is open (AForm; nil: the one on the screen), into the
+  dialog too - its OK and Apply write every setting from its controls, and
+  would write the ones it was opened with over the answer. }
+procedure ChooseResampleRate(ARate: Integer; AForm: TAuForm = nil);
+{ What OK does with the settings of the dialog AForm (tests) }
+procedure PrefsStoreValues(AForm: TAuForm);
 
 var
   { screenshot mode: the device list shows a made-up device instead of the
     devices of this computer (the help screenshots) }
   PrefsDemoDevices: Boolean = False;
+  { Answers the question whether Scan now / Repair may take these folders
+    (one per line) out of the library; nil: the message window asks }
+  PrefsAskTakeOut: function(const AFolders: string): Boolean = nil;
 { True when a changed audio setting needs the playing track restarted
   (the device is compared by the caller) }
 function PlaybackRestartNeeded(const A, B: TManagerConfig): Boolean;
@@ -120,8 +139,8 @@ function PlaybackRestartNeeded(const A, B: TManagerConfig): Boolean;
 implementation
 
 uses
-  Dialogs, uAppStrings, uLibraryWatcher, uAudioUtils, uSettingsLog, AuDialogs,
-  ALAudioEngine, uPlaylistFormat, AuFormatBoxes, AuMenus, AuTagLoader;
+  Dialogs, uAppStrings, uOSUtils, uLibraryWatcher, uAudioUtils, uSettingsLog, AuDialogs,
+  ALAudioEngine, uPlaylistFormat, AuFormatBoxes, AuMenus, AuTagLoader, Clipbrd, AuRemoteServer;
 
 function PlaybackRestartNeeded(const A, B: TManagerConfig): Boolean;
 begin
@@ -183,6 +202,19 @@ type
   TPrefsCardBody = class(TAuControl)
   protected
     procedure DoPaint(G: TGfx); override;
+  end;
+
+  { the remote control's address as a QR code: dark on white in both themes,
+    whole pixels per module, a light edge around it }
+  TPrefsQr = class(TAuControl)
+  private
+    FText: string;
+    FCode: TQrMatrix;
+    procedure SetText(const V: string);
+  protected
+    procedure DoPaint(G: TGfx); override;
+  public
+    property Text: string read FText write SetText;
   end;
 
   { what a page consists of, from the top: segments (rows outside cards) and
@@ -272,6 +304,16 @@ type
     FAffinity, FMMCSS, FKeepAwake, FHighRes, FAlwaysLog, FCheckUpdates: TAuSwitch;
     FRgThreads: TAuCombo;
     FShortcuts: TAuListView;
+    { remote control }
+    FRemoteOn: TAuSwitch;
+    FRemotePort: TAuEdit;
+    FRemoteAddr, FRemoteCode, FRemoteStatus: TAuLabel;
+    FRemoteQr: TPrefsQr;
+    FBtnCopyAddr, FBtnNewCode, FBtnRemoveDev: TAuButton;
+    FRemoteDevs: TAuListView;
+    FRemoteList: TRemoteDevices;      // the devices as the list shows them
+    FRemoteSeen: Integer;             // TRemoteAccess.Version of that list
+    FRemoteTimer: TAuTimer;
     { building }
     procedure NewPage(const ACaption: string; AIcon: TAuIcon);
     procedure EndPage;
@@ -296,11 +338,8 @@ type
     function SumMainWindow: string;
     function SumPaneText: string;
     function SumFilter: string;
-    function SumRgScan: string;
     function SumCue: string;
     function SumThread: string;
-    function SumLog: string;
-    function SumArtistInfo: string;
     procedure Section(const ATitle: string);
     procedure RowGap;
     function TextBlock(const ACaption, ADesc: string; AW: Integer): Integer;
@@ -320,10 +359,12 @@ type
     procedure BuildVolume;
     procedure BuildAppearance;
     procedure BuildSystem;
+    procedure BuildNetwork;
     procedure BuildShortcuts;
     { values }
     procedure LoadValues;
     procedure StoreValues(var D: TAppSettingsData);
+    procedure TakeResampling(ARate: Integer);
     procedure EnableControls;
     { the description under a target rate box: what the box is for, or - for
       a DSD rate that needs a fast computer - a warning in its place }
@@ -334,6 +375,8 @@ type
     function NavRowName(Sender: TObject; Row: Integer): string;
     procedure NavCell(Sender: TObject; G: TGfx; Row, Col: Integer; X, Y, W, H: Single; var Handled: Boolean);
     procedure NavSel(Sender: TObject);
+    function ShownPage: Integer;
+    procedure HelpClick(Sender: TObject);
     procedure NavActivate(Sender: TObject; Row: Integer);
     procedure AnyChange(Sender: TObject);
     procedure ApiChange(Sender: TObject);
@@ -344,12 +387,21 @@ type
     procedure FolderSel(Sender: TObject);
     procedure FolderKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ShortcutCell(Sender: TObject; Row, Col: Integer; var AText: string);
+    function SumRemote: string;
+    procedure RemoteRefresh(AForce: Boolean);
+    procedure RemoteTick(Sender: TObject);
+    procedure RemoteCell(Sender: TObject; Row, Col: Integer; var AText: string);
+    procedure RemoteSel(Sender: TObject);
+    procedure RemoteCopyClick(Sender: TObject);
+    procedure RemoteNewCodeClick(Sender: TObject);
+    procedure RemoteRemoveClick(Sender: TObject);
     procedure AddFolderClick(Sender: TObject);
     procedure RemoveFolderClick(Sender: TObject);
     procedure ResetPageClick(Sender: TObject);
     procedure ApplyClick(Sender: TObject);
     procedure OpenFolderClick(Sender: TObject);
     procedure FolderContext(Sender: TObject; Row: Integer; ScreenPt: TPoint);
+    function MayApplyFolders: Boolean;
     procedure ScanClick(Sender: TObject);
     procedure RepairClick(Sender: TObject);
     procedure UpdateLibraryButtons;
@@ -358,6 +410,7 @@ type
     destructor Destroy; override;
   protected
     procedure DpiUpdated; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
   public
     procedure ScanStatus(const AText: string);
     function CurrentPage: Integer;
@@ -367,6 +420,8 @@ const
   DLG_W = 900;
   DLG_H = 640;
   SIDE_W = 216;
+  REMOTE_QR = 120;        // the QR code of the remote control's address
+  REMOTE_LIST_H = 112;
   BOTTOM_H = 64;
   X0 = 32;                   // left edge of the rows on a page
   RW = 616;                  // row width (the page is DLG_W - SIDE_W wide)
@@ -380,12 +435,9 @@ const
   TEXT_SIZES: array[0..3] of Integer = (90, 100, 110, 120);
   { under the two target rate boxes of the Resampler page (the warning takes
     the description's place and must not need more lines than it) }
-  TARGET_NOTE_44 = 'Output rate for files of the 44.1 kHz family: a whole multiple of it, or DSD64 to ' +
-    'DSD512 to convert the music to DSD for the DAC.';
-  TARGET_NOTE_48 = 'Output rate for files of the 48 kHz family: a whole multiple of it, or DSD64 to ' +
-    'DSD512 to convert the music to DSD for the DAC.';
-  TARGET_NOTE_WARNING = 'Note: DSD512 needs more processing power. If the sound stutters, choose a ' +
-    'lower rate.';
+  TARGET_NOTE_44 = 'For the 44.1 kHz family. A DSD rate converts to DSD.';
+  TARGET_NOTE_48 = 'For the 48 kHz family. A DSD rate converts to DSD.';
+  TARGET_NOTE_WARNING = 'DSD512 needs much power. Choose lower if it stutters.';
 
   { the keyboard shortcuts of the Shortcuts page }
   SHORTCUTS: array[0..38, 0..1] of string = (
@@ -507,6 +559,16 @@ begin
   Result := (APage >= 0) and (APage < PREFS_SHORTCUTS);
 end;
 
+function PrefsPageTopic(APage: Integer): string;
+const
+  { in the order of the PREFS_* constants, as the pages are named }
+  NAMES: array[0..PREFS_PAGE_COUNT - 1] of string = ('Library', 'Appearance',
+    'Playlists', 'Output', 'DSD', 'Resampler', 'Volume', 'System', 'Network', 'Shortcuts');
+begin
+  if (APage < 0) or (APage >= PREFS_PAGE_COUNT) then Exit('Preferences');
+  Result := Format('%d. %s page', [APage + 1, NAMES[APage]]);
+end;
+
 procedure CopyPageDefaults(APage: Integer; const ADef: TAppSettingsData; var D: TAppSettingsData);
 begin
   case APage of
@@ -581,7 +643,13 @@ begin
         D.Audio.EnableMMCSS := ADef.Audio.EnableMMCSS;
         D.Audio.UseHighResTimer := ADef.Audio.UseHighResTimer;
         D.AlwaysSaveLog := ADef.AlwaysSaveLog;
+      end;
+    PREFS_NETWORK:
+      begin
         D.CheckUpdatesAtStart := ADef.CheckUpdatesAtStart;
+        { the switch and the port; the code and the devices that were let in stay }
+        D.RemoteEnabled := ADef.RemoteEnabled;
+        D.RemotePort := ADef.RemotePort;
       end;
   end;
 end;
@@ -644,6 +712,7 @@ begin
     on a small screen at a large scaling the window gets lower }
   FitToWorkArea;
   HelpKeyword := 'Preferences';
+  TitleBar.AddButton(icHelp, 'Help for this page (F1)', @HelpClick);
   FData := AppSettings.Data;
   FFolders := TStringList.Create;
   if AFolders <> nil then FFolders.Assign(AFolders);
@@ -691,6 +760,7 @@ begin
   BuildResampler;
   BuildVolume;
   BuildSystem;
+  BuildNetwork;
   BuildShortcuts;
   Assert(Length(FPages) = PREFS_PAGE_COUNT);
   { the cards that were open last time }
@@ -728,6 +798,7 @@ procedure TPrefsForm.RestoreScrolls(Data: PtrInt);
 var
   I: Integer;
 begin
+  UseDpiOf(Self);
   for I := 0 to Math.Min(High(FPages), High(GPrefsScroll)) do
     if GPrefsScroll[I] > 0 then FPages[I].ScrollTo(GPrefsScroll[I]);
 end;
@@ -747,6 +818,28 @@ begin
   FFolders.Free;
   FDevIds.Free;
   inherited Destroy;
+end;
+
+{ the page on the screen (the list's focus can be elsewhere) }
+function TPrefsForm.ShownPage: Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FPages) do
+    if FPages[I].Visible then Exit(I);
+  Result := CurrentPage;
+end;
+
+procedure TPrefsForm.HelpClick(Sender: TObject);
+begin
+  if Assigned(AuShowHelp) then AuShowHelp(PrefsPageTopic(ShownPage));
+end;
+
+procedure TPrefsForm.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  { F1 (TAuForm) opens the help at the page shown }
+  if (Key = VK_F1) and (Shift = []) then HelpKeyword := PrefsPageTopic(ShownPage);
+  inherited KeyDown(Key, Shift);
 end;
 
 function TPrefsForm.CurrentPage: Integer;
@@ -1135,11 +1228,6 @@ begin
   else Result := 'Cue files are not read';
 end;
 
-function TPrefsForm.SumRgScan: string;
-begin
-  Result := 'Tracks at the same time: ' + ComboText(FRgThreads);
-end;
-
 function TPrefsForm.SumThread: string;
 var
   S1: string;
@@ -1155,20 +1243,6 @@ begin
   Add(FMMCSS.Checked, 'MMCSS');
   Add(FHighRes.Checked, '1 ms timer');
   if S1 = '' then Result := 'All off' else Result := 'On: ' + S1;
-end;
-
-function TPrefsForm.SumLog: string;
-begin
-  if FAlwaysLog.Checked then Result := 'Saved every time Aulumic closes'
-  else Result := 'Saved only after an error';
-end;
-
-function TPrefsForm.SumArtistInfo: string;
-begin
-  if FCheckUpdates.Checked then Result := 'Updates: checked at start'
-  else Result := 'Updates: not checked at start';
-  if Trim(FLastFmKey.Text) = '' then Result := Result + '  •  No Last.fm API key'
-  else Result := Result + '  •  Last.fm API key entered';
 end;
 
 { ---- TPrefsCardHead / TPrefsCardBody ---- }
@@ -1423,7 +1497,7 @@ begin
   NewPage('Library', icLibrary);
   Section('Library folders');
   H := TextBlock('Folders',
-    'The folders that hold the music. Aulumic shows everything in them, sub folders included.', RW);
+    'The folders that hold the music, sub folders included.', RW);
   Inc(FY, H + 10);
   FFolderList := TAuListView.Create(Self);
   FFolderList.Parent := FCur;
@@ -1470,15 +1544,14 @@ begin
   Inc(FY, 32 + 8);
   FFirstRow := False;
   FWatch := SwitchRow('Watch the library folders',
-    'New and changed files show up by themselves. For network folders, press Rescan (Ctrl+F5).');
+    'New and changed files show up by themselves. Network folders need Rescan (Ctrl+F5).');
   FRescan := SwitchRow('Auto-scan on startup',
     'Check the library for changes every time Aulumic starts.');
   BeginCard(CARD_CUE, 'Cue files', icDocument, @SumCue);
   FCueFiles := SwitchRow('Read cue files',
-    'An album in one music file with a cue file beside it shows as the tracks of the cue file.');
+    'An album in one file with a cue file beside it shows as the tracks of the cue file.');
   FCuePage := ComboRow('Code page of cue files',
-    'For cue files that are not Unicode. Automatic finds it out for each file. Choose one when ' +
-    'the titles of older cue files show wrong letters.', CUE_CODE_PAGE_OPTIONS);
+    'For cue files that are not Unicode. Choose one when titles show wrong letters.', CUE_CODE_PAGE_OPTIONS);
   EndCard;
   EndPage;
 end;
@@ -1487,16 +1560,13 @@ procedure TPrefsForm.BuildPlaylists;
 begin
   NewPage('Playlists', icPlaylist);
   FGrouping := ComboRow('Playlists grouping',
-    'Default grouping of playlists: By album, By folder or Flat list. Each playlist can override it.',
-    GROUPING_MODE_OPTIONS);
+    'The default. Each playlist can override it.', GROUPING_MODE_OPTIONS);
   FHeaderFmt := FormatRow('Album header format',
-    'The fields of the album headers, in the order of the line (only when grouped By album). ' +
-    'Each playlist can override it.', fkHeader);
+    'The fields of the album headers (grouped By album). Each playlist can override it.', fkHeader);
   FTrackFmt := FormatRow('Track format',
-    'The fields of the track lines, in the order of the line. Each playlist can override it.', fkTrack);
+    'The fields of the track lines. Each playlist can override it.', fkTrack);
   FCursorFollows := SwitchRow('Cursor follows playback',
-    'When a track starts, the selection moves to it and it scrolls into view. Only in the playlist ' +
-    'that is playing; other playlists stay where they were.');
+    'When a track starts, the selection moves to it in the playlist that is playing.');
   FStickyHeaders := SwitchRow('Keep album headers in view',
     'While scrolling through an album, its header stays at the top of the playlist.');
   EndPage;
@@ -1510,14 +1580,12 @@ begin
   FApi.SetIcons([icHeadphones, icBolt]);
   FApi.OnChange := @ApiChange;
   StackRow('Output interface',
-    'WASAPI exclusive mode or the ASIO driver of the DAC. Both keep the Windows mixer out of the ' +
-    'signal path; while Aulumic plays, no other program can use the device.', FApi, 360, 36);
+    'Both bypass the Windows mixer. While Aulumic plays, no other program can use the device.', FApi, 360, 36);
   FDevice := TAuCombo.Create(Self);
   FDevice.OnChange := @DeviceChange;
-  StackRow('Output device', 'The audio device (DAC or sound card) Aulumic plays to.', FDevice, 440, 32);
+  StackRow('Output device', 'The DAC or sound card Aulumic plays to.', FDevice, 440, 32);
   FPcmBuffer := ComboRow('PCM buffer size',
-    'How much PCM audio is buffered ahead (WASAPI and ASIO), also DSD converted to PCM. ' +
-    'Hearing stutters or dropouts? Make it larger. Default: 250 ms.', BUFFER_SIZE_OPTIONS);
+    'Stutters or dropouts? Make it larger. Default: 250 ms.', BUFFER_SIZE_OPTIONS);
   LinkRow(['DSD', 'Audio thread'], [PREFS_DSD, PREFS_SYSTEM], ['', CARD_THREAD]);
   EndPage;
 end;
@@ -1526,18 +1594,14 @@ procedure TPrefsForm.BuildDsd;
 begin
   NewPage('DSD', icDisc);
   FDoP := SwitchRow('Play DSD natively',
-    'Send DSD to the DAC as DSD, without converting it to PCM: as DoP over WASAPI, as native DSD ' +
-    'over ASIO when the driver can (else DoP). The DAC must support DSD.');
+    'Sends DSD to the DAC as DSD (DoP, or native over ASIO) instead of converting it to PCM.');
   FDsdLowPass := SwitchRow('DSD low-pass',
-    'Apply a 30 kHz low-pass filter when DSD is converted to PCM. Turning it off can cause ' +
-    'distortion when ReplayGain is used.');
+    'A 30 kHz filter for DSD converted to PCM. Off can distort when ReplayGain is used.');
   FDsdGain := ComboRow('DSD gain',
-    'Level of DSD converted to PCM, applied with the volume. +6 dB matches FLAC and WAV files ' +
-    'more closely (loud SACDs then need Preamp -3 dB against clipping); +0 dB keeps the original.',
+    'For DSD converted to PCM. +6 dB is closer to FLAC and WAV; +0 dB keeps the original.',
     DSD_GAIN_OPTIONS);
   FDsdBuffer := ComboRow('DSD buffer size',
-    'How much DSD audio is buffered ahead when it goes to the DAC as DSD (DoP, or native over ' +
-    'ASIO). A dropout there is a pop, so it needs more than PCM. Default: 500 ms.', BUFFER_SIZE_OPTIONS);
+    'For DSD sent as DSD. Default: 500 ms.', BUFFER_SIZE_OPTIONS);
   LinkRow(['Output', 'Resampler'], [PREFS_OUTPUT, PREFS_RESAMPLER], ['', '']);
   EndPage;
 end;
@@ -1546,30 +1610,26 @@ procedure TPrefsForm.BuildResampler;
 begin
   NewPage('Resampler', icWave);
   FResample := SwitchRow('Enable PCM resampling',
-    'Resamples PCM audio with the built-in resampler. Turn it off for bit-perfect playback.');
+    'Resamples PCM audio. Turn it off for bit-perfect playback.');
   FTarget44 := ComboRow('Target rate for 44.1 kHz', TARGET_NOTE_44, TARGET_RATE_44_OPTIONS);
   FTarget48 := ComboRow('Target rate for 48 kHz', TARGET_NOTE_48, TARGET_RATE_48_OPTIONS);
   FBypass := ComboRow('Exclude',
-    'Sample rates that are never resampled; they play at their own rate.', BYPASS_THRESH_OPTIONS);
+    'Sample rates that play at their own rate.', BYPASS_THRESH_OPTIONS);
   FNoDsdResample := SwitchRow('Exclude DSD from resampling',
-    'Do not resample DSD. When DSD is converted to PCM (Play DSD natively is off), it is not ' +
-    'resampled afterwards.');
+    'DSD converted to PCM is not resampled afterwards.');
   { set once: the quality and the filter's shape }
   BeginCard(CARD_FILTER, 'Quality and filter', icFilter, @SumFilter);
   FQuality := ComboRow('Resample quality',
-    'Higher settings resample more precisely but use more CPU.', RESAMPLE_QUAL_OPTIONS);
+    'Higher is more precise but uses more CPU.', RESAMPLE_QUAL_OPTIONS);
   FUpPhase := ComboRow('Upsampling phase',
-    'Filter phase for upsampling: Linear, Intermediate (default) or Minimum. See Help > Audio Concepts.',
-    PHASE_OPTIONS);
+    'Default: Intermediate. See Help > Audio concepts.', PHASE_OPTIONS);
   FDownPhase := ComboRow('Downsampling phase',
-    'Filter phase for downsampling: Linear, Intermediate or Minimum (default). See Help > Audio Concepts.',
-    PHASE_OPTIONS);
+    'Default: Minimum. See Help > Audio concepts.', PHASE_OPTIONS);
   FBandwidth := ComboRow('Bandwidth',
-    'Where the high-frequency filter starts: 91.3% (slow roll-off, the default), 95% or 99% (fast) ' +
-    'of the Nyquist limit. Slow sounds smoother; fast keeps the most treble.', BANDWIDTH_OPTIONS);
+    'Where the treble filter starts. 91.3% (default) is smoothest; 99% keeps the most treble.',
+    BANDWIDTH_OPTIONS);
   FAntiAlias := ComboRow('Anti-aliasing',
-    'Strength of the ultrasonic filter. Maximum blocks all noise but adds some pre-ringing; Standard ' +
-    'lets a little inaudible noise through and keeps transients sharper.', ANTI_ALIAS_OPTIONS);
+    'Maximum blocks all ultrasonic noise; Standard keeps transients sharper.', ANTI_ALIAS_OPTIONS);
   EndCard;
   EndPage;
 end;
@@ -1580,22 +1640,18 @@ var
 begin
   NewPage('Volume', icVolume2);
   FLockVolume := SwitchRow('Lock volume to 100%',
-    'Keep the volume at 100% and let the DAC or amplifier control it. This also turns off ' +
-    'ReplayGain, a fixed headroom and soft clipping. Needed for bit-perfect playback.');
+    'For bit-perfect playback: the DAC or amplifier controls the volume. ReplayGain is off then.');
   FReplayGain := ComboRow('ReplayGain mode',
-    'Track: every song plays at the same loudness. Album: whole albums play at the same loudness, ' +
-    'keeping the differences between their tracks.', REPLAYGAIN_OPTIONS);
+    'Track: every song equally loud. Album: every album equally loud.', REPLAYGAIN_OPTIONS);
   { one setting for the automatic headroom and
     the fixed preamp (HEADROOM_OPTIONS). Not disabled by the locked volume:
     Automatic works there too (it only acts where the sound is converted
     anyway); a fixed value is not applied then. }
   FPreamp := ComboRow('Headroom',
-    'Automatic: lowers an album just as far as its peaks after upsampling or DSD to PCM need; ' +
-    'a tone control boost is counted in. Bit-perfect playback is never touched. Or a fixed amount.',
+    'Automatic lowers an album only as far as its peaks need. Or a fixed amount.',
     HEADROOM_OPTIONS);
   FSoftClip := SwitchRow('Enable soft clipping limiter',
-    'Gently rounds off peaks that would otherwise clip. It isn''t needed with Headroom on ' +
-    'Automatic; it helps with a fixed headroom.');
+    'Rounds off peaks that would clip. Useful with a fixed headroom.');
   Inc(FY, 20);
   L := AddLabel(FCur, 'Any change of the level (volume below 100%, ReplayGain, headroom, tone control) ' +
     'means the output is no longer bit-perfect; the badge in the banner shows it.', X0, FY, RW);
@@ -1605,11 +1661,9 @@ begin
   L.TextRole := crTextFaint;
   L.Height := S(40);
   Inc(FY, 40);
-  BeginCard(CARD_RGSCAN, 'ReplayGain scan', icScan, @SumRgScan);
+  Section('ReplayGain scan');
   FRgThreads := ComboRow('Tracks at the same time',
-    'How many tracks of an album the ReplayGain scan measures at once. More is faster, but ' +
-    'the processor gets warmer and its fan louder. The results are the same.', RG_THREADS_OPTIONS);
-  EndCard;
+    'More is faster but warmer. The results are the same.', RG_THREADS_OPTIONS);
   EndPage;
 end;
 
@@ -1621,42 +1675,38 @@ begin
   FTheme.SetItems(['Dark', 'Light', 'Follow Windows']);
   FTheme.SetIcons([icMoon, icSun, icSettings]);
   FTheme.OnChange := @ThemePreview;
-  StackRow('Theme', 'Dark, light, or the Windows app setting. Changes at once.', FTheme, 420, 36);
+  StackRow('Theme', 'Dark, light, or the Windows app setting.', FTheme, 420, 36);
   FAccent := TAuSwatches.Create(Self);
   FAccent.OnChange := @ThemePreview;
-  SideRow('Accent colour', 'Used for the selection, the sliders and the highlights.', FAccent,
+  SideRow('Accent colour', 'For the selection, sliders and highlights.', FAccent,
     AccentCount * 40, 40);
   FTextSize := TAuSegmented.Create(Self);
   FTextSize.SetItems(['Small', 'Normal', 'Large', 'Larger']);
-  SideRow('Text size', 'The size of the text in all windows (the panes have their own sizes below).',
+  SideRow('Text size', 'In all windows. The panes have their own.',
     FTextSize, CTRL_W + 30, 36);
   FCompactRows := SwitchRow('Compact rows',
-    'Lower rows in the playlist and the library tree, so more of them fit on the screen.');
+    'Lower rows in the playlist and the library tree.');
   BeginCard(CARD_MAINWINDOW, 'Main window', icHome, @SumMainWindow);
   Section('Library tree');
   FDblClick := ComboRow('Double click',
-    'What double-clicking a library folder does: play it right away in the default playlist, ' +
-    'or only open or close it.', DBLCLICK_OPTIONS);
+    'On a library folder: play it, or only open or close it.', DBLCLICK_OPTIONS);
   FAccordion := SwitchRow('Auto-collapse other nodes (accordion)',
-    'Closes the other open folders when one is opened, which keeps the tree tidy.');
+    'Closes the other open folders when one is opened.');
   Section('Show');
   FShowArtist := SwitchRow('Show Artists in library', 'Show the Artists group in the library pane.');
   FShowComposer := SwitchRow('Show Composers in library',
-    'Show the Composers group in the library pane: the composers from the composer tag, with their albums.');
+    'Show the Composers group in the library pane.');
   FShowAlbum := SwitchRow('Show Albums in library', 'Show the Albums group in the library pane.');
   FShowGenre := SwitchRow('Show Genres in library', 'Show the Genres group in the library pane.');
   FPeakMeter := SwitchRow('Show peak meter', 'Show the peak meter in the top banner.');
   EndCard;
   BeginCard(CARD_PANETEXT, 'Text and tile size of the panes', icLibrary, @SumPaneText);
   FLibFont := SpinRow('Library text size',
-    'Also: Text size in the right-click menu of the library, or Ctrl+Plus / Ctrl+Minus.',
-    FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
+    'Also Ctrl+Plus / Ctrl+Minus in the library.', FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FPlFont := SpinRow('Playlist text size',
-    'Also: Text size in the View menu and the right-click menu of the playlist, or Ctrl+Plus / Ctrl+Minus.',
-    FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
+    'Also Ctrl+Plus / Ctrl+Minus in the playlist.', FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FTileSize := ComboRow('Album tile size',
-    'The size of the album tiles in the library pane; List shows a small cover with the text beside it. ' +
-    'Also: Tile size in the right-click menu of a tile, or Ctrl+Plus / Ctrl+Minus.', TILE_SIZE_OPTIONS);
+    'List shows a small cover with the text beside it. Also Ctrl+Plus / Ctrl+Minus.', TILE_SIZE_OPTIONS);
   EndCard;
   EndPage;
 end;
@@ -1666,44 +1716,255 @@ begin
   NewPage('System', icCpu);
   Section('Drives');
   FKeepAwake := SwitchRow('Keep music drives awake during playback',
-    'Stops the drives that are playing from falling asleep mid-album. Handy for external drives ' +
-    'and NAS.');
+    'Stops external drives and NAS from falling asleep mid-album.');
   Section('Drawing');
   FAnimations := SwitchRow('Animations',
-    'Short fades and gliding movements. They are only shown while "Animation effects" is switched ' +
-    'on in the Windows settings.');
+    'Short fades and gliding movements. Needs "Animation effects" on in the Windows settings.');
   FGpuPaint := SwitchRow('Use the graphics card',
-    'The graphics card draws the lists and other large areas, which keeps scrolling smooth. See ' +
-    'black or flickering areas? Switch it off, and Aulumic draws everything itself.');
+    'Keeps scrolling smooth. Switch it off when areas turn black or flicker.');
+  Section('Log');
+  FAlwaysLog := SwitchRow('Always save the log',
+    'Writes AulumicNSLog.txt into the Data folder at every exit, not only after an error.');
   { set once per PC }
   BeginCard(CARD_THREAD, 'Audio thread', icCpu, @SumThread);
   FAffinity := SwitchRow('Optimize CPU core affinity',
-    'Keeps the audio thread off CPU core 0, where Windows is busiest. Turn it off when a ' +
-    'tool like Process Lasso manages the cores.');
+    'Keeps the audio thread off CPU core 0. Turn it off when a tool manages the cores.');
   FMMCSS := SwitchRow('Enable MMCSS (''Pro Audio'' mode)',
-    'Registers the audio thread with Windows as a "Pro Audio" task, so it gets priority and isn''t ' +
-    'throttled. Turn it off if an older DAC driver crashes or stutters.');
+    'Gives the audio thread priority in Windows. Turn it off if a DAC driver stutters.');
   FHighRes := SwitchRow('Enable high-resolution kernel timer (1 ms)',
-    'Sets the Windows timer to 1 ms while playing, for lower latency, and stops Windows from ' +
-    'slowing Aulumic down to save power. Turn it off to save battery on a laptop.');
+    'Lower latency while playing. Turn it off to save battery on a laptop.');
   EndCard;
-  BeginCard(CARD_LOG, 'Log', icLog, @SumLog);
-  FAlwaysLog := SwitchRow('Always save the log',
-    'Writes AulumicNSLog.txt into the Data folder every time Aulumic closes. Otherwise it''s ' +
-    'only written after an error. Handy for a problem report.');
-  EndCard;
-  { what goes online: the check for a newer version and Artist Info's key }
-  BeginCard(CARD_ARTISTINFO, 'Internet', icGlobe, @SumArtistInfo);
+  EndPage;
+end;
+
+{ what goes over the network: the check for a newer version and Artist Info's key }
+procedure TPrefsForm.BuildNetwork;
+var
+  L: TAuLabel;
+  H: Integer;
+begin
+  NewPage('Network', icGlobe);
+  Section('Internet');
   FCheckUpdates := SwitchRow('Check for updates at start',
-    'Asks GitHub once at every start whether a newer version is available, and says so when ' +
-    'there is one. Off: only with Check for updates in the About window.');
+    'Asks GitHub at every start whether a newer version is available.');
   FLastFmKey := AddEdit(FCur, 0, 0, 300);
   FLastFmKey.OnChange := @AnyChange;
   SideRow('Last.fm API key',
-    'Optional: with a key of a Last.fm Pro account, Artist Info takes its biographies from Last.fm ' +
-    'instead of Wikipedia. Create an API account at last.fm/api and paste the "API key" here.', FLastFmKey, 300, 32);
+    'Of a Last.fm Pro account (last.fm/api). Artist Info then uses Last.fm instead of Wikipedia.',
+    FLastFmKey, 300, 32);
+
+  Section('Remote control');
+  FRemoteOn := SwitchRow('Remote control',
+    'Control Aulumic from a phone or tablet on the home network, in its browser.');
+  { the address and the code on the left, the QR code of the address beside them }
+  RowGap;
+  FLastCap := AddLabel(FCur, 'Address', FX, FY, 200, False);
+  FRemoteAddr := AddLabel(FCur, '', FX, FY + 22, RW - REMOTE_QR - 24 - 110);
+  FRemoteAddr.FontSize := 12;
+  FBtnCopyAddr := AddButton(FCur, 'Copy', FX + RW - REMOTE_QR - 24 - 100, FY + 4, 100, bkNormal, @RemoteCopyClick);
+  FBtnCopyAddr.Hint := 'Copy the address.';
+  FBtnCopyAddr.ShowHint := True;
+  AddLabel(FCur, 'Code for a new device', FX, FY + 52, 200, False);
+  L := AddLabel(FCur, 'Asked once on each phone or tablet.', FX, FY + 74, 230);
+  L.FontSize := 12;
+  FRemoteCode := AddLabel(FCur, '', FX + RW - REMOTE_QR - 24 - 100 - 10 - 104, FY + 56, 104, False);
+  FRemoteCode.FontSize := 18;
+  FRemoteCode.Bold := True;
+  FRemoteCode.Height := S(32);
+  FBtnNewCode := AddButton(FCur, 'New code', FX + RW - REMOTE_QR - 24 - 100, FY + 56, 100, bkNormal, @RemoteNewCodeClick);
+  FBtnNewCode.Hint := 'Make a new code. Devices already connected stay connected.';
+  FBtnNewCode.ShowHint := True;
+  FRemoteStatus := AddLabel(FCur, '', FX, FY + 100, RW - REMOTE_QR - 24);
+  FRemoteStatus.FontSize := 12;
+  FRemoteQr := TPrefsQr.Create(Self);
+  FRemoteQr.Parent := FCur;
+  FRemoteQr.SetBounds(S(FX + RW - REMOTE_QR), S(FY), S(REMOTE_QR), S(REMOTE_QR));
+  Inc(FY, REMOTE_QR);
+
+  BeginCard(CARD_REMOTE, 'Devices and port', icGlobe, @SumRemote);
+  H := TextBlock('Devices', 'Remove ends a device''s access at once.', RW - 2 * CARD_PAD - 130);
+  FBtnRemoveDev := AddButton(FCur, 'Remove', FX + RW - 2 * CARD_PAD - 110, FY + 4, 110, bkNormal, @RemoteRemoveClick);
+  FBtnRemoveDev.Icon := icTrash;
+  Inc(FY, Math.Max(H, 40) + 6);
+  FRemoteDevs := TAuListView.Create(Self);
+  FRemoteDevs.Parent := FCur;
+  FRemoteDevs.ShowHeader := False;
+  FRemoteDevs.MultiSelect := False;
+  FRemoteDevs.RowMenu := False;
+  FRemoteDevs.AutoFit := True;
+  FRemoteDevs.AddColumn('Device', 260, 0, True);
+  FRemoteDevs.AddColumn('State', 230);
+  { the size comes last: the columns are fitted when the list is sized }
+  FRemoteDevs.SetBounds(S(FX), S(FY), S(RW - 2 * CARD_PAD), S(REMOTE_LIST_H));
+  FRemoteDevs.EmptyText := 'No device yet.';
+  FRemoteDevs.BackRole := crPanel;
+  FRemoteDevs.OnGetCell := @RemoteCell;
+  FRemoteDevs.OnSelChange := @RemoteSel;
+  Inc(FY, REMOTE_LIST_H + 12);
+  FFirstRow := False;
+  FRemotePort := SpinRow('Port', 'Only changed when another program uses this one.',
+    REMOTE_MIN_PORT, REMOTE_MAX_PORT);
+  FRemotePort.OnChange := @AnyChange;
   EndCard;
   EndPage;
+
+  FRemoteSeen := -1;
+  FRemoteTimer := TAuTimer.Create(Self);
+  FRemoteTimer.Interval := 1000;
+  FRemoteTimer.OnTimer := @RemoteTick;
+  FRemoteTimer.Enabled := True;
+end;
+
+{ ---- the remote control's part of the Network page ---- }
+
+procedure TPrefsQr.SetText(const V: string);
+begin
+  if V = FText then Exit;
+  FText := V;
+  FCode := MakeQrCode(V);
+  Invalidate;
+end;
+
+procedure TPrefsQr.DoPaint(G: TGfx);
+var
+  Side, Px, X, Y, Off: Integer;
+begin
+  G.FillRect(0, 0, Width, Height, ParentBack);
+  if (FText = '') or (FCode.Size = 0) then Exit;
+  Side := Math.Min(Width, Height);
+  G.FillRound(0, 0, Side, Side, S(6), TARGB($FFFFFFFF));
+  { four light modules around the code }
+  Px := Side div (FCode.Size + 8);
+  if Px < 1 then Exit;
+  Off := (Side - Px * FCode.Size) div 2;
+  for Y := 0 to FCode.Size - 1 do
+    for X := 0 to FCode.Size - 1 do
+      if QrDark(FCode, X, Y) then
+        G.FillRect(Off + X * Px, Off + Y * Px, Px, Px, TARGB($FF000000));
+end;
+
+function TPrefsForm.SumRemote: string;
+var
+  N: Integer;
+begin
+  N := Length(FRemoteList);
+  if N = 0 then Result := 'No device yet'
+  else if N = 1 then Result := '1 device'
+  else Result := IntToStr(N) + ' devices';
+  Result := Result + '  •  Port ' + IntToStr(FRemotePort.Value);
+end;
+
+{ the address, the code, the state and the devices as they are now. The
+  screenshots show made-up ones. }
+procedure TPrefsForm.RemoteRefresh(AForce: Boolean);
+var
+  Addr, Code, Status: string;
+  Port, Ver, I: Integer;
+  State: TRemoteState;
+begin
+  if PrefsDemoDevices then
+  begin
+    Addr := 'http://192.168.1.20:8080/';
+    Code := '482913';
+    Status := 'Running. Scan the code with the camera, or type the address.';
+    Ver := 0;
+    if FRemoteSeen <> Ver then
+    begin
+      SetLength(FRemoteList, 2);
+      FRemoteList[0].Id := '1';
+      FRemoteList[0].Name := 'Android phone';
+      FRemoteList[0].Connections := 1;
+      FRemoteList[0].LastUsed := 0;
+      FRemoteList[1].Id := '2';
+      FRemoteList[1].Name := 'Android tablet';
+      FRemoteList[1].Connections := 0;
+      FRemoteList[1].LastUsed := EncodeDate(2026, 11, 28) + EncodeTime(20, 15, 0, 0);
+    end;
+  end
+  else
+  begin
+    State := RemoteState;
+    { the address the running server has; without one, the address it would get }
+    Port := RemoteServerPort;
+    if (Port = 0) or (State <> rsRunning) then Port := FRemotePort.Value;
+    Addr := RemoteAddressText(Port);
+    Code := RemoteAccess.Code;
+    case State of
+      rsRunning:
+        if not FRemoteOn.Checked then Status := 'Running. Stops with OK or Apply.'
+        else if Addr = '' then Status := 'Running, but this PC has no address in a home network.'
+        else Status := 'Running. Scan the code with the camera, or type the address.';
+      rsStarting: Status := 'Starting...';
+      rsPortInUse, rsFailed:
+        if FRemoteOn.Checked then Status := RemoteError + ' Change the port, then OK or Apply.'
+        else Status := 'Off.';
+    else
+      if FRemoteOn.Checked then Status := 'Off. Starts with OK or Apply.' else Status := 'Off.';
+    end;
+    Ver := RemoteAccess.Version;
+    if (Ver <> FRemoteSeen) or AForce then FRemoteList := RemoteAccess.Devices;
+  end;
+  if Addr = '' then FRemoteAddr.Caption := 'No address' else FRemoteAddr.Caption := Addr;
+  FBtnCopyAddr.Enabled := Addr <> '';
+  FRemoteQr.Text := Addr;
+  if Length(Code) = 6 then FRemoteCode.Caption := Copy(Code, 1, 3) + ' ' + Copy(Code, 4, 3)
+  else FRemoteCode.Caption := Code;
+  FRemoteStatus.Caption := Status;
+  if (Ver <> FRemoteSeen) or AForce then
+  begin
+    FRemoteSeen := Ver;
+    FRemoteDevs.RowCount := Length(FRemoteList);
+    FRemoteDevs.Invalidate;
+    for I := 0 to High(FCards) do FCards[I].Head.Invalidate;
+  end;
+  FBtnRemoveDev.Enabled := (FRemoteDevs.FocusedRow >= 0) and (FRemoteDevs.FocusedRow <= High(FRemoteList))
+    and FRemoteDevs.Selected[FRemoteDevs.FocusedRow];
+end;
+
+procedure TPrefsForm.RemoteTick(Sender: TObject);
+begin
+  RemoteRefresh(False);
+end;
+
+procedure TPrefsForm.RemoteCell(Sender: TObject; Row, Col: Integer; var AText: string);
+begin
+  if (Row < 0) or (Row > High(FRemoteList)) then Exit;
+  if Col = 0 then AText := FRemoteList[Row].Name
+  else if FRemoteList[Row].Connections > 0 then AText := 'Connected'
+  else if FRemoteList[Row].LastUsed > 0 then
+    AText := 'Last used ' + FormatDateTime('d mmm yyyy, hh:nn', FRemoteList[Row].LastUsed)
+  else AText := 'Not used yet';
+end;
+
+procedure TPrefsForm.RemoteSel(Sender: TObject);
+begin
+  RemoteRefresh(False);
+end;
+
+procedure TPrefsForm.RemoteCopyClick(Sender: TObject);
+begin
+  if FRemoteQr.Text <> '' then Clipboard.AsText := FRemoteQr.Text;
+end;
+
+{ at once, not with OK: a code that was read by someone it was not meant for
+  must stop working now }
+procedure TPrefsForm.RemoteNewCodeClick(Sender: TObject);
+begin
+  if PrefsDemoDevices then Exit;
+  RemoteAccess.NewCode;
+  RemoteRefresh(True);
+end;
+
+{ at once as well: the device loses its connection within a moment }
+procedure TPrefsForm.RemoteRemoveClick(Sender: TObject);
+var
+  R: Integer;
+begin
+  R := FRemoteDevs.FocusedRow;
+  if PrefsDemoDevices or (R < 0) or (R > High(FRemoteList)) then Exit;
+  RemoteAccess.Remove(FRemoteList[R].Id);
+  FRemoteDevs.ClearSelection;
+  RemoteRefresh(True);
 end;
 
 procedure TPrefsForm.BuildShortcuts;
@@ -1800,6 +2061,9 @@ begin
   FAlwaysLog.Checked := D.AlwaysSaveLog;
   FCheckUpdates.Checked := D.CheckUpdatesAtStart;
   FLastFmKey.Text := D.LastFmApiKey;
+  FRemoteOn.Checked := D.RemoteEnabled or PrefsDemoDevices;
+  FRemotePort.Value := EnsureRange(D.RemotePort, REMOTE_MIN_PORT, REMOTE_MAX_PORT);
+  RemoteRefresh(True);
   EnableControls;
   UpdateLibraryButtons;
 end;
@@ -1877,6 +2141,8 @@ begin
   D.AlwaysSaveLog := FAlwaysLog.Checked;
   D.CheckUpdatesAtStart := FCheckUpdates.Checked;
   D.LastFmApiKey := Trim(FLastFmKey.Text);
+  D.RemoteEnabled := FRemoteOn.Checked;
+  D.RemotePort := EnsureRange(FRemotePort.Value, REMOTE_MIN_PORT, REMOTE_MAX_PORT);
 end;
 
 { the settings that depend on another one }
@@ -2247,10 +2513,100 @@ begin
   UpdateLibraryButtons;
 end;
 
+function FoldersTakenOut(AStored, AEdited: TStrings): string;
+var
+  I, J: Integer;
+  Old, Now: string;
+  Held: Boolean;
+begin
+  Result := '';
+  for I := 0 to AStored.Count - 1 do
+  begin
+    Old := IncludeTrailingPathDelimiter(AStored[I]);
+    Held := False;
+    for J := 0 to AEdited.Count - 1 do
+    begin
+      Now := IncludeTrailingPathDelimiter(AEdited[J]);
+      if SameText(Copy(Old, 1, Length(Now)), Now) then Held := True;
+    end;
+    if not Held then
+    begin
+      if Result <> '' then Result := Result + sLineBreak;
+      Result := Result + AStored[I];
+    end;
+  end;
+end;
+
+procedure PrefsClickScan(AForm: TAuForm; ALibrary: TLibraryManager; AOnScan: TPrefsScanEvent);
+begin
+  if not (AForm is TPrefsForm) then Exit;
+  TPrefsForm(AForm).FLibrary := ALibrary;
+  TPrefsForm(AForm).FOnScan := AOnScan;
+  TPrefsForm(AForm).ScanClick(nil);
+end;
+
+procedure ChooseResampleRate(ARate: Integer; AForm: TAuForm);
+var
+  F: TPrefsForm;
+begin
+  AppSettings.Data.Audio.ResamplePCM := True;
+  if SampleRateFamily(ARate) = RATE_FAMILY_44K then AppSettings.Data.Audio.TargetSampleRate44 := ARate
+  else AppSettings.Data.Audio.TargetSampleRate48 := ARate;
+  if AForm is TPrefsForm then F := TPrefsForm(AForm) else F := GPrefs;
+  if F <> nil then F.TakeResampling(ARate);
+end;
+
+{ The dialog shows resampling as on and ARate as the target of its family,
+  whatever its controls said: a setting decided outside the dialog while it
+  is open. The other settings on the page stay as they were edited. }
+procedure TPrefsForm.TakeResampling(ARate: Integer);
+begin
+  FResample.Checked := True;
+  FData.Audio.ResamplePCM := True;
+  if SampleRateFamily(ARate) = RATE_FAMILY_44K then
+  begin
+    SelectOption(FTarget44, TARGET_RATE_44_OPTIONS, IntToStr(ARate));
+    FData.Audio.TargetSampleRate44 := ARate;
+  end
+  else
+  begin
+    SelectOption(FTarget48, TARGET_RATE_48_OPTIONS, IntToStr(ARate));
+    FData.Audio.TargetSampleRate48 := ARate;
+  end;
+  AnyChange(FResample);
+end;
+
+procedure PrefsStoreValues(AForm: TAuForm);
+begin
+  if AForm is TPrefsForm then TPrefsForm(AForm).StoreValues(AppSettings.Data);
+end;
+
+{ Scan now and Repair apply the folder list at once, and Cancel does not
+  undo that. Adding a folder that way is what the buttons are for; a folder
+  that leaves the library takes its tracks with it, so that is asked first. }
+function TPrefsForm.MayApplyFolders: Boolean;
+var
+  Stored: TStringList;
+  Gone: string;
+begin
+  Stored := TStringList.Create;
+  try
+    FLibrary.GetScanFolders(Stored);
+    Gone := FoldersTakenOut(Stored, FFolders);
+  finally
+    Stored.Free;
+  end;
+  if Gone = '' then Exit(True);
+  if Assigned(PrefsAskTakeOut) then Exit(PrefsAskTakeOut(Gone));
+  Result := ALMessageDlg(TITLE_TAKE_OUT_FOLDERS, SafeFormat(FMT_MSG_TAKE_OUT_FOLDERS, [Gone]),
+    BTN_REMOVE_AND_SCAN, BTN_DO_NOT_SCAN, False, mbNo, mkWarning) = mrYes;
+end;
+
 { the folder list is applied at once, then the scan starts }
 procedure TPrefsForm.ScanClick(Sender: TObject);
 begin
   if (FLibrary = nil) or not Assigned(FOnScan) or FScanning then Exit;
+  if not MayApplyFolders then Exit;
   ScanStatus(STATUS_SCANNING_FULL);
   FOnScan(FFolders, False);
   if not FLibrary.IsScanning then ScanStatus('');
@@ -2259,6 +2615,7 @@ end;
 procedure TPrefsForm.RepairClick(Sender: TObject);
 begin
   if (FLibrary = nil) or not Assigned(FOnScan) or FScanning then Exit;
+  if not MayApplyFolders then Exit;
   if ALMessageDlg(TITLE_REPAIR_LIBRARY, MSG_REPAIR_LIBRARY_CONFIRM, [mbYes, mbNo], mbNo, mkWarning) <> mrYes then
     Exit;
   ScanStatus(STATUS_SCANNING_FULL);

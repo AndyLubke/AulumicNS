@@ -46,6 +46,7 @@ end;
   playlist takes the new tags, the tree and the banner follow }
 procedure TMainForm.BackgroundIOBatchFinished;
 begin
+  UseDpiOf(Self);
   if FShuttingDown then Exit;
   { the status strip's "Finalizing updates..." and its nearly full bar are
     cleared after a tag or ReplayGain save (otherwise only a library scan
@@ -284,6 +285,7 @@ var
   Path: string;
   Reachable: Boolean;
 begin
+  UseDpiOf(Self);
   if FShuttingDown then Exit;
   Path := FCoverEntry.FilePath;
   { the header's names, for a file that cannot be read }
@@ -383,12 +385,14 @@ end;
 { the status line: "[ ReplayGain scanning... Click here to view ]" }
 procedure TMainForm.RgLabel(AValue: Boolean);
 begin
+  UseDpiOf(Self);
   if FShuttingDown then Exit;
   if AValue then FStatus.RgText := STATUS_BTN_RPSCANNING else FStatus.RgText := '';
 end;
 
 procedure TMainForm.RgProgress(ACurrent, ATotal: Integer);
 begin
+  UseDpiOf(Self);
   if FShuttingDown or (FStatus.RgText = '') then Exit;
   FStatus.RgText := SafeFormat(FMT_STATUS_BTN_RPSCANNING, [ACurrent, ATotal]);
 end;
@@ -514,7 +518,7 @@ begin
   Fails := 0;
   R := TStringList.Create;
   Paths := TStringList.Create;
-  FWaitTestTimer := TTimer.Create(Self);
+  FWaitTestTimer := TAuTimer.Create(Self);
   FWaitTestTimer.Enabled := False;
   FWaitTestTimer.OnTimer := @DriveWaitTestTick;
   DriveWakeProc := @TestSlowWake;

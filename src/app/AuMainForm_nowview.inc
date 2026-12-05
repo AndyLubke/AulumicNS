@@ -161,8 +161,8 @@ end;
 procedure TMainForm.LeaveMini;
 begin
   if FMini = nil then Exit;
-  AppSettings.Data.MiniLeft := FMini.Left;
-  AppSettings.Data.MiniTop := FMini.Top;
+  AppSettings.Data.MiniLeft := PlaceToStore(FMini.Left);
+  AppSettings.Data.MiniTop := PlaceToStore(FMini.Top);
   { the volume popup hangs on the mini player's button }
   if FVolPopup <> nil then FVolPopup.CloseTree;
   if not FShuttingDown then
@@ -230,6 +230,7 @@ end;
 
 procedure TMainForm.NowViewAsync(Data: PtrInt);
 begin
+  UseDpiOf(Self);
   if FShuttingDown or (csDestroying in ComponentState) then Exit;
   case Data of
     NOW_ENTER_FULL: EnterFullScreen;

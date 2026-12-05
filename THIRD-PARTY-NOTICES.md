@@ -51,4 +51,6 @@ Artist Info shows biographies and pictures from Last.fm, Wikipedia and TheAudioD
 
 ## Windows components
 
-The program uses Direct2D, DirectWrite, the Windows Imaging Component, WASAPI and the PDF engine of Windows (Windows.Data.Pdf) through the interfaces of the operating system. Nothing of them is distributed with Aulumic.
+The program uses Direct2D, DirectWrite, the Windows Imaging Component, WASAPI, Windows Sockets, the CryptoAPI and the PDF engine of Windows (Windows.Data.Pdf) through the interfaces of the operating system. Nothing of them is distributed with Aulumic.
+
+QR Code is a registered trademark of DENSO WAVE INCORPORATED.

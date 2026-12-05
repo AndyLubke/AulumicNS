@@ -207,7 +207,7 @@ begin
   FList.OnDrawCell := @DrawCell;
   FList.OnRowStyle := @RowStyle;
   ActiveControl := FList;
-  FTimer := TTimer.Create(Self);
+  FTimer := TAuTimer.Create(Self);
   FTimer.Interval := DEBUG_QUEUE_INTERVAL_MS;
   FTimer.OnTimer := @TimerTick;
   TimerTick(nil);

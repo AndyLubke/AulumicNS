@@ -133,6 +133,7 @@ procedure TMainForm.LibraryScanProgress(Sender: TObject; const ScanMsg: string;
 var
   T: string;
 begin
+  UseDpiOf(Self);
   if TrackCount < 0 then
   begin
     T := ScanMsg;
@@ -178,6 +179,7 @@ end;
 
 procedure TMainForm.LibraryScanDone(Sender: TObject; HasChanges: Boolean);
 begin
+  UseDpiOf(Self);
   if FShuttingDown then Exit;
   PrefsScanStatus('');
   FLib.ShowScanning(False);
@@ -271,6 +273,7 @@ end;
 
 procedure TMainForm.StateStatus(const AMsg: string; ProgressPct: Double);
 begin
+  UseDpiOf(Self);
   if FShuttingDown then Exit;
   FStatus.StatusText := AMsg;
   if ProgressPct < 0 then FStatus.Progress := -1 else FStatus.Progress := ProgressPct / 100;
@@ -348,18 +351,24 @@ begin
   BeginBusy;
   try
     FLib.CollectTracks(ANodes, L);
-    if L.Count = 0 then Exit;
-    if FPlayback <> nil then FPlayback.Stop;
-    { played from the library at once: in the Default playlist }
-    ShowPlaylist(LBL_DEFAULT_PLAYLIST);
-    FPl.Clear;
-    FPl.AddTracks(L);
-    PlayEntry(0);
-    FPl.List.EnsureVisible(0);
+    LibPlayTracks(L);
   finally
     EndBusy;
     L.Free;
   end;
+end;
+
+{ these tracks replace the Default playlist and play from the first }
+procedure TMainForm.LibPlayTracks(AList: TTrackList);
+begin
+  if AList.Count = 0 then Exit;
+  if FPlayback <> nil then FPlayback.Stop;
+  { played from the library at once: in the Default playlist }
+  ShowPlaylist(LBL_DEFAULT_PLAYLIST);
+  FPl.Clear;
+  FPl.AddTracks(AList);
+  PlayEntry(0);
+  FPl.List.EnsureVisible(0);
 end;
 
 { Add (AReplace = False) or Send (AReplace = True) to the current playlist }

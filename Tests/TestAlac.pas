@@ -51,6 +51,9 @@ type
     procedure TwentyFourBitStoredUncoded;
     procedure AacAndForeignFilesAreRefused;
     procedure APacketOutsideTheFileIsRefused;
+    procedure ASizeAtTheTopOfTheRangeIsRefusedAtOnce;
+    procedure AnEditListCutsTheStartAndTheEnd;
+    procedure AnEditListInMillisecondsKeepsTheEnd;
     procedure TheNamesOfM4aFiles;
     procedure TheFactoryBuildsItsSource;
     procedure TheCentreComesFirstInAFileWithMoreChannels;
@@ -235,6 +238,12 @@ type
     Tags: AnsiString;        // the boxes of the tag list
     BadOffset: Boolean;      // a packet that lies outside the file
     MoovLast: Boolean;       // the description behind the sound
+    Edit: Boolean;           // an edit list: the track is played from EditMedia on (in
+    EditMedia: Int64;        //   its own time scale) for EditSeg (in the time scale of
+    EditSeg: Int64;          //   the file, MovieScale)
+    MovieScale: Cardinal;
+    TopBox: AnsiString;      // a box between 'ftyp' and the rest
+    WrapOffset: Boolean;     // the first position at the top of the 64-bit range
   end;
 
 // An M4A file of AFrames frames: a sound track with its tables in 'moov',
@@ -243,7 +252,7 @@ function Mp4Bytes(AFrames, AChannels, ABits: Integer; ARate: Cardinal; const AOp
 var
   Packets: array of AnsiString;
   N, I, First, Count: Integer;
-  Ftyp, Stsd, Stts, Stsc, Stsz, Stco, Stbl, Trak, Moov, Mdat, Entry, Udta, Codec: AnsiString;
+  Ftyp, Stsd, Stts, Stsc, Stsz, Stco, Stbl, Trak, Moov, Mdat, Entry, Udta, Codec, Edts: AnsiString;
   Offset: Int64;
 begin
   Packets := nil;
@@ -284,11 +293,13 @@ begin
   Moov := '';
   for Count := 1 to 2 do
   begin
-    Offset := Length(Ftyp) + Length(Moov) + 8;
+    Offset := Length(Ftyp) + Length(AOpt.TopBox) + Length(Moov) + 8;
     if AOpt.MoovLast then
-      Offset := Length(Ftyp) + 8;
+      Offset := Length(Ftyp) + Length(AOpt.TopBox) + 8;
     if AOpt.BadOffset then
       Offset := Offset + 100000000;
+    if AOpt.WrapOffset then
+      Offset := High(Int64);
     if AOpt.Wide then
     begin
       if AOpt.OneChunk then
@@ -320,22 +331,27 @@ begin
       Stco := Box('stco', Stco);
     end;
     Stbl := Box('stbl', Stsd + Stts + Stsc + Stsz + Stco);
+    Edts := '';
+    if AOpt.Edit then
+      Edts := Box('edts', Box('elst', BE32(0) + BE32(1) + BE32(Cardinal(AOpt.EditSeg)) +
+        BE32(Cardinal(AOpt.EditMedia)) + BE32($00010000)));
     Trak := Box('trak',
-      Box('tkhd', StringOfChar(#0, 84)) +
+      Box('tkhd', StringOfChar(#0, 84)) + Edts +
       Box('mdia',
         Box('mdhd', BE32(0) + BE32(0) + BE32(0) + BE32(ARate) + BE32(AFrames) + BE32(0)) +
         Box('hdlr', BE32(0) + BE32(0) + 'soun' + StringOfChar(#0, 13)) +
         Box('minf', Box('smhd', StringOfChar(#0, 8)) + Stbl)));
-    Moov := Box('moov', Box('mvhd', StringOfChar(#0, 100)) + Trak + Udta);
+    Moov := Box('moov', Box('mvhd', BE32(0) + BE32(0) + BE32(0) + BE32(AOpt.MovieScale) +
+      StringOfChar(#0, 84)) + Trak + Udta);
   end;
 
   Mdat := '';
   for I := 0 to N - 1 do
     Mdat := Mdat + Packets[I];
   if AOpt.MoovLast then
-    Result := Ftyp + Box('mdat', Mdat) + Moov
+    Result := Ftyp + AOpt.TopBox + Box('mdat', Mdat) + Moov
   else
-    Result := Ftyp + Moov + Box('mdat', Mdat);
+    Result := Ftyp + AOpt.TopBox + Moov + Box('mdat', Mdat);
 end;
 
 procedure WriteM4a(const AFile: string; AFrames, AChannels, ABits: Integer; ARate: Cardinal = 44100);
@@ -623,6 +639,160 @@ begin
   O.BadOffset := True;
   SaveBytes(FDir + 'a.m4a', Mp4Bytes(2 * FRAME_LEN, 2, 16, 44100, O));
   AssertTrue('Refused', Pos(ERR_DECODE_M4A_INVALID, ErrorOf(FDir + 'a.m4a')) = 1);
+end;
+
+// What opening AFile as an MP4 file says: '' when it opens, the text of the
+// format's own error, or the class and text of any other
+function Mp4ErrorOf(const AFile: string): string;
+var
+  M: TMp4File;
+begin
+  Result := '';
+  try
+    M := TMp4File.Create(AFile);
+    M.Free;
+  except
+    on E: EMp4Error do Result := E.Message;
+    on E: Exception do Result := E.ClassName + ': ' + E.Message;
+  end;
+end;
+
+procedure TTestAlac.ASizeAtTheTopOfTheRangeIsRefusedAtOnce;
+var
+  O: TMp4Options;
+begin
+  // a box in front of the description whose 64-bit size, added to its place,
+  // would wrap below zero
+  O := Default(TMp4Options);
+  O.TopBox := BE32(1) + 'free' + BE64($7FFFFFFFFFFFFFF0);
+  SaveBytes(FDir + 'box.m4a', Mp4Bytes(2 * FRAME_LEN, 2, 16, 44100, O));
+  AssertEquals('The box', 'MP4: a box runs out of the file', Mp4ErrorOf(FDir + 'box.m4a'));
+
+  // the same for the place of a packet
+  O := Default(TMp4Options);
+  O.Wide := True;
+  O.OneChunk := True;
+  O.WrapOffset := True;
+  SaveBytes(FDir + 'packet.m4a', Mp4Bytes(2 * FRAME_LEN, 2, 16, 44100, O));
+  AssertEquals('The packet', 'MP4: a packet lies outside the file', Mp4ErrorOf(FDir + 'packet.m4a'));
+  AssertTrue('Refused by the reader', Pos(ERR_DECODE_M4A_INVALID, ErrorOf(FDir + 'packet.m4a')) = 1);
+  AssertTrue('Refused by the reader', Pos(ERR_DECODE_M4A_INVALID, ErrorOf(FDir + 'box.m4a')) = 1);
+end;
+
+procedure TTestAlac.AnEditListCutsTheStartAndTheEnd;
+const
+  FRAMES = 3 * FRAME_LEN + 777;
+  START  = 1024;
+  CUT    = 2000;                       // samples of the last packets that are not music
+  PLAYED = FRAMES - START - CUT;
+var
+  R: TAlacReader;
+  O: TMp4Options;
+  D: TBytes;
+  Target: Integer;
+begin
+  // the file counts in samples: the list is exact
+  O := Default(TMp4Options);
+  O.Edit       := True;
+  O.MovieScale := 44100;
+  O.EditMedia  := START;
+  O.EditSeg    := PLAYED;
+  SaveBytes(FDir + 'a.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'a.m4a');
+  try
+    AssertEquals('The part the list names', Int64(PLAYED) * 4, R.DataSize);
+    D := ReadAll(R, 64 * 1024);
+    CheckSamples(Self, D, START, PLAYED, 2, 16);
+    AssertEquals('At the end', 1.0, R.GetProgress, 0.0001);
+    // a seek counts from the first sample that is played
+    R.Seek(0.4);
+    Target := Round(0.4 * PLAYED);
+    CheckSamples(Self, ReadAll(R, 64 * 1024), START + Target, PLAYED - Target, 2, 16);
+    R.Seek(0.0);
+    CheckSamples(Self, ReadAll(R, 64 * 1024), START, PLAYED, 2, 16);
+    R.Seek(1.0);
+    AssertEquals('Nothing behind the end', 0, Length(ReadAll(R, 4096)));
+  finally
+    R.Free;
+  end;
+
+  // a start behind the first packet
+  O.EditMedia := FRAME_LEN + 5;
+  O.EditSeg   := FRAMES - (FRAME_LEN + 5);
+  SaveBytes(FDir + 'b.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'b.m4a');
+  try
+    CheckSamples(Self, ReadAll(R, 64 * 1024), FRAME_LEN + 5, FRAMES - (FRAME_LEN + 5), 2, 16);
+  finally
+    R.Free;
+  end;
+
+  // a list that names more than the packets hold, or a start behind them: what is there
+  O.EditMedia := START;
+  O.EditSeg   := FRAMES * 2;
+  SaveBytes(FDir + 'c.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'c.m4a');
+  try
+    CheckSamples(Self, ReadAll(R, 64 * 1024), START, FRAMES - START, 2, 16);
+  finally
+    R.Free;
+  end;
+  O.EditMedia := FRAMES + 10;
+  O.EditSeg   := 100;
+  SaveBytes(FDir + 'd.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'd.m4a');
+  try
+    CheckSamples(Self, ReadAll(R, 64 * 1024), 0, FRAMES, 2, 16);
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TTestAlac.AnEditListInMillisecondsKeepsTheEnd;
+const
+  FRAMES = 3 * FRAME_LEN + 777;        // 296.3 ms at 44.1 kHz
+  START  = 1024;
+var
+  R: TAlacReader;
+  O: TMp4Options;
+begin
+  // the length in thousandths of a second, rounded down: up to 44 samples
+  // short of the track. The track is lossless and is played to its end.
+  O := Default(TMp4Options);
+  O.Edit       := True;
+  O.MovieScale := 1000;
+  O.EditMedia  := 0;
+  O.EditSeg    := Int64(FRAMES) * 1000 div 44100;
+  SaveBytes(FDir + 'a.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'a.m4a');
+  try
+    CheckSamples(Self, ReadAll(R, 64 * 1024), 0, FRAMES, 2, 16);
+  finally
+    R.Free;
+  end;
+
+  // the same with a start inside the first packet
+  O.EditMedia := START;
+  O.EditSeg   := Int64(FRAMES - START) * 1000 div 44100;
+  SaveBytes(FDir + 'b.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'b.m4a');
+  try
+    CheckSamples(Self, ReadAll(R, 64 * 1024), START, FRAMES - START, 2, 16);
+  finally
+    R.Free;
+  end;
+
+  // an end that lies further before the end of the track than the rounding
+  // explains is a cut: 100 ms less
+  O.EditMedia := 0;
+  O.EditSeg   := Int64(FRAMES) * 1000 div 44100 - 100;
+  SaveBytes(FDir + 'c.m4a', Mp4Bytes(FRAMES, 2, 16, 44100, O));
+  R := TAlacReader.Create(FDir + 'c.m4a');
+  try
+    AssertEquals('The length the list names', Int64(Round(O.EditSeg * 44.1)) * 4, R.DataSize);
+  finally
+    R.Free;
+  end;
 end;
 
 procedure TTestAlac.TheNamesOfM4aFiles;

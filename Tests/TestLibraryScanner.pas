@@ -31,6 +31,8 @@ type
     FDoneCount  : Integer;
     FLastChange : Boolean;
     FProgress   : Integer;
+    FOldThumbs  : string;
+    FThumbs     : string;
     procedure ScanDone(Sender: TObject; HasChanges: Boolean);
     procedure ScanProgress(Sender: TObject; const ScanMsg: string;
       const CurrentFolder: string; TrackCount, TotalTracks: Integer);
@@ -38,6 +40,15 @@ type
     // Preferences > Repair) and waits until it has ended (fails after 30 s)
     procedure RunScan(AFullRebuild: Boolean = False);
     function  HasTrack(const APath: string): Boolean;
+    // Gives every track an old "date added" of its own (ABase and later), as
+    // in a library that has existed for years, and loads the library again
+    procedure AgeLibrary(ABase: Int64);
+    function  DateAddedOf(const APath: string): Int64;
+    // The thumbnails go into a folder of the test from here on
+    procedure UseScratchThumbs;
+    // A small cover picture beside the music files of a folder
+    procedure WriteCover(const AFolder: string);
+    function  ThumbOf(const ATrackPath: string): string;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -47,6 +58,11 @@ type
     procedure RefreshWithoutChangesReportsNoChanges;
     procedure AfterTheClocksChangeNothingIsReadAgain;
     procedure AFileThatCannotBeReadIsNotStoredBlank;
+    procedure ARebuildKeepsAKnownFileThatCannotBeOpened;
+    procedure ALibraryFolderEmptiedLetsItsTracksLeave;
+    procedure AMovedFileKeepsItsDateAdded;
+    procedure ADamagedThumbnailIsMadeAgainByARefreshScan;
+    procedure ARefreshScanClearsThumbnailsNoAlbumHas;
     procedure AWatchedFolderThatGoesLeavesTheOthersWatched;
     procedure ClosingDuringAScanOnASilentDriveDoesNotWait;
     procedure AFileLeftAsideByATagSaveComesBack;
@@ -62,7 +78,7 @@ implementation
 
 uses
   DateUtils, uLibraryDatabase, uAppConsts, uAppStrings, uDbStore, uLibraryWatcher, TestHelpers,
-  AuAudioTypes, uDriveKeepAlive, basetag, AuLog, uUserStatsManager;
+  AuAudioTypes, uDriveKeepAlive, basetag, AuLog, uUserStatsManager, AuGfx, uMetaUtils;
 
 var
   { a drive that does not answer: a file under BlockUnder does not open while
@@ -102,11 +118,17 @@ begin
   FLib.AddScanFolder(FMusic);
   FDoneCount := 0;
   FProgress  := 0;
+  FThumbs    := '';
 end;
 
 procedure TTestLibraryScanner.TearDown;
 begin
   FreeAndNil(FLib);
+  if FThumbs <> '' then
+  begin
+    AppCacheThumbsDir := FOldThumbs;
+    RemoveTestTree(FThumbs);
+  end;
   // The scan folders are subfolders of FDir; remove them first
   RemoveTestDir(FMusic + '\Album A');
   RemoveTestDir(FMusic + '\Album B');
@@ -572,6 +594,153 @@ begin
   AssertEquals('An older file of another size is read again', 'An older version', T.Title);
 end;
 
+procedure TTestLibraryScanner.AgeLibrary(ABase: Int64);
+var
+  SL    : TStringList;
+  I     : Integer;
+  T     : TTrackInfo;
+  Tracks: TTrackInfoArray;
+begin
+  SL := TStringList.Create;
+  try
+    FLib.GetScanFolders(SL);
+    for I := 0 to SL.Count - 1 do
+      SL[I] := DB_FOLDER_MARKER + EncodeDbField(SL[I]);
+    Tracks := FLib.SnapshotTracks;
+    for I := 0 to High(Tracks) do
+    begin
+      T := Tracks[I];
+      T.DateAdded := ABase + 1000 * I;
+      SL.Add(FormatTrackLine(T));
+    end;
+    SL.SaveToFile(FDir + 'Aged.txt', TEncoding.UTF8);
+    AssertEquals('Imported', Length(Tracks), ImportTextDatabase(FLib, FDir + 'Aged.txt'));
+  finally
+    SL.Free;
+  end;
+  FLib.SaveDatabase;
+  FLib.LoadDatabase;
+end;
+
+function TTestLibraryScanner.DateAddedOf(const APath: string): Int64;
+var
+  T: TTrackInfo;
+begin
+  AssertTrue('In the library: ' + APath, FLib.TryGetTrack(APath, T));
+  Result := T.DateAdded;
+end;
+
+{ A rebuild reads every file again. One the library knows and that cannot be
+  opened just then (held by another program) keeps its record }
+procedure TTestLibraryScanner.ARebuildKeepsAKnownFileThatCannotBeOpened;
+const
+  OLD_DATES = 1500000000;
+var
+  P: string;
+  Lock: TFileStream;
+  Was: Int64;
+begin
+  RunScan;
+  AgeLibrary(OLD_DATES);
+  P := FMusic + '\Album A\01 - One.wav';
+  Was := DateAddedOf(P);
+  Lock := TFileStream.Create(P, fmOpenRead or fmShareExclusive);
+  try
+    RunScan(True);
+  finally
+    Lock.Free;
+  end;
+  AssertEquals('Still three tracks', 3, FLib.GetTrackCount);
+  AssertTrue('The held file is still in the library', HasTrack(P));
+  AssertEquals('With its date added', Was, DateAddedOf(P));
+end;
+
+{ A library folder that is there is read as it is: when all its music was
+  taken out (a folder for albums that pass through), its tracks leave the
+  library and the folder counts as available. Only a folder that is not
+  there keeps its tracks. }
+procedure TTestLibraryScanner.ALibraryFolderEmptiedLetsItsTracksLeave;
+var
+  Away: string;
+begin
+  RunScan;
+  AssertEquals('Three tracks at the start', 3, FLib.GetTrackCount);
+
+  Away := FDir + 'Away';
+  ForceDirectories(Away);
+  AssertTrue(RenameFile(FMusic + '\Album A', Away + '\Album A'));
+  AssertTrue(RenameFile(FMusic + '\Album B', Away + '\Album B'));
+  try
+    RunScan;
+    AssertEquals('The tracks of the emptied folder leave', 0, FLib.GetTrackCount);
+    AssertFalse('The folder is there: nothing counts as unavailable', FLib.LastScanHadUnavailableRoots);
+    AssertTrue('The library changed', FLastChange);
+  finally
+    RenameFile(Away + '\Album A', FMusic + '\Album A');
+    RenameFile(Away + '\Album B', FMusic + '\Album B');
+    RemoveDir(Away);
+  end;
+
+  { the music is back: it is read again }
+  RunScan;
+  AssertFalse(FLib.LastScanHadUnavailableRoots);
+  AssertEquals('Three tracks again', 3, FLib.GetTrackCount);
+end;
+
+{ A file that is found under another path - its folder renamed, or the whole
+  library under another folder while the old one cannot be reached - is the
+  file the library knew: it keeps its "date added" }
+procedure TTestLibraryScanner.AMovedFileKeepsItsDateAdded;
+const
+  OLD_DATES = 1300000000;
+var
+  One, Two, Three, Music2: string;
+  WasOne, WasTwo, WasThree: Int64;
+begin
+  RunScan;
+  AgeLibrary(OLD_DATES);
+  One   := '\Album A\01 - One.wav';
+  Two   := '\Album A\02 - Two.wav';
+  Three := '\Album B\01 - Three.wav';
+  WasOne   := DateAddedOf(FMusic + One);
+  WasTwo   := DateAddedOf(FMusic + Two);
+  WasThree := DateAddedOf(FMusic + Three);
+  AssertTrue('Each its own date', (WasOne <> WasTwo) and (WasTwo <> WasThree));
+  Music2 := FDir + 'Music2';
+
+  AssertTrue(RenameFile(FMusic + '\Album A', FMusic + '\Album Z'));
+  try
+    RunScan;
+    AssertTrue('Changes reported', FLastChange);
+    AssertEquals('Three tracks', 3, FLib.GetTrackCount);
+    AssertFalse('The old path is gone', HasTrack(FMusic + One));
+    AssertEquals('Date added in the renamed folder', WasOne, DateAddedOf(FMusic + '\Album Z\01 - One.wav'));
+    AssertEquals('...of each file', WasTwo, DateAddedOf(FMusic + '\Album Z\02 - Two.wav'));
+
+    { a file that is new keeps today's date }
+    WriteTestWav(FMusic + '\Album Z\03 - New.wav', 2000);
+    RunScan;
+    AssertTrue('A new file is new', DateAddedOf(FMusic + '\Album Z\03 - New.wav') > OLD_DATES + 100000000);
+    DeleteFile(FMusic + '\Album Z\03 - New.wav');
+    RunScan;
+
+    { the same tree under a second library folder, the first one out of reach }
+    AssertTrue(RenameFile(FMusic, Music2));
+    try
+      FLib.AddScanFolder(Music2);
+      RunScan;
+      AssertTrue('The first folder is unavailable', FLib.LastScanHadUnavailableRoots);
+      AssertEquals('Its tracks stay, the new ones come', 6, FLib.GetTrackCount);
+      AssertEquals('Date added under the second folder', WasOne, DateAddedOf(Music2 + '\Album Z\01 - One.wav'));
+      AssertEquals('...of each file', WasThree, DateAddedOf(Music2 + Three));
+    finally
+      RenameFile(Music2, FMusic);
+    end;
+  finally
+    RenameFile(FMusic + '\Album Z', FMusic + '\Album A');
+  end;
+end;
+
 { One of the library folders goes away (a USB disk unplugged, the folder
   deleted): the others are still watched }
 procedure TTestLibraryScanner.AWatchedFolderThatGoesLeavesTheOthersWatched;
@@ -612,6 +781,144 @@ begin
     DeleteFile(B + '\new.wav');
     RemoveDir(B);
   end;
+end;
+
+procedure TTestLibraryScanner.UseScratchThumbs;
+begin
+  FOldThumbs := AppCacheThumbsDir;
+  FThumbs := FDir + 'Thumbs' + PathDelim;
+  ForceDirectories(FThumbs);
+  AppCacheThumbsDir := FThumbs;
+end;
+
+procedure TTestLibraryScanner.WriteCover(const AFolder: string);
+var
+  B: TGfxBitmap;
+  X, Y: Integer;
+  Data: TBytes;
+begin
+  B := TGfxBitmap.Create(96, 96);
+  try
+    for Y := 0 to 95 do
+      for X := 0 to 95 do
+        B.Row(Y)[X] := $FFC86432;
+    Data := BitmapToBytes(B, True);
+  finally
+    B.Free;
+  end;
+  AssertTrue('Cover made', Length(Data) > 0);
+  WriteFileBytes(AFolder + '\cover.jpg', Data);
+end;
+
+function TTestLibraryScanner.ThumbOf(const ATrackPath: string): string;
+var
+  T: TTrackInfo;
+begin
+  AssertTrue('In the library: ' + ATrackPath, FLib.TryGetTrack(ATrackPath, T));
+  Result := FThumbs + GenerateAlbumHash(T.AlbumArtist, T.Album, T.FolderDir) + '.jpg';
+end;
+
+// A power cut right after a scan can leave a thumbnail with its name but
+// without its bytes: an empty file, or zeros of its length. A refresh scan,
+// which reads no music file again, makes the empty one anew by itself; the
+// one of zeros once the tiles or the playlist came to show it.
+procedure TTestLibraryScanner.ADamagedThumbnailIsMadeAgainByARefreshScan;
+var
+  F: string;
+  Zeros: TBytes;
+  Len: Integer;
+
+  procedure CheckPictureAgain(const AWhat: string);
+  var
+    B: TGfxBitmap;
+  begin
+    RunScan;
+    AssertFalse(AWhat + ': nothing changed in the library', FLastChange);
+    B := ImageFromFile(F, 0);
+    try
+      AssertNotNull(AWhat + ': the thumbnail is a picture again', B);
+    finally
+      B.Free;
+    end;
+  end;
+
+begin
+  UseScratchThumbs;
+  WriteCover(FMusic + '\Album A');
+  RunScan;
+  F := ThumbOf(FMusic + '\Album A\01 - One.wav');
+  AssertTrue('The first scan made the thumbnail', FileExists(F));
+  Len := Length(ReadFileBytes(F));
+
+  WriteFileBytes(F, nil);
+  CheckPictureAgain('An empty file');
+
+  Zeros := nil;
+  SetLength(Zeros, Len);
+  WriteFileBytes(F, Zeros);
+  AssertFalse('Zeros: not handed to the picture loader', ThumbnailReady(F));
+  CheckPictureAgain('A file of zeros');
+  AssertTrue('A whole thumbnail is handed out', ThumbnailReady(F));
+  AssertTrue('and stays', FileExists(F));
+end;
+
+// Thumbnails of albums that left the library, and temporary files that a
+// write cut off at exit left behind, go at a refresh scan that reached every
+// folder. Nothing else in the folder is touched.
+procedure TTestLibraryScanner.ARefreshScanClearsThumbnailsNoAlbumHas;
+const
+  STRAY      = '0123456789abcdef0123456789abcdef.jpg';
+  STRAY_2    = '00112233445566778899aabbccddeeff.jpg';
+  FRESH      = 'fedcba9876543210fedcba9876543210.jpg';
+  OLD_TEMP   = '0123456789abcdef0123456789abcdef.jpg.4242.tmp';
+  OLD_TEMP_2 = '00112233445566778899aabbccddeeff.jpg.4242.tmp';
+  NEW_TEMP   = 'fedcba9876543210fedcba9876543210.jpg.4242.tmp';
+  NO_THUMB   = 'holiday.jpg';
+  A_NOTE     = 'notes.txt';
+var
+  Keep: string;
+  Pic: TBytes;
+
+  procedure Put(const AName: string; AHoursOld: Integer);
+  begin
+    WriteFileBytes(FThumbs + AName, Pic);
+    FileSetDate(FThumbs + AName, DateTimeToFileDate(IncHour(Now, -AHoursOld)));
+  end;
+
+begin
+  UseScratchThumbs;
+  WriteCover(FMusic + '\Album A');
+  RunScan;
+  Keep := ThumbOf(FMusic + '\Album A\01 - One.wav');
+  AssertTrue('The first scan made the thumbnail', FileExists(Keep));
+  Pic := ReadFileBytes(Keep);
+
+  Put(STRAY, 3);        // an album that left
+  Put(FRESH, -1);       // written while the scan runs (another album's tags saved)
+  Put(OLD_TEMP, 48);    // cut off at an exit two days ago
+  Put(NEW_TEMP, 0);     // another thread is writing it
+  Put(NO_THUMB, 3);     // not a name the program gives
+  Put(A_NOTE, 3);
+  FileSetDate(Keep, DateTimeToFileDate(IncHour(Now, -3)));
+
+  RunScan;
+  AssertFalse('All folders reached', FLib.LastScanHadUnavailableRoots);
+  AssertTrue('The thumbnail of an album of the library stays', FileExists(Keep));
+  AssertFalse('The thumbnail no album has is gone', FileExists(FThumbs + STRAY));
+  AssertTrue('A thumbnail written during the scan stays', FileExists(FThumbs + FRESH));
+  AssertFalse('The old temporary file is gone', FileExists(FThumbs + OLD_TEMP));
+  AssertTrue('A temporary file of today stays', FileExists(FThumbs + NEW_TEMP));
+  AssertTrue('A picture that is no thumbnail stays', FileExists(FThumbs + NO_THUMB));
+  AssertTrue('Another file stays', FileExists(FThumbs + A_NOTE));
+
+  // A scan that did not reach every folder cannot know which albums left
+  Put(STRAY_2, 3);
+  Put(OLD_TEMP_2, 48);
+  FLib.AddScanFolder(FDir + 'NotThere');
+  RunScan;
+  AssertTrue('A folder was not reached', FLib.LastScanHadUnavailableRoots);
+  AssertTrue('Then no thumbnail is taken away', FileExists(FThumbs + STRAY_2));
+  AssertFalse('The old temporary file goes all the same', FileExists(FThumbs + OLD_TEMP_2));
 end;
 
 procedure TTestLibraryScanner.RefreshWithoutChangesReportsNoChanges;

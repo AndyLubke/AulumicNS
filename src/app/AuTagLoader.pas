@@ -489,7 +489,7 @@ begin
   FBar.SetBounds(S(24), S(52), S(392), S(8));
   FBtnCancel := AddButton(Self, 'Cancel', 440 - 24 - 110, 150 - 24 - 34, 110, bkNormal, @CancelClick);
   OnCloseQuery := @FormCloseQuery;
-  FTimer := TTimer.Create(Self);
+  FTimer := TAuTimer.Create(Self);
   FTimer.Enabled := False;
   FTimer.Interval := TAGLOADER_TIMER_MS;
   FTimer.OnTimer := @TimerTick;

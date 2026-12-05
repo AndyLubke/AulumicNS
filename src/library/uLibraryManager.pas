@@ -131,6 +131,7 @@ type
     FGeneration : QWord;
 
     FStartTick : QWord;
+    FChangeCount: Integer;       // ChangeCount
 
     // Appends the record (under the lock); a new snapshot when
     // the journal has grown
@@ -285,6 +286,9 @@ type
     // A copy of the track with this path; False (and an empty record) when it
     // is not in the library
     function  TryGetTrack(const APath: string; out ATrack: TTrackInfo): Boolean;
+    // Counts the changes of the records (every one goes through ClearCaches);
+    // read on the main thread to know that lists made from the library are old
+    property  ChangeCount: Integer read FChangeCount;
     // Copies of all tracks, in library order (for searches over the library)
     function  SnapshotTracks: TTrackInfoArray;
     // True when at least one of AFiles is in the library without ReplayGain;
@@ -2231,6 +2235,9 @@ begin
           AddWarning(SafeFormat(FMT_LOG_LIB_ROOT_OFFLINE, [DeadScanner.RootsOfflineAtStart[I],
                      UnavailableReason(DeadScanner.RootsOfflineAtStart[I])]));
 
+      if DeadScanner.ThumbsRemoved > 0 then
+        AddLogMeasure(SafeFormat(FMT_LOG_LIB_THUMBS_REMOVED, [DeadScanner.ThumbsRemoved]));
+
       // What the scan found of tag saves that did not end
       if Assigned(DeadScanner.AsideNotes) then
       begin
@@ -3355,6 +3362,7 @@ begin
   ClearTrackIndex;
 
   FCachesValid := False;
+  if FChangeCount = High(Integer) then FChangeCount := 0 else Inc(FChangeCount);
 end;
 
 function NewTrackIndexList: TStringList;

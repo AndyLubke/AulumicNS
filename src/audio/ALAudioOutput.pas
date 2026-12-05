@@ -48,7 +48,9 @@ type
     oorFormatUnsupported,   // the device takes none of the formats (rate / depth)
     oorInUse,               // another program uses the device
     oorLostWhileStarting,   // the device went away while the stream was started
-    oorFailed               // anything else (AErrorText says what)
+    oorFailed,              // anything else (AErrorText says what)
+    oorTimedOut             // the driver did not answer in time and may still be at work
+                            // on the open: never opened again by the same play thread
   );
 
   // WaitForBuffer's answer
@@ -69,7 +71,7 @@ type
     // (DoP: at least 24 bits) and a buffer of about ABufferMs, and prepares
     // the stream (not started). Not oorOK: AError = the device's error code
     // (for the log), AErrorText = the message for oorFormatUnsupported /
-    // oorFailed (the message of EAudioEngineError). Closes a stream that is
+    // oorFailed / oorTimedOut (the message of EAudioEngineError). Closes a stream that is
     // still open first. Both strings are UTF-8.
     function Open(const ADeviceId: string; ARate: Cardinal; AChannels: Word;
       AIsDoP: Boolean; ABufferMs: Integer; out AError: HRESULT;

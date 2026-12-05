@@ -39,6 +39,7 @@ type
     procedure OnlyAnArticleAddressIsOpened;
     procedure APictureIsOnlyFetchedOverHttps;
     procedure ADeeplyNestedAnswerGivesNothing;
+    procedure NestingBehindASingleQuotedTextIsRefused;
   end;
 
 implementation
@@ -231,6 +232,41 @@ begin
   AssertFalse('Wikipedia: nothing', ParseWikipediaIntro(Deep, Txt, Ttl, Item, Dis));
   AssertTrue('Brackets inside a text count for nothing: the text comes back',
     '' <> ParseLastFmBio('{"artist":{"bio":{"content":"' + StringOfChar('[', 1000) + '"}}}', Err));
+end;
+
+{ The JSON reader also takes a text in single quotes. A double quote inside
+  such a text opens nothing, so the brackets that follow it are counted }
+procedure TTestArtistSource.NestingBehindASingleQuotedTextIsRefused;
+var
+  Hidden, Seen: string;
+  Data: TObject;
+begin
+  Hidden := '[''"'', ' + StringOfChar('[', 200) + StringOfChar(']', 200) + ', ''"'']';
+  Seen := '';
+  Data := nil;
+  try
+    try
+      Data := GetCheckedJSON(Hidden);
+    except
+      on E: Exception do Seen := E.Message;
+    end;
+  finally
+    Data.Free;
+  end;
+  AssertEquals('200 levels behind a single-quoted text', 'The answer is nested too deep', Seen);
+
+  Seen := '';
+  Data := nil;
+  try
+    try
+      Data := GetCheckedJSON('{"a":"it''s [[[[","b":''say "[[[[" twice'',"c":[1,2]}');
+    except
+      on E: Exception do Seen := E.Message;
+    end;
+  finally
+    Data.Free;
+  end;
+  AssertEquals('Quotes of the other kind inside a text end nothing', '', Seen);
 end;
 
 procedure TTestArtistSource.OnlyAnArticleAddressIsOpened;
