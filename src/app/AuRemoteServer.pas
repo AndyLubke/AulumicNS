@@ -396,7 +396,8 @@ var
 begin
   Result := (FLink <> nil) and ParseRemoteCommand(AText, Cmd);
   { a question without a connection to answer on is no question }
-  if Result and (Cmd.Kind in [rcQueueRows, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp, rcLibFind])
+  if Result and (Cmd.Kind in [rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp,
+    rcLibFind, rcLibGroups, rcListGroups])
     and (AConn <= 0) then Result := False;
   if not Result then Exit;
   Cmd.Conn := AConn;

@@ -4242,6 +4242,8 @@ begin
     if Result.DownmixFrom > 0 then
       Result.DownmixDB := 20.0 * Log10(FMixGainLin / Makeup);
     Result.RGFactor := FRGFactor;
+    Result.RGTagFound := FReplayGainHasTag and (FConfig.ReplayGainMode > 0);
+    if Result.RGTagFound then Result.RGTagDB := FReplayGainDB;
   finally
     LeaveCriticalSection(FLock);
   end;

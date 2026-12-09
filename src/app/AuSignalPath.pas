@@ -486,6 +486,23 @@ begin
     P.AddStage(icSliders, 'ReplayGain', 'Not applied  ·  a DSD stream is passed on unchanged', stTransparent)
   else if (AppSettings.Data.Audio.ReplayGainMode <> 0) and AInfo.VolumeDisabled then
     P.AddStage(icSliders, 'ReplayGain', 'Not applied  ·  the volume is locked to 100 %', stTransparent)
+  else if (AppSettings.Data.Audio.ReplayGainMode <> 0) and AInfo.RGTagFound and (not AInfo.IsDsd)
+    and (AInfo.RGTagDB - RgDb >= 0.005) then
+  begin
+    { the peak limit took some or all of the gain: raising the music by the
+      full value would push its loudest sample over the limit }
+    if AppSettings.Data.Audio.ReplayGainMode = 2 then S2 := 'Album' else S2 := 'Track';
+    if Abs(RgDb) < 0.005 then
+    begin
+      S2 := S2 + ' gain ' + GainText(AInfo.RGTagDB) + ' held at 0 dB  ·  ';
+      if AInfo.PreampDB > -0.005 then S2 := S2 + 'the peak is already at full scale'
+      else S2 := S2 + 'the peak is already at the headroom''s level';
+      P.AddStage(icSliders, 'ReplayGain', S2, stTransparent);
+    end
+    else
+      P.AddStage(icSliders, 'ReplayGain', S2 + ' gain ' + GainText(AInfo.RGTagDB) + ', applied ' + GainText(RgDb)
+        + '  ·  limited by the peak', stModified);
+  end
   else if (AppSettings.Data.Audio.ReplayGainMode <> 0) and (Abs(RgDb) >= 0.005) then
   begin
     if AppSettings.Data.Audio.ReplayGainMode = 2 then S2 := 'Album' else S2 := 'Track';

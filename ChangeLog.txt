@@ -6,6 +6,38 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.29 (9 December 2026)
+-------------------------------------------------------------------------------
+
+ReplayGain
+  - The Signal Path now says when a ReplayGain value is held back because the
+    music's peak leaves no room for it ("Album gain +1.85 dB held at 0 dB").
+    Before, it said that there were no ReplayGain tags.
+
+Remote control
+  - The Queue tab now shows the tracks of each album under a heading with the
+    album's cover; a tap on the heading plays the album. The button beside
+    Select shows or hides the headings. While tracks are being selected, a
+    tap on an album's heading selects all its tracks.
+  - A search in the Library tab's list view now shows the tracks found under
+    their albums, in album order, with how many were found; a tap on an album
+    plays it, puts it next or adds it to the queue. Files without an album tag
+    are grouped under the name of their folder, in the queue too.
+  - A playlist in the Playlists tab now shows its tracks under album headings,
+    as the queue does, with the same switch; a tap on a heading plays the
+    playlist from that album. Select now works there too: ticked tracks or
+    albums can be played now, played next or added to the queue. In the
+    Default playlist itself Play now is left out, because it would replace
+    that playlist by the selection.
+  - The volume slider now moves only when its knob is dragged; a tap beside
+    the knob makes it 2 % louder or quieter, so a slip of the finger can no
+    longer turn it up loud.
+  - Fixed: after an album was played from the Library tab, the Queue tab could
+    still show the previous queue, or grey bars in place of the tracks, until
+    the list was scrolled. The Queue tab now also shows the playing track
+    when the queue changed while another tab was open.
+
+
 Version 1.1.0.28 (5 December 2026)
 -------------------------------------------------------------------------------
 
