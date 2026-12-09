@@ -33,7 +33,8 @@ uses
   TestMemoryOutput, TestPlayback, uAudioUtils;
 
 type
-  TMatrixFile = (mfWav1644, mfWav2448, mfWav2496, mfFlac1644, mfFlac2444, mfFlac51, mfDsf64, mfDff64, mfWavRg);
+  TMatrixFile = (mfWav1644, mfWav2448, mfWav2496, mfFlac1644, mfFlac2444, mfFlac51, mfDsf64, mfDff64, mfWavRg,
+    mfWavRgHeld, mfWavRgPart);
 
   TMatrixRow = record
     Name: string;
@@ -70,7 +71,8 @@ uses
 
 const
   FILE_NAMES: array[TMatrixFile] of string = ('wav 16/44.1', 'wav 24/48', 'wav 24/96', 'flac 16/44.1',
-    'flac 24/44.1', 'flac 5.1 16/44.1', 'dsf DSD64', 'dff DSD64', 'wav 16/44.1 tagged -6.02 dB');
+    'flac 24/44.1', 'flac 5.1 16/44.1', 'dsf DSD64', 'dff DSD64', 'wav 16/44.1 tagged -6.02 dB',
+    'wav 16/44.1 tagged +1.85 dB with its peak at full scale', 'wav 16/44.1 tagged +3.00 dB with its peak at 0.8');
   STATE_NAMES: array[TAuStageState] of string = ('-', 'unchanged', 'CHANGED');
 
 function SixChannelSample(AFrame, AChannel, ABits: Integer): Integer;
@@ -100,6 +102,14 @@ begin
   FFiles[mfWavRg] := FDir + 'rg1644.wav';
   WritePatternWav(FFiles[mfWavRg], 30000, 44100, 0, 16);
   AddWavId3Tag(FFiles[mfWavRg], ['TXXX', 'REPLAYGAIN_TRACK_GAIN'#0'-6.02 dB']);
+  FFiles[mfWavRgHeld] := FDir + 'rgheld.wav';
+  WritePatternWav(FFiles[mfWavRgHeld], 30000, 44100, 0, 16);
+  AddWavId3Tag(FFiles[mfWavRgHeld], ['TXXX', 'REPLAYGAIN_TRACK_GAIN'#0'+1.85 dB',
+    'TXXX', 'REPLAYGAIN_TRACK_PEAK'#0'1.000000']);
+  FFiles[mfWavRgPart] := FDir + 'rgpart.wav';
+  WritePatternWav(FFiles[mfWavRgPart], 30000, 44100, 0, 16);
+  AddWavId3Tag(FFiles[mfWavRgPart], ['TXXX', 'REPLAYGAIN_TRACK_GAIN'#0'+3.00 dB',
+    'TXXX', 'REPLAYGAIN_TRACK_PEAK'#0'0.800000']);
 end;
 
 procedure TTestSignalMatrix.AddRow(const AName: string; AKind: TMatrixFile; AUseDoP, AResample: Boolean;
@@ -169,6 +179,11 @@ begin
     AddRow(Base + 'converted to DSD64', mfWavRg, False, True, -1, -1, VOL_VALUES[V], V = 2, 64, True);
     AddRow(Base + 'converted to DSD256', mfWavRg, False, True, -1, -1, VOL_VALUES[V], V = 2, 256, True);
   end;
+  { a gain the peak limit holds back: all of it, and a part of it }
+  AddRow(FILE_NAMES[mfWavRgHeld] + ', ReplayGain on, ' + VOL_NAMES[0] + ', resampling off', mfWavRgHeld, False, False,
+    0, 0, 1000, False, 0, True);
+  AddRow(FILE_NAMES[mfWavRgPart] + ', ReplayGain on, ' + VOL_NAMES[0] + ', resampling off', mfWavRgPart, False, False,
+    0, 0, 1000, False, 0, True);
   { a DSD file without ReplayGain tags, ReplayGain on }
   Base := FILE_NAMES[mfDsf64] + ', ReplayGain on, ' + VOL_NAMES[0] + ', ';
   AddRow(Base + 'DSD as DoP', mfDsf64, True, False, 0, 0, 1000, False, 0, True);

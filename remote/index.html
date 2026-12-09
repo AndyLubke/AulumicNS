@@ -177,6 +177,11 @@ input[type="range"]:disabled { cursor: default; opacity: 0.5; }
 @media (hover: hover) { .ibtn.play:hover { background: var(--accent); filter: brightness(1.08); } }
 .volume { display: flex; align-items: center; gap: 12px; }
 .volume svg { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--dim); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* the volume moves by its knob alone: a tap beside it is a small step, so a
+   slip of the finger never makes it loud (volumeTap) */
+.volwrap { flex: 1; min-width: 0; display: flex; align-items: center; touch-action: pan-y; cursor: pointer; }
+.volwrap input { pointer-events: none; }
+.volwrap:has(input:disabled) { cursor: default; }
 .volume output { flex: none; min-width: 52px; text-align: right; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
 button:disabled { opacity: 0.4; cursor: default; }
 .offline .np { opacity: 0.55; }
@@ -232,6 +237,29 @@ button:disabled { opacity: 0.4; cursor: default; }
 .row.wait .t1 { width: 55%; height: 14px; margin: 3px 0; border-radius: 4px; background: var(--input); }
 .row.wait .t2 { width: 35%; height: 12px; margin: 3px 0; border-radius: 4px; background: var(--input); }
 @media (hover: hover) { .row:not(.wait):hover, .back:hover { background: var(--hover); } }
+/* a track under an album's heading: one line, its artist (where the heading
+   names another one) after the title */
+.row.one .txt { flex-direction: row; align-items: baseline; gap: 8px; }
+.row.one .t1 { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.row.one .t2 { flex: 1 1 0; min-width: 28%; }
+.row.one .t2:empty { display: none; }
+/* an album of the queue: its cover where the numbers are, a line above it */
+.qhead { border-top: 1px solid var(--border); }
+.qhead.first { border-top: 0; }
+.qhead .t1 { font-weight: 600; }
+.qhead .qart {
+  position: relative; width: 44px; height: 44px; flex: none; border-radius: 6px; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+}
+.row .num .qart svg { width: 55%; height: 55%; fill: none; stroke: currentColor; stroke-width: 1.2; }
+.qhead .qart img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Select: a disc over the cover, as on a tile */
+.qhead .qart .tick {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1;
+  background: rgba(0, 0, 0, 0.45); border-color: #ffffff;
+}
+.qhead .qart .tick.on { background: var(--accent); border-color: var(--accent); }
+.row .num .qart .tick svg { width: 14px; height: 14px; fill: none; stroke: var(--on-accent); stroke-width: 3; }
 .section { margin: 18px 20px 6px; font-size: 14px; font-weight: 600; color: var(--dim); letter-spacing: 0.04em; text-transform: uppercase; }
 .back {
   flex: none; height: 44px; padding: 0 12px 0 4px; border: 0; border-radius: 8px; background: transparent;
@@ -245,6 +273,13 @@ button:disabled { opacity: 0.4; cursor: default; }
 .playall svg { width: 22px; height: 22px; fill: currentColor; }
 /* a narrow screen: the way back is its arrow alone */
 @media (max-width: 520px) { .back span { display: none; } #pv .lhead { padding-left: 8px; } }
+/* a playlist's heading has four buttons: on a phone Select and Play are their icons */
+@media (max-width: 600px) {
+  #pv .lhead { gap: 8px; }
+  #pv .btext { display: none; }
+  #pv .selbtn { padding: 0 8px; }
+  #pv .playall { width: 44px; padding: 0; justify-content: center; }
+}
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
 .empty h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
 .empty p { margin: 0 0 14px; }
@@ -546,7 +581,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       </div>
       <div class="volume">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>
-        <input type="range" id="vol" min="0" max="100" value="0" aria-label="Volume">
+        <span class="volwrap" id="volWrap"><input type="range" id="vol" min="0" max="100" value="0" aria-label="Volume"></span>
         <output id="volText" for="vol"></output>
       </div>
     </div>
@@ -561,6 +596,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
           </button></h2>
           <div class="lsub" id="qSub"></div>
         </div>
+        <button type="button" class="vbtn" id="qGroupBtn" aria-pressed="true" aria-label="Album headings" title="Album headings" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="6.5" height="6.5" rx="1"/><path d="M13 5.5h7.5M13 9h5M6.5 14.5h14M6.5 18.5h14"/></svg>
+        </button>
         <button type="button" class="selbtn" id="qSelBtn" aria-pressed="false" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.2l2.6 2.6 4.9-5.2"/></svg>Select
         </button>
@@ -588,11 +626,23 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg><span>Playlists</span>
         </button>
         <div class="htext"><h2 id="pTitle"></h2><div class="lsub" id="pSub"></div></div>
-        <button type="button" class="playall" id="pPlay">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>Play
+        <button type="button" class="vbtn" id="pGroupBtn" aria-pressed="true" aria-label="Album headings" title="Album headings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="6.5" height="6.5" rx="1"/><path d="M13 5.5h7.5M13 9h5M6.5 14.5h14M6.5 18.5h14"/></svg>
+        </button>
+        <button type="button" class="selbtn" id="pSelBtn" aria-pressed="false" aria-label="Select" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.2l2.6 2.6 4.9-5.2"/></svg><span class="btext">Select</span>
+        </button>
+        <button type="button" class="playall" id="pPlay" aria-label="Play">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span class="btext">Play</span>
         </button>
       </div>
       <div class="vlist" id="pBox"><div class="vspace" id="pSpace" role="list"></div></div>
+      <div class="selbar" id="pSelBar" hidden>
+        <button type="button" class="selcancel" id="pSelCancel">Cancel</button>
+        <button type="button" class="selcancel" id="pSelAll">All</button>
+        <span class="selcount" id="pSelCount" role="status" aria-live="polite"></span>
+        <button type="button" class="selgo" id="pSelGo">Play or add</button>
+      </div>
     </div>
     <div class="lv" id="bv" hidden>
       <div class="lhead libhead">
@@ -842,13 +892,18 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('laterTitle').textContent = TAB_NAMES[shown] || '';
     if (!qList) return;
     checkSel();
-    if (shown === 'queue') queueSeen();
+    if (shown === 'queue') {
+      queueSeen();
+      /* a list out of view draws nothing: what it was told meanwhile (another
+         queue, rows that arrived) is drawn when it comes into view */
+      qList.draw();
+    }
     if (shown === 'library') {
-      if (!lib.lid) openLibRoot(); else bList.draw();
+      if (!lib.lid) openLibRoot(); else { bList.draw(); libGroupsDue(); }
     }
     if (shown === 'playlists') {
       if (!lists || (st && st.lver !== listsVer)) askLists();
-      if (plOpen) pList.draw();
+      if (plOpen) { pList.draw(); plGroupsDue(); }
     }
   }
 
@@ -936,6 +991,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
            the lists have is asked for again */
         endSel();
         qList.ver = null;
+        qGroups.ver = null;
+        lGroups.key = null;
+        pGroups.key = null;
         pList.ver = null;
         listsVer = -1;
         listsAsked = 0;
@@ -1003,15 +1061,31 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     this.count = 0;
     this.pages = {};
     this.asked = {};
+    this.retry = 0;           /* the timer that asks again for rows that did not come */
     this.key = '';
     this.mark = '';
-    this.cols = 1;            /* tiles: several in a row */
+    this.cols = 1;           /* tiles: several in a row */
     this.rowH = ROW_H;
     this.cellW = 0;           /* 0: the whole width */
     this.measure = null;      /* sets cols, rowH and cellW before a draw */
+    this.headHeight = 0;      /* see heightNow */
+    this.headH = ROW_H;
+    this.flatHeight = ROW_H;
     this.onMore = null;       /* the button at the end of a row */
+    /* Headings between the rows (the albums of the queue; one column only):
+       their first rows, in order, each on a line of its own above that row.
+       Every place of a row goes through lineOf / atLine. */
+    this.heads = null;
+    this.headHtml = null;     /* (k, style) */
+    this.onHead = null;       /* a heading tapped */
     box.addEventListener('scroll', function () { self.draw(); }, { passive: true });
     space.addEventListener('click', function (e) {
+      var hd = e.target.closest ? e.target.closest('[data-h]') : null;
+      if (hd) {
+        var k = +hd.getAttribute('data-h');
+        if (self.heads && self.heads[k] && self.onHead) self.onHead(k, self.heads[k]);
+        return;
+      }
       var m = e.target.closest ? e.target.closest('[data-more]') : null;
       var r = e.target.closest ? e.target.closest('[data-i]') : null;
       var i = m ? +m.getAttribute('data-more') : (r ? +r.getAttribute('data-i') : -1);
@@ -1024,13 +1098,111 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (e.target && e.target.tagName === 'IMG') e.target.remove();
     }, true);
   }
-  VList.prototype.fit = function () {
-    this.space.style.height = (Math.ceil(this.count / this.cols) * this.rowH) + 'px';
+  /* the lines of the list: its rows and its headings */
+  VList.prototype.lines = function () {
+    return this.count + (this.heads ? this.heads.length : 0);
   };
-  /* where item i is drawn */
-  VList.prototype.place = function (i) {
-    var s = 'top:' + (Math.floor(i / this.cols) * this.rowH) + 'px;height:' + this.rowH + 'px';
-    if (this.cellW > 0) s += ';left:' + ((i % this.cols) * this.cellW) + 'px;width:' + this.cellW + 'px';
+  /* the line row i is drawn on: its place behind the headings above it */
+  VList.prototype.lineOf = function (i) {
+    var h = this.heads;
+    if (!h) return i;
+    var lo = 0, hi = h.length, mid;
+    while (lo < hi) {
+      mid = (lo + hi) >> 1;
+      if (h[mid].start <= i) lo = mid + 1; else hi = mid;
+    }
+    return i + lo;
+  };
+  /* what line d holds: { head: k } or { row: i } */
+  VList.prototype.atLine = function (d) {
+    var h = this.heads;
+    if (!h) return { row: d };
+    var lo = 0, hi = h.length, mid;
+    while (lo < hi) {
+      mid = (lo + hi) >> 1;
+      if (h[mid].start + mid <= d) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0 && h[lo - 1].start + lo - 1 === d) return { head: lo - 1 };
+    return { row: d - lo };
+  };
+  /* the first row at or after line d, the last at or before it */
+  VList.prototype.rowFrom = function (d) {
+    var x = this.atLine(d);
+    return x.head !== undefined ? this.heads[x.head].start : x.row;
+  };
+  VList.prototype.rowTo = function (d) {
+    var x = this.atLine(d);
+    return x.head !== undefined ? this.heads[x.head].start - 1 : x.row;
+  };
+  /* the height of a row: with headHeight set, a row has that height while
+     the list has headings and flatHeight without them; a heading is headH high */
+  VList.prototype.heightNow = function () {
+    if (this.headHeight) this.rowH = this.heads ? this.headHeight : this.flatHeight;
+  };
+  /* where line d begins, how high it is, and the line at a place */
+  VList.prototype.yOfLine = function (d) {
+    if (!this.heads) return Math.floor(d / this.cols) * this.rowH;
+    var x = this.atLine(d);
+    if (x.head !== undefined) return this.heads[x.head].start * this.rowH + x.head * this.headH;
+    return x.row * this.rowH + (d - x.row) * this.headH;
+  };
+  VList.prototype.hOfLine = function (d) {
+    return this.heads && this.atLine(d).head !== undefined ? this.headH : this.rowH;
+  };
+  VList.prototype.lineAtY = function (y) {
+    var h = this.heads;
+    if (!h) return Math.floor(y / this.rowH);
+    var lo = 0, hi = h.length, mid;
+    while (lo < hi) {
+      mid = (lo + hi) >> 1;
+      if (h[mid].start * this.rowH + mid * this.headH <= y) lo = mid + 1; else hi = mid;
+    }
+    var k = lo - 1;
+    if (k < 0) return 0;
+    var y0 = h[k].start * this.rowH + k * this.headH;
+    if (y < y0 + this.headH) return h[k].start + k;
+    var end = (k + 1 < h.length ? h[k + 1].start : this.count) - 1;
+    return Math.min(end, h[k].start + Math.floor((y - y0 - this.headH) / this.rowH)) + k + 1;
+  };
+  /* the headings (none: null); the caller draws. A list that measures itself
+     (the library's) takes its heights from its measure. */
+  VList.prototype.setHeads = function (heads) {
+    this.heads = heads && heads.length ? heads : null;
+    if (this.measure) this.measure(this); else this.heightNow();
+    this.fit();
+    this.key = '';
+  };
+  /* Other headings, the place kept: the same albums at the same places are
+     taken over and nothing moves; otherwise the row at the top of the view
+     stays at the top - with its album's heading above it when it is the
+     album's first row. */
+  VList.prototype.setHeadsKeepingPlace = function (want) {
+    if (want && this.heads && sameStarts(want, this.heads)) {
+      this.setHeads(want);
+      this.draw();
+      return;
+    }
+    var box = this.box, top = box.scrollTop;
+    var d = this.lineAtY(top), frac = (top - this.yOfLine(d)) / this.hOfLine(d);
+    var row = this.count > 0 ? Math.min(this.count - 1, this.rowFrom(d)) : 0;
+    this.setHeads(want);
+    var line = this.lineOf(row);
+    if (this.heads && line > 0 && this.atLine(line - 1).head !== undefined) {
+      line--;
+      frac = 0;
+    }
+    if (box.offsetParent && this.count > 0) box.scrollTop = Math.max(0, this.yOfLine(line) + frac * this.hOfLine(line));
+    this.draw();
+  };
+  VList.prototype.fit = function () {
+    var px = this.heads ? this.count * this.rowH + this.heads.length * this.headH
+      : Math.ceil(this.count / this.cols) * this.rowH;
+    this.space.style.height = px + 'px';
+  };
+  /* where line d (item d without headings) is drawn */
+  VList.prototype.place = function (d) {
+    var s = 'top:' + this.yOfLine(d) + 'px;height:' + this.hOfLine(d) + 'px';
+    if (this.cellW > 0) s += ';left:' + ((d % this.cols) * this.cellW) + 'px;width:' + this.cellW + 'px';
     return ' style="' + s + '"';
   };
   /* AQuiet: rows follow at once (put draws), so nothing is drawn or asked for yet */
@@ -1039,6 +1211,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       this.pages = {};
       this.asked = {};
       this.ver = ver;
+      this.heads = null;      /* they belong to the list that was */
+      this.heightNow();
     }
     this.count = count;
     this.fit();
@@ -1064,22 +1238,47 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (c !== this.cols || rh !== this.rowH || cw !== this.cellW) { this.fit(); this.key = ''; }
     }
     var top = this.box.scrollTop, h = this.box.clientHeight;
+    /* the lines in view (and a few around them), and the rows among them */
     var first = Math.max(0, (Math.floor(top / this.rowH) - 3) * this.cols);
-    var last = Math.min(this.count - 1, (Math.ceil((top + h) / this.rowH) + 3) * this.cols - 1);
-    var now = Date.now();
-    if (last >= first) {
-      for (var p = Math.floor(first / PAGE); p <= Math.floor(last / PAGE); p++) {
+    var last = Math.min(this.lines() - 1, (Math.ceil((top + h) / this.rowH) + 3) * this.cols - 1);
+    if (this.heads) {
+      first = Math.max(0, this.lineAtY(top) - 3);
+      last = Math.min(this.lines() - 1, this.lineAtY(top + h) + 3);
+    }
+    var r0 = first, r1 = last;
+    if (this.heads && last >= first) {
+      r0 = this.rowFrom(first);
+      r1 = this.rowTo(last);
+    }
+    var now = Date.now(), again = false;
+    if (r1 >= r0) {
+      for (var p = Math.floor(r0 / PAGE); p <= Math.floor(r1 / PAGE); p++) {
         if (!this.pages[p] && !(this.asked[p] > now - 3000)) {
           this.asked[p] = now;
           this.ask(p * PAGE);
+          again = true;
         }
       }
+    }
+    /* an answer can fail to come (Aulumic was busy, the connection was lost on
+       the way): rows still missing in view a moment later are asked for again */
+    if (again) {
+      var self = this;
+      clearTimeout(this.retry);
+      this.retry = setTimeout(function () { self.draw(); }, 3200);
     }
     var key = first + ':' + last + ':' + this.mark;
     if (key === this.key) return;
     this.key = key;
-    var html = '';
-    for (var i = first; i <= last; i++) html += this.rowHtml(i, this.row(i), this.place(i));
+    var html = '', x;
+    for (var d = first; d <= last; d++) {
+      if (!this.heads) html += this.rowHtml(d, this.row(d), this.place(d));
+      else {
+        x = this.atLine(d);
+        if (x.head !== undefined) html += this.headHtml(x.head, this.place(d));
+        else html += this.rowHtml(x.row, this.row(x.row), this.place(d));
+      }
+    }
     this.space.innerHTML = html;
   };
 
@@ -1096,14 +1295,16 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
 
   /* the queue: in the order it plays, the playing track with a shape and a
      word, the one after it, the ones played before it */
-  var qList, qScrolledFor = null;
+  var qList, qScrolledFor = null, qJumpDue = false;
   function queueRow(i, r, at) {
     var cls = '', tag = '', num = String(i + 1);
     var playing = !!st && i === st.qpos;
     if (playing) { cls = ' now'; tag = 'Playing'; num = ICON_NOW; }
     else if (st && i === st.qnext) tag = 'Next';
     else if (st && st.qpos >= 0 && i < st.qpos) { cls = ' played'; tag = 'Played'; }
-    if (!r) return rowParts(at, i, '', String(i + 1), '', '', 0, '', false);
+    if (!r) return rowParts(at, i, '', qList.heads ? '' : String(i + 1), '', '', 0, '', false);
+    /* under an album's heading: the track's number, as Aulumic's playlist shows it */
+    if (qList.heads && !playing && r.no) num = esc(r.no);
     /* selecting: a disc in place of the number; the playing track stays */
     if (sel && sel.where === 'queue') {
       if (playing) cls += ' nopick';
@@ -1112,7 +1313,93 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
         if (selOn(r.id)) cls += ' picked';
       }
     }
-    return rowParts(at, i, cls, num, r.t, r.s, r.sec, tag, true);
+    /* under an album's heading a track names its artist only where the
+       heading names another one */
+    if (qList.heads) cls += ' one';
+    return rowParts(at, i, cls, num, r.t, qList.heads ? r.u : r.s, r.sec, tag, true);
+  }
+
+  /* An album's heading in a list (the queue, a search): its cover, album and
+     artist, and at its right AEnd ("8 tracks", "3 found"); while rows are
+     being ticked its disc says whether the whole album is. */
+  function albumHeadHtml(l, k, at, endText, picking, on) {
+    var g = l.heads[k];
+    var cls = 'row qhead' + (k === 0 ? ' first' : '') + (on ? ' picked' : '');
+    /* (the picture of "no cover" is a ring too: left out under the disc) */
+    var inner = '<span class="num"><span class="qart">' + (picking ? '' : ICON_DISC) +
+      (g.hash ? '<img loading="lazy" alt="" src="/thumb?h=' + encodeURIComponent(g.hash) + '">' : '') +
+      (picking ? tickHtml(on) : '') +
+      '</span></span><span class="txt"><span class="t1">' + esc(g.album || 'Unknown album') + '</span>' +
+      (g.artist ? '<span class="t2">' + esc(g.artist) + '</span>' : '') +
+      '</span><span class="end"><span>' + endText + '</span></span>';
+    return '<button type="button" class="' + cls + '" data-h="' + k + '"' + at + ' role="listitem">' + inner + '</button>';
+  }
+
+  /* the rows of album k of a list: the first and the one after the last */
+  function albumSpan(l, k) {
+    return { start: l.heads[k].start, end: k + 1 < l.heads.length ? l.heads[k + 1].start : l.count };
+  }
+
+  function queueHead(k, at) {
+    var s = albumSpan(qList, k), picking = !!sel && sel.where === 'queue';
+    return albumHeadHtml(qList, k, at, tracksText(s.end - s.start), picking, picking && keysTicked(albumIds(k)));
+  }
+
+  /* the tracks of album k that can be ticked (not the playing one): their
+     entries, or null while a row of it has not come yet */
+  function albumIds(k) {
+    var s = albumSpan(qList, k), ids = [], i, r;
+    for (i = s.start; i < s.end; i++) {
+      r = qList.row(i);
+      if (!r) return null;
+      if (!(st && i === st.qpos)) ids.push(r.id);
+    }
+    return ids;
+  }
+
+  /* every one of these keys ticked (none: no) */
+  function keysTicked(keys) {
+    if (!keys || !keys.length) return false;
+    for (var i = 0; i < keys.length; i++) if (!selOn(keys[i])) return false;
+    return true;
+  }
+
+  /* Select: a heading ticks all rows of its album, or - when all of them are
+     ticked - none; within the limits of a selection */
+  function tickKeys(keys) {
+    var i, add = [], every = keysTicked(keys);
+    if (sel.all) {
+      /* in All a heading takes its album out, or puts it back */
+      for (i = 0; i < keys.length; i++) if (every ? !sel.out[keys[i]] : sel.out[keys[i]]) add.push(keys[i]);
+      if (every && sel.nout + add.length > SEL_MAX) { showNote('At most ' + SEL_MAX + ' can be left out of All.'); return; }
+      add.forEach(function (key) {
+        if (every) sel.out[key] = true; else delete sel.out[key];
+      });
+      sel.nout += every ? add.length : -add.length;
+    } else {
+      for (i = 0; i < keys.length; i++) if (every ? sel.picked[keys[i]] : !sel.picked[keys[i]]) add.push(keys[i]);
+      if (!every && sel.n + add.length > SEL_MAX) { showNote('At most ' + SEL_MAX + ' at once.'); return; }
+      add.forEach(function (key) {
+        if (every) delete sel.picked[key]; else sel.picked[key] = true;
+      });
+      sel.n += every ? -add.length : add.length;
+    }
+    showSel();
+  }
+
+  function pickAlbum(k) {
+    var ids = albumIds(k);
+    if (!ids) { qList.draw(); showNote('The album is still loading. Try again in a moment.'); return; }
+    if (!ids.length) { showNote('The playing track stays in the queue.'); return; }
+    tickKeys(ids);
+  }
+  /* a heading tapped: its album played from its first track; while tracks
+     are being ticked, its tracks ticked */
+  function queueHeadTap(k, g) {
+    if (sel && sel.where === 'queue') { pickAlbum(k); return; }
+    var r = qList.row(g.start);
+    if (!r) return;
+    openSheet(g.album || 'Unknown album', g.artist, [{ label: 'Play this album', run: function () { send('qplay ' + r.id); } }]);
   }
 
   function showQueueHead() {
@@ -1123,21 +1410,144 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('qEmpty').hidden = n > 0 || !st;
     /* nothing can be taken out of an auto-playlist */
     $('qSelBtn').hidden = !st || n === 0 || !!st.qauto;
+    $('qGroupBtn').hidden = !st || n === 0;
+    $('qGroupBtn').setAttribute('aria-pressed', groupsOn ? 'true' : 'false');
     $('qJump').disabled = !st || n === 0 || !(st.qpos >= 0);
   }
 
   /* the playing track near the top of the list, as when the queue is first shown */
   function queueJump() {
     if (!st || !(st.qpos >= 0) || !qList.box.offsetParent) return;
-    qList.box.scrollTop = Math.max(0, (st.qpos - 2) * ROW_H);
+    qList.box.scrollTop = qList.yOfLine(Math.max(0, qList.lineOf(st.qpos) - 2));
     qList.draw();
+  }
+
+  /* ---- the albums of the queue: headings between its tracks ----
+     Aulumic says where each album begins (a queue of single tracks has none);
+     they are asked for in pieces for each version of the queue, and shown
+     once all of them are here. Whether they are shown is kept on the device. */
+  var GROUPS_PAGE = 500;        /* albums in one answer, as Aulumic sends them */
+  var GROUPS_AHEAD = 8;         /* pieces asked for at once */
+  var groupsOn = keep('qgroups') !== '0';
+  var qGroups = newGroups(null);
+
+  /* list: all albums, once every piece is here; count -1: not yet known */
+  function newGroups(ver) {
+    return { ver: ver, list: [], count: -1, rows: -1, pieces: {}, asked: {}, timer: 0 };
+  }
+
+  /* the pieces still missing, a few at a time; one that was asked for and
+     did not come is asked for again a moment later */
+  function askGroups() {
+    var g = qGroups, now = Date.now(), out = 0, from;
+    var last = g.count < 0 ? 0 : g.count - 1;
+    for (from = 0; from <= last && out < GROUPS_AHEAD; from += GROUPS_PAGE) {
+      if (g.pieces[from]) continue;
+      if (!(g.asked[from] > now - 3000)) {
+        g.asked[from] = now;
+        send('qgroups ' + from);
+      }
+      out++;
+    }
+    clearTimeout(g.timer);
+    g.timer = setTimeout(groupsDue, 3200);
+  }
+
+  /* the albums of the queue shown, asked for when they are not here */
+  function groupsDue() {
+    if (!st || !groupsOn || !(st.qcount > 0) || !qList.box.offsetParent) return;
+    if (qGroups.ver !== st.qver) {
+      clearTimeout(qGroups.timer);
+      qGroups = newGroups(st.qver);
+    } else if (qGroups.count >= 0 && qGroups.list.length === qGroups.count) return;
+    askGroups();
+  }
+
+  function groupsMessage(m) {
+    var g = qGroups, from, all = [];
+    if (!st || m.ver !== st.qver || m.ver !== g.ver) return;    /* of a queue that is no longer the one */
+    /* a piece asked for twice comes twice: the first one counts */
+    if (!Array.isArray(m.groups) || m.from % GROUPS_PAGE !== 0 || g.pieces[m.from]) return;
+    if (g.count >= 0 && m.count !== g.count) return;
+    g.count = m.count;
+    g.rows = m.rows;
+    g.pieces[m.from] = m.groups;
+    for (from = 0; from < g.count; from += GROUPS_PAGE) {
+      if (!g.pieces[from]) { askGroups(); return; }
+    }
+    clearTimeout(g.timer);
+    for (from = 0; from < g.count; from += GROUPS_PAGE) all = all.concat(g.pieces[from]);
+    g.list = all.slice(0, g.count).map(function (a) { return { start: a[0], album: a[1], artist: a[2], hash: a[3] }; });
+    g.list.rows = g.rows;
+    g.pieces = {};
+    applyGroups();
+  }
+
+  function sameStarts(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i].start !== b[i].start) return false;
+    return true;
+  }
+
+  /* Another version of the queue (Aulumic builds its play order again when a
+     track of it is played): the list keeps its place. With as many tracks as
+     before it is the same queue as a rule, so its headings stay until its own
+     are here and nothing moves; otherwise the track at the top stays at the
+     top. AQuiet: rows follow at once (put draws). */
+  function queueReset(count, ver, quiet) {
+    var old = qList.heads, box = qList.box, top = box.scrollTop;
+    var d = qList.lineAtY(top), frac = (top - qList.yOfLine(d)) / qList.hOfLine(d);
+    var row = qList.count > 0 ? Math.min(qList.count - 1, qList.rowFrom(d)) : 0;
+    var another = ver !== qList.ver;
+    qList.reset(count, ver, true);
+    if (another) {
+      qList.headsCarried = false;
+      if (old && groupsOn && count > 0 && old.rows === count) {
+        qList.setHeads(old);
+        qList.headsCarried = true;
+        box.scrollTop = top;
+      } else if (old && box.offsetParent && count > 0) {
+        box.scrollTop = Math.max(0, (Math.min(row, count - 1) + frac) * qList.rowH);
+      }
+    }
+    applyGroups();
+    if (!quiet) qList.draw();
+  }
+
+  /* the headings that belong in the list now: those of its version, when all
+     are here and they fit its rows, and only while they are switched on */
+  function applyGroups() {
+    var g = qGroups, want = null, i;
+    if (groupsOn && st && g.ver === st.qver && g.ver === qList.ver && g.count > 0 &&
+        g.list.length === g.count && g.rows === qList.count) {
+      want = g.list;
+      for (i = 0; i < want.length; i++) {
+        if (!(want[i].start >= 0 && want[i].start < qList.count) || (i > 0 && want[i].start <= want[i - 1].start)) {
+          want = null;
+          break;
+        }
+      }
+    }
+    var pending = groupsOn && !!st && !(g.ver === st.qver && g.count >= 0 && g.list.length === g.count);
+    /* the headings of the version before stay while this one's are on the way */
+    if (!want && qList.headsCarried && pending) return;
+    if (want === qList.heads || (!want && !qList.heads)) return;
+    qList.headsCarried = false;
+    qList.setHeadsKeepingPlace(want);
   }
 
   function queueSeen() {
     if (!st) return;
     showQueueHead();
     var mark = st.qpos + ':' + st.qnext;
-    if (st.qver !== qList.ver || st.qcount !== qList.count) qList.reset(st.qcount, st.qver);
+    var inView = !!qList.box.offsetParent;
+    if (st.qver !== qList.ver || st.qcount !== qList.count) {
+      /* another queue while this one was out of view (an album played from
+         the library): the playing track in view when it is shown again */
+      if (!inView && st.qver !== qList.ver) qJumpDue = true;
+      queueReset(st.qcount, st.qver);
+    }
+    groupsDue();
     if (mark !== qList.mark) {
       qList.mark = mark;
       /* a ticked track that starts to play is no longer ticked */
@@ -1156,8 +1566,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     }
     /* a queue shown for the first time (or made from another playlist): the
        playing track in view */
-    if (qScrolledFor !== st.qname && qList.box.offsetParent && st.qpos >= 0) {
+    if ((qJumpDue || qScrolledFor !== st.qname) && inView && st.qpos >= 0) {
       qScrolledFor = st.qname;
+      qJumpDue = false;
       queueJump();
     }
   }
@@ -1200,7 +1611,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function openPlaylist(n, again) {
     var it = lists[n];
     var top = again && plOpen ? $('pBox').scrollTop : 0;
-    plOpen = { n: n, name: it[0], count: it[1] };
+    /* target: Play now puts its tracks into this playlist */
+    plOpen = { n: n, name: it[0], count: it[1], target: it[4] === 1 };
     $('pTitle').textContent = it[0];
     $('pSub').textContent = tracksText(it[1]) + (it[2] ? '  ·  Auto' : '');
     $('pPlay').disabled = it[1] === 0;
@@ -1208,6 +1620,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     pList.reset(it[1], listsVer + ':' + n);
     $('pBox').scrollTop = top;
     pList.draw();
+    $('pSelBtn').hidden = it[1] === 0;
+    $('pGroupBtn').setAttribute('aria-pressed', groupsOn ? 'true' : 'false');
+    plGroupsDue();
   }
 
   function closePlaylist() {
@@ -1215,9 +1630,111 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     showTab('playlists');
   }
 
+  /* a playlist's track: its place in the playlist, or - under its album's
+     heading - its number and one line, as in the queue; a disc while ticking */
   function listRow(i, r, at) {
-    if (!r) return rowParts(at, i, '', String(i + 1), '', '', 0, '', false);
-    return rowParts(at, i, '', String(i + 1), r.t, r.s, r.sec, '', true);
+    var heads = !!pList.heads, num = heads ? '' : String(i + 1);
+    if (!r) return rowParts(at, i, '', num, '', '', 0, '', false);
+    var cls = heads ? ' one' : '', picking = !!sel && sel.where === 'list';
+    if (heads) num = esc(r.no || '');
+    if (picking) {
+      num = tickHtml(selOn(i));
+      if (selOn(i)) cls += ' picked';
+    }
+    return rowParts(at, i, cls, num, r.t, heads ? r.u : r.s, r.sec, '', true);
+  }
+
+  function listHead(k, at) {
+    var s = albumSpan(pList, k), picking = !!sel && sel.where === 'list';
+    return albumHeadHtml(pList, k, at, tracksText(s.end - s.start), picking, picking && keysTicked(listAlbumRows(k)));
+  }
+
+  function listAlbumRows(k) {
+    var s = albumSpan(pList, k), rows = [];
+    for (var i = s.start; i < s.end; i++) rows.push(i);
+    return rows;
+  }
+
+  /* a heading tapped: the playlist played from the album's first track;
+     while ticking, its tracks ticked */
+  function listHeadTap(k, g) {
+    if (sel && sel.where === 'list') { tickKeys(listAlbumRows(k)); return; }
+    openSheet(g.album || 'Unknown album', g.artist, [{ label: 'Play from this album', run: function () { playFrom(g.start); } }]);
+  }
+
+  /* ---- the albums of a playlist: as in the queue, the same switch ----
+     Asked for once per playlist and version of the list of playlists, in
+     pieces taken in any order; shown when all are here and fit the rows. */
+  var pGroups = { key: null, list: [], count: -1, rows: -1, pieces: {}, asked: {}, timer: 0 };
+
+  function plGroupsKey() { return plOpen ? listsVer + ':' + plOpen.n : null; }
+
+  function plGroupsDue() {
+    if (!groupsOn || !plOpen || !(pList.count > 0) || !pList.box.offsetParent) return;
+    var key = plGroupsKey(), g = pGroups;
+    if (g.key !== key) {
+      clearTimeout(g.timer);
+      pGroups = g = { key: key, list: [], count: -1, rows: -1, pieces: {}, asked: {}, timer: 0 };
+    } else if (g.count >= 0 && g.list.length === g.count) {
+      applyPlGroups();
+      return;
+    }
+    var now = Date.now(), out = 0, from, last = g.count < 0 ? 0 : g.count - 1;
+    for (from = 0; from <= last && out < GROUPS_AHEAD; from += GROUPS_PAGE) {
+      if (g.pieces[from]) continue;
+      if (!(g.asked[from] > now - 3000)) {
+        g.asked[from] = now;
+        send('pgroups ' + listsVer + ' ' + plOpen.n + ' ' + from);
+      }
+      out++;
+    }
+    clearTimeout(g.timer);
+    g.timer = setTimeout(plGroupsDue, 3200);
+  }
+
+  function plGroupsMessage(m) {
+    var g = pGroups, from, all = [];
+    if (m.gone || m.ver + ':' + m.n !== g.key || g.key !== plGroupsKey()) return;
+    if (!Array.isArray(m.groups) || m.from % GROUPS_PAGE !== 0 || g.pieces[m.from]) return;
+    if (g.count >= 0 && m.count !== g.count) return;
+    g.count = m.count;
+    g.rows = m.rows;
+    g.pieces[m.from] = m.groups;
+    for (from = 0; from < g.count; from += GROUPS_PAGE) {
+      if (!g.pieces[from]) { plGroupsDue(); return; }
+    }
+    clearTimeout(g.timer);
+    for (from = 0; from < g.count; from += GROUPS_PAGE) all = all.concat(g.pieces[from]);
+    g.list = all.slice(0, g.count).map(function (a) { return { start: a[0], album: a[1], artist: a[2], hash: a[3] }; });
+    g.pieces = {};
+    applyPlGroups();
+  }
+
+  function applyPlGroups() {
+    var g = pGroups, want = null, i;
+    if (groupsOn && g.key === plGroupsKey() && pList.ver === g.key && g.count > 0 && g.list.length === g.count &&
+        g.rows === pList.count) {
+      want = g.list;
+      for (i = 0; i < want.length; i++) {
+        if (!(want[i].start >= 0 && want[i].start < pList.count) || (i > 0 && want[i].start <= want[i - 1].start)) {
+          want = null;
+          break;
+        }
+      }
+    }
+    if (want !== pList.heads && (want || pList.heads)) pList.setHeadsKeepingPlace(want);
+  }
+
+  /* the one switch of the album headings, for the queue and the playlists */
+  function toggleGroups() {
+    groupsOn = !groupsOn;
+    keep('qgroups', groupsOn ? '1' : '0');
+    showQueueHead();
+    $('pGroupBtn').setAttribute('aria-pressed', groupsOn ? 'true' : 'false');
+    groupsDue();
+    applyGroups();
+    plGroupsDue();
+    applyPlGroups();
   }
 
   function playFrom(i) {
@@ -1291,6 +1808,11 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     var html = '', i;
     if (lib.q) {
       html = '<button type="button" data-up="1">Library</button><i>›</i><span>Search: ' + esc(lib.q) + '</span>';
+      /* what was found: the tracks, and the albums they are in */
+      if (!viewTiles() && bList && bList.count > 0) {
+        html += '<i>·</i><span>' + tracksText(bList.count) +
+          (bList.heads ? ' in ' + bList.heads.length + (bList.heads.length === 1 ? ' album' : ' albums') : '') + '</span>';
+      }
     } else if (lib.path.length === 0) {
       html = '<span>' + (viewTiles() ? 'All albums' : 'Library') + '</span>';
     } else {
@@ -1387,7 +1909,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     } else {
       l.cols = 1;
       l.cellW = 0;
-      l.rowH = lib.q ? ROW_H : 52;
+      /* a search's tracks under their albums' headings have one line */
+      l.rowH = l.heads ? 42 : (lib.q ? ROW_H : 52);
     }
   }
 
@@ -1401,6 +1924,14 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
         '</span><span class="t1">' + esc(r.t) + '</span><span class="t2">' + esc(r.s) + '</span></button>';
     }
     if (!r) return rowParts(at, i, '', '', '', '', 0, '', false);
+    /* a search's track under its album's heading: its number and one line,
+       its artist where the heading names another one */
+    if (bList.heads) {
+      return '<div class="row librow one' + (on ? ' picked' : '') + '"' + at + ' role="listitem">' +
+        '<button type="button" class="rowmain" data-i="' + i + '"><span class="num">' + (picking ? tickHtml(on) : esc(r.no || '')) +
+        '</span><span class="txt"><span class="t1">' + esc(r.t) + '</span>' +
+        (r.u ? '<span class="t2">' + esc(r.u) + '</span>' : '') + '</span></button></div>';
+    }
     var icon = '<svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (KIND_ICONS[r.kind] || KIND_ICONS[5]) + '"/></svg>';
     /* selecting: a disc in place of the icon, no way into a level; a group
        (all artists ...) cannot be ticked */
@@ -1466,8 +1997,102 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       : (viewTiles() ? 'No albums here.' : (lib.path.length ? 'Nothing here.' : 'The library is empty.'));
     bList.put(m.from, (m.rows || []).map(function (a) {
       return viewTiles() ? { t: a[0], s: a[1], hash: a[2], n: a[3], found: a[4] }
-        : { kind: a[0], t: a[1], s: a[2], kids: a[3] === 1, n: a[4] };
+        : { kind: a[0], t: a[1], s: a[2], kids: a[3] === 1, n: a[4], u: a[5] || '', no: a[6] || '' };
     }));
+    libGroupsDue();
+  }
+
+  /* ---- the albums of a search in list view: headings as in the queue ----
+     Asked for once per list and version, in pieces taken in any order; shown
+     when all are here and they fit the rows. None (count 0): a plain list. */
+  var lGroups = { key: null, list: [], count: -1, rows: -1, pieces: {}, asked: {}, timer: 0 };
+
+  function libGroupsKey() { return lib.lid + ':' + libView + ':' + lib.ver; }
+
+  function libGroupsDue() {
+    if (!lib.q || viewTiles() || !(bList.count > 0) || !bList.box.offsetParent) return;
+    var key = libGroupsKey(), g = lGroups;
+    if (g.key !== key) {
+      clearTimeout(g.timer);
+      lGroups = g = { key: key, list: [], count: -1, rows: -1, pieces: {}, asked: {}, timer: 0 };
+    } else if (g.count >= 0 && g.list.length === g.count) {
+      /* all here already (the list was shown the other way and back) */
+      applyLibGroups();
+      return;
+    }
+    var now = Date.now(), out = 0, from, last = g.count < 0 ? 0 : g.count - 1;
+    for (from = 0; from <= last && out < GROUPS_AHEAD; from += GROUPS_PAGE) {
+      if (g.pieces[from]) continue;
+      if (!(g.asked[from] > now - 3000)) {
+        g.asked[from] = now;
+        send('lgroups ' + lib.lid + ' ' + libView + ' ' + from);
+      }
+      out++;
+    }
+    clearTimeout(g.timer);
+    g.timer = setTimeout(libGroupsDue, 3200);
+  }
+
+  function libGroupsMessage(m) {
+    var g = lGroups, from, all = [];
+    if (m.gone || m.lid + ':' + m.view + ':' + m.ver !== g.key || g.key !== libGroupsKey()) return;
+    if (!Array.isArray(m.groups) || m.from % GROUPS_PAGE !== 0 || g.pieces[m.from]) return;
+    if (g.count >= 0 && m.count !== g.count) return;
+    g.count = m.count;
+    g.rows = m.rows;
+    g.pieces[m.from] = m.groups;
+    for (from = 0; from < g.count; from += GROUPS_PAGE) {
+      if (!g.pieces[from]) { libGroupsDue(); return; }
+    }
+    clearTimeout(g.timer);
+    for (from = 0; from < g.count; from += GROUPS_PAGE) all = all.concat(g.pieces[from]);
+    g.list = all.slice(0, g.count).map(function (a) { return { start: a[0], album: a[1], artist: a[2], hash: a[3] }; });
+    g.pieces = {};
+    applyLibGroups();
+  }
+
+  function applyLibGroups() {
+    var g = lGroups, want = null, i;
+    if (g.key === libGroupsKey() && bList.ver === g.key && g.count > 0 && g.list.length === g.count && g.rows === bList.count) {
+      want = g.list;
+      for (i = 0; i < want.length; i++) {
+        if (!(want[i].start >= 0 && want[i].start < bList.count) || (i > 0 && want[i].start <= want[i - 1].start)) {
+          want = null;
+          break;
+        }
+      }
+    }
+    if (want !== bList.heads && (want || bList.heads)) bList.setHeadsKeepingPlace(want);
+    /* the count line names the albums */
+    showLibHead();
+  }
+
+  function libHead(k, at) {
+    var s = albumSpan(bList, k), picking = !!sel && sel.where === 'lib';
+    return albumHeadHtml(bList, k, at, (s.end - s.start) + ' found', picking, picking && keysTicked(libAlbumRows(k)));
+  }
+
+  /* the rows of album k of the search (they are its keys while ticking) */
+  function libAlbumRows(k) {
+    var s = albumSpan(bList, k), rows = [];
+    for (var i = s.start; i < s.end; i++) rows.push(i);
+    return rows;
+  }
+
+  /* a heading tapped: what a track offers, for the album's tracks found;
+     while ticking, its tracks ticked */
+  function libHeadTap(k, g) {
+    var rows = libAlbumRows(k);
+    if (sel && sel.where === 'lib') { tickKeys(rows); return; }
+    if (rows.length > SEL_MAX) { showNote('At most ' + SEL_MAX + ' at once.'); return; }
+    var at = lib.lid + ' ' + libView + ' ' + lib.ver + ' ' + rows.join(' ');
+    var buttons = [{ label: 'Play now', run: function () {
+      send('lsel 0 ' + at);
+      if (layout !== 'wide') showTab('now');
+    } }];
+    if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { send('lsel 1 ' + at); } });
+    if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { send('lsel 2 ' + at); } });
+    openSheet(g.album || 'Unknown album', (g.artist ? g.artist + '  ·  ' : '') + tracksText(rows.length) + ' found', buttons);
   }
 
   /* a text of at most so many bytes as Aulumic takes, cut between two
@@ -1609,18 +2234,23 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
 
   /* the list a selection belongs to */
   function selKey(where) {
-    return where === 'lib' ? lib.lid + ':' + libView + ':' + lib.ver : String(st ? st.qver : '');
+    if (where === 'lib') return lib.lid + ':' + libView + ':' + lib.ver;
+    if (where === 'list') return plOpen ? listsVer + ':' + plOpen.n : '';
+    return String(st ? st.qver : '');
   }
 
   /* the rows drawn again; a row that had the keyboard's focus keeps it */
   function redrawKeepingFocus(l) {
     if (!l) return;
-    var a = document.activeElement, i = null;
-    if (a && l.space.contains(a)) i = a.getAttribute('data-i');
+    var a = document.activeElement, i = null, attr = 'data-i';
+    if (a && l.space.contains(a)) {
+      i = a.getAttribute('data-i');
+      if (i === null && a.getAttribute('data-h') !== null) { attr = 'data-h'; i = a.getAttribute('data-h'); }
+    }
     l.key = '';
     l.draw();
     if (i !== null) {
-      var b = l.space.querySelector('[data-i="' + i + '"]');
+      var b = l.space.querySelector('[' + attr + '="' + i + '"]');
       if (b) b.focus({ preventScroll: true });
     }
   }
@@ -1630,6 +2260,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function selTotal() {
     if (!sel) return 0;
     if (sel.where === 'lib') return bList ? bList.count : 0;
+    if (sel.where === 'list') return pList ? pList.count : 0;
     return st ? Math.max(0, st.qcount - (st.qpos >= 0 ? 1 : 0)) : 0;
   }
 
@@ -1641,7 +2272,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function selOn(key) { return !!sel && (sel.all ? !sel.out[key] : !!sel.picked[key]); }
 
   function showSel() {
-    var onLib = !!sel && sel.where === 'lib', onQ = !!sel && sel.where === 'queue';
+    var onLib = !!sel && sel.where === 'lib', onQ = !!sel && sel.where === 'queue', onP = !!sel && sel.where === 'list';
     var n = selCount(), total = selTotal(), text = '';
     if (sel) {
       if (n === 0) text = 'None';
@@ -1655,19 +2286,24 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     var every = !!sel && total > 0 && n === total;
     $('bSelBtn').setAttribute('aria-pressed', onLib ? 'true' : 'false');
     $('qSelBtn').setAttribute('aria-pressed', onQ ? 'true' : 'false');
+    $('pSelBtn').setAttribute('aria-pressed', onP ? 'true' : 'false');
     $('bSelBar').hidden = !onLib;
     $('qSelBar').hidden = !onQ;
+    $('pSelBar').hidden = !onP;
     $('bSelCount').innerHTML = onLib ? text : '';
     $('qSelCount').innerHTML = onQ ? text : '';
+    $('pSelCount').innerHTML = onP ? text : '';
     $('bSelGo').disabled = !onLib || n === 0;
     $('qSelGo').disabled = !onQ || n === 0;
-    ['bSelAll', 'qSelAll'].forEach(function (id) {
+    $('pSelGo').disabled = !onP || n === 0;
+    ['bSelAll', 'qSelAll', 'pSelAll'].forEach(function (id) {
       $(id).textContent = every ? 'None' : 'All';
       $(id).setAttribute('aria-label', every ? 'Select none' : 'Select all');
       $(id).disabled = total === 0;
     });
     redrawKeepingFocus(bList);
     redrawKeepingFocus(qList);
+    redrawKeepingFocus(pList);
   }
 
   /* picked: the rows ticked one by one (n of them). all: every row of the
@@ -1701,7 +2337,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function checkSel() {
     if (!sel) return;
     if (sel.where === 'queue' && (!st || st.qauto || st.qcount === 0)) endSel();
-    else if (sel.where === 'lib' && $('bv').hidden || sel.where === 'queue' && $('qv').hidden) endSel();
+    else if (sel.where === 'lib' && $('bv').hidden || sel.where === 'queue' && $('qv').hidden ||
+      sel.where === 'list' && $('pv').hidden) endSel();
     else if (selKey(sel.where) !== sel.key) endSel(selCount() > 0 ? 'The list changed. Select again.' : '');
   }
 
@@ -1773,6 +2410,30 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     openSheet(count + ' selected', sub, buttons);
   }
 
+  /* the ticked tracks of a playlist: played now, next or added; the playlist
+     itself stays as it is */
+  function selListSheet() {
+    var count = selCount();
+    if (!sel || sel.where !== 'list' || count === 0 || !plOpen) return;
+    var rows = selPicked(), word = sel.all ? 'pall ' : 'psel ';
+    var at = listsVer + ' ' + plOpen.n + (rows.length ? ' ' + rows.join(' ') : '');
+    function go(what) {
+      send(word + what + ' ' + at);
+      selDone($('pSelBtn'));
+    }
+    /* never Play now in the playlist that Play now fills: it would replace
+       the playlist by the selection made in it */
+    var buttons = [];
+    if (!plOpen.target) buttons.push({ label: 'Play now', run: function () {
+      go(0);
+      if (layout !== 'wide') showTab('now');
+    } });
+    if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { go(1); } });
+    if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { go(2); } });
+    if (!buttons.length) { showNote('Nothing can be done with a selection here now.'); return; }
+    openSheet(tracksText(count) + ' selected', plOpen.name, buttons);
+  }
+
   /* the ticked tracks of the queue leave the playlist that plays */
   function selQueueSheet() {
     var count = selCount();
@@ -1831,12 +2492,13 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   }
 
   function listTap(i, r) {
+    if (sel && sel.where === 'list') { pick(i, true, ''); return; }
     openSheet(r.t, r.s, [{ label: 'Play from this track', run: function () { playFrom(i); } }]);
   }
 
   function takeRows(rows, withId) {
     return (rows || []).map(function (a) {
-      return withId ? { id: a[0], t: a[1], s: a[2], sec: a[3] } : { t: a[0], s: a[1], sec: a[2] };
+      return withId ? { id: a[0], t: a[1], s: a[2], sec: a[3], u: a[4] || '', no: a[5] || '' } : { t: a[0], s: a[1], sec: a[2], u: a[3] || '', no: a[4] || '' };
     });
   }
 
@@ -1847,8 +2509,12 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       showNote(m.text || '');
     } else if (m.t === 'queue') {
       if (st && m.ver !== st.qver) return;       /* rows of a queue that is no longer the one */
-      if (m.ver !== qList.ver || m.count !== qList.count) qList.reset(m.count, m.ver, true);
+      if (m.ver !== qList.ver || m.count !== qList.count) queueReset(m.count, m.ver, true);
       qList.put(m.from, takeRows(m.rows, true));
+    } else if (m.t === 'lgroups') {
+      libGroupsMessage(m);
+    } else if (m.t === 'qgroups') {
+      groupsMessage(m);
     } else if (m.t === 'lists') {
       showLists(m);
     } else if (m.t === 'pl') {
@@ -1858,6 +2524,10 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       $('pSub').textContent = tracksText(m.count) + (m.sec > 0 ? '  ·  ' + totalText(m.sec) : '') + (m.auto ? '  ·  Auto' : '');
       if (m.count !== pList.count) pList.reset(m.count, pList.ver, true);
       pList.put(m.from, takeRows(m.rows, false));
+      $('pSelBtn').hidden = m.count === 0;
+      plGroupsDue();
+    } else if (m.t === 'pgroups') {
+      plGroupsMessage(m);
     }
   }
 
@@ -1963,6 +2633,49 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('volText').textContent = t;
   }
 
+  /* The volume by pointer: a press on the knob (or within a finger's width
+     of it) drags it from where it is - it never jumps to the finger; a press
+     beside it is one step towards that side. */
+  var VOL_STEP = 2;           /* per cent */
+  var VOL_THUMB = 16;         /* the width of the browser's knob */
+  var VOL_REACH = 24;         /* how far from the knob's middle a press takes it */
+  function watchVolume(wrap, input) {
+    var drag = null;
+    function geometry() {
+      var r = input.getBoundingClientRect(), track = Math.max(1, r.width - VOL_THUMB);
+      var lo = +input.min, hi = +input.max;
+      return { left: r.left, track: track, span: hi - lo, lo: lo, hi: hi,
+        knob: r.left + VOL_THUMB / 2 + track * (+input.value - lo) / (hi - lo) };
+    }
+    wrap.addEventListener('pointerdown', function (e) {
+      if (input.disabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      var g = geometry();
+      e.preventDefault();
+      if (Math.abs(e.clientX - g.knob) <= VOL_REACH) {
+        drag = { id: e.pointerId, x: e.clientX, v: +input.value, g: g };
+        try { wrap.setPointerCapture(e.pointerId); } catch (err) { /* nothing to hold */ }
+        return;
+      }
+      input.value = Math.max(g.lo, Math.min(g.hi, +input.value + (e.clientX > g.knob ? VOL_STEP : -VOL_STEP)));
+      volSent = 0;
+      sendVol();
+    });
+    wrap.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var v = drag.v + (e.clientX - drag.x) / drag.g.track * drag.g.span;
+      input.value = Math.round(Math.max(drag.g.lo, Math.min(drag.g.hi, v)));
+      sendVol();
+    });
+    function end(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      volSent = 0;
+      sendVol();
+    }
+    wrap.addEventListener('pointerup', end);
+    wrap.addEventListener('pointercancel', end);
+  }
+
   function sendVol() {
     var now = Date.now();
     volHold = now + 700;
@@ -2009,15 +2722,17 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       stAt = Date.now();
     });
 
+    /* the keyboard still moves the slider itself */
     $('vol').addEventListener('input', sendVol);
     $('vol').addEventListener('change', function () {
       volSent = 0;
       sendVol();
     });
-    $('vol').addEventListener('wheel', function (e) {
-      if (this.disabled) return;
+    watchVolume($('volWrap'), $('vol'));
+    $('volWrap').addEventListener('wheel', function (e) {
+      if ($('vol').disabled) return;
       e.preventDefault();
-      this.value = +this.value + (e.deltaY < 0 ? 2 : -2);
+      $('vol').value = +$('vol').value + (e.deltaY < 0 ? VOL_STEP : -VOL_STEP);
       volSent = 0;
       sendVol();
     }, { passive: false });
@@ -2037,9 +2752,25 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     });
 
     qList = new VList($('qBox'), $('qSpace'), function (from) { send('queue ' + from); }, queueRow, queueTap);
+    /* rows of two lines; under album headings a track has one line */
+    qList.flatHeight = 52;
+    qList.headHeight = 42;
+    qList.headH = 56;
+    qList.rowH = 52;
+    qList.headHtml = queueHead;
+    qList.onHead = queueHeadTap;
+    $('qGroupBtn').addEventListener('click', toggleGroups);
+    $('pGroupBtn').addEventListener('click', toggleGroups);
     pList = new VList($('pBox'), $('pSpace'), function (from) {
       if (plOpen) send('pl ' + listsVer + ' ' + plOpen.n + ' ' + from);
     }, listRow, listTap);
+    /* as the queue: rows of two lines; under album headings a track has one */
+    pList.flatHeight = 52;
+    pList.headHeight = 42;
+    pList.headH = 56;
+    pList.rowH = 52;
+    pList.headHtml = listHead;
+    pList.onHead = listHeadTap;
     $('qGo').addEventListener('click', function () { showTab('playlists'); });
     $('lvBox').addEventListener('click', function (e) {
       var r = e.target.closest ? e.target.closest('.row') : null;
@@ -2051,6 +2782,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (lib.lid) send('lrows ' + lib.lid + ' ' + libView + ' ' + from);
     }, libRow, libTap);
     bList.measure = libMeasure;
+    bList.headH = 56;
+    bList.headHtml = libHead;
+    bList.onHead = libHeadTap;
     bList.onMore = libSheet;
     var w0 = parseInt(keep('tilew'), 10);
     if (w0 >= TILE_MIN_W && w0 <= 2000) tileW = w0;
@@ -2134,7 +2868,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('sheetBg').addEventListener('click', closeSheet);
     $('sheetCancel').addEventListener('click', closeSheet);
     /* Select: on and off; Cancel ends it, the bar's button acts on the rows */
-    [['b', 'lib'], ['q', 'queue']].forEach(function (p) {
+    [['b', 'lib'], ['q', 'queue'], ['p', 'list']].forEach(function (p) {
       $(p[0] + 'SelBtn').addEventListener('click', function () {
         if (sel && sel.where === p[1]) endSel(); else startSel(p[1]);
       });
@@ -2143,6 +2877,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('qJump').addEventListener('click', queueJump);
     $('bSelAll').addEventListener('click', selAllOrNone);
     $('qSelAll').addEventListener('click', selAllOrNone);
+    $('pSelAll').addEventListener('click', selAllOrNone);
+    $('pSelGo').addEventListener('click', selListSheet);
     /* one level up; out of a search, to the top */
     $('bUp').addEventListener('click', function () {
       if (!lib.lid || !(lib.q || lib.path.length > 0)) return;
@@ -2166,7 +2902,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       }
       /* Escape ends a selection, as its Cancel does */
       if (sel && e.key === 'Escape') {
-        selDone($(sel.where === 'lib' ? 'bSelBtn' : 'qSelBtn'));
+        selDone($({ lib: 'bSelBtn', queue: 'qSelBtn', list: 'pSelBtn' }[sel.where]));
         e.preventDefault();
         return;
       }

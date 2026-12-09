@@ -129,6 +129,17 @@ type
     procedure OneCommandAddsNoMoreThanItsLimit;
     procedure TheEntriesThatLeaveWithQueueItems;
     procedure ATrackInTwoRowsGoesInOnce;
+    procedure TheQueueHasItsAlbums;
+    procedure AQueueOfSingleTracksHasNoAlbums;
+    procedure TheAlbumsGoOutInPieces;
+    procedure ATrackUnderAHeadingHasItsNumber;
+    procedure TheSameQueueIsKnownAgain;
+    procedure AFoundListIsOrderedByAlbum;
+    procedure AnAlbumWithoutANameShowsItsFolder;
+    procedure TheAlbumsOfAFoundListGoOut;
+    procedure APlaylistHasItsAlbums;
+    procedure RowsOfAPlaylistAreChosen;
+    procedure PlayNowNeverReplacesThePlaylistChosenFrom;
   end;
 
 implementation
@@ -1236,6 +1247,427 @@ begin
     Result[I].Seconds := I;
     Result[I].Path := 'C:\never\sent\' + IntToStr(I) + '.flac';
   end;
+end;
+
+{ rows of albums: ASizes tracks each, album I by "Artist I" }
+function AlbumRows(const ASizes: array of Integer): TRemoteRows;
+var
+  A, I, N: Integer;
+begin
+  Result := nil;
+  N := 0;
+  for A := 0 to High(ASizes) do
+    for I := 1 to ASizes[A] do
+    begin
+      SetLength(Result, N + 1);
+      Result[N] := Default(TRemoteRow);
+      Result[N].Id := N + 1;
+      Result[N].Title := 'T' + IntToStr(N);
+      Result[N].Artist := 'Artist ' + IntToStr(A);
+      Result[N].AlbumArtist := 'Artist ' + IntToStr(A);
+      Result[N].Album := 'Album ' + IntToStr(A);
+      Result[N].Sub := RemoteSubText(Result[N].Artist, Result[N].Album);
+      Result[N].AlbumKey := 'key' + IntToStr(A);
+      Result[N].Hash := 'unknown_album';
+      Inc(N);
+    end;
+end;
+
+procedure TTestRemoteLists.TheQueueHasItsAlbums;
+var
+  R: TRemoteRows;
+  G: TRemoteGroups;
+  S: string;
+begin
+  R := AlbumRows([3, 1, 4]);
+  R[5].Artist := 'A guest';                 // one track of the last album by someone else
+  R[4].Hash := '..\..\secret';              // no name of a cover: never sent
+  G := RemoteMarkGroups(R);
+  AssertEquals(3, Length(G));
+  AssertEquals(0, G[0].Start);
+  AssertEquals(3, G[1].Start);
+  AssertEquals(4, G[2].Start);
+  AssertEquals('Album 2', G[2].Album);
+  AssertEquals('Artist 2', G[2].Artist);
+  AssertEquals('unknown_album', G[0].Hash);
+  AssertEquals('', G[2].Hash);
+  { under a heading a row names its artist only when the heading does not }
+  AssertEquals('', R[0].Under);
+  AssertEquals('', R[4].Under);
+  AssertEquals('A guest', R[5].Under);
+  S := RemoteQueueJson(1, 0, R);
+  AssertTrue(Pos('[1,"T0",' + JsonStr(R[0].Sub) + ',0,"","01"]', S) > 0);
+  AssertTrue(Pos('[6,"T5",' + JsonStr(R[5].Sub) + ',0,"A guest","02"]', S) > 0);
+  { the same album again later is a group of its own }
+  R := AlbumRows([2, 2, 2]);
+  R[4].AlbumKey := 'key0';
+  R[5].AlbumKey := 'key0';
+  AssertEquals(3, Length(RemoteMarkGroups(R)));
+  { a row without an album key never joins its neighbour }
+  R := AlbumRows([6, 6]);
+  R[1].AlbumKey := '';
+  R[2].AlbumKey := '';
+  G := RemoteMarkGroups(R);
+  AssertEquals(5, Length(G));
+  AssertEquals(2, G[2].Start);
+  { no album artist: the artist all tracks share, else none - and then every
+    row names its own }
+  R := AlbumRows([3]);
+  R[0].AlbumArtist := ''; R[1].AlbumArtist := ''; R[2].AlbumArtist := '';
+  G := RemoteMarkGroups(R);
+  AssertEquals('Artist 0', G[0].Artist);
+  R[1].Artist := 'Another';
+  G := RemoteMarkGroups(R);
+  AssertEquals('', G[0].Artist);
+  AssertEquals('Artist 0', R[0].Under);
+  AssertEquals('Another', R[1].Under);
+end;
+
+procedure TTestRemoteLists.AQueueOfSingleTracksHasNoAlbums;
+var
+  R: TRemoteRows;
+begin
+  R := nil;
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  { more headings than half the tracks: a flat list }
+  R := AlbumRows([1, 1, 1, 2]);
+  R[4].Artist := 'A guest';
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  AssertEquals('', R[4].Under);
+  R := AlbumRows([1]);
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  { exactly two tracks to a heading still has them }
+  R := AlbumRows([1, 3]);
+  AssertEquals(2, Length(RemoteMarkGroups(R)));
+  { a mark of an earlier grouping does not stay }
+  R := AlbumRows([2, 2]);
+  R[1].Artist := 'A guest';
+  RemoteMarkGroups(R);
+  AssertEquals('A guest', R[1].Under);
+  R[1].AlbumKey := '';
+  R[2].AlbumKey := 'x';
+  R[3].AlbumKey := 'y';
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  AssertEquals('', R[1].Under);
+end;
+
+procedure TTestRemoteLists.TheAlbumsGoOutInPieces;
+var
+  Sizes: array of Integer;
+  R: TRemoteRows;
+  G: TRemoteGroups;
+  S: string;
+  I: Integer;
+  C: TRemoteCommand;
+begin
+  R := AlbumRows([2, 3]);
+  G := RemoteMarkGroups(R);
+  AssertEquals('{"t":"qgroups","ver":7,"from":0,"count":2,"rows":5,"groups":[[0,"Album 0","Artist 0","unknown_album"],'
+    + '[2,"Album 1","Artist 1","unknown_album"]]}', RemoteGroupsJson(7, 0, 5, G));
+  AssertEquals('{"t":"qgroups","ver":7,"from":0,"count":0,"rows":4,"groups":[]}', RemoteGroupsJson(7, 0, 4, nil));
+  Sizes := nil;
+  SetLength(Sizes, REMOTE_GROUPS_PAGE + 20);
+  for I := 0 to High(Sizes) do Sizes[I] := 2;
+  R := AlbumRows(Sizes);
+  R[0].Album := 'Concerto "Tide"\</script>';
+  G := RemoteMarkGroups(R);
+  AssertEquals(REMOTE_GROUPS_PAGE + 20, Length(G));
+  S := RemoteGroupsJson(3, 0, Length(R), G);
+  AssertTrue(Pos('"count":' + IntToStr(REMOTE_GROUPS_PAGE + 20) + ',', S) > 0);
+  AssertTrue(Pos(JsonStr(R[0].Album), S) > 0);
+  AssertTrue(Pos('"Album ' + IntToStr(REMOTE_GROUPS_PAGE - 1) + '"', S) > 0);
+  AssertEquals(0, Pos('"Album ' + IntToStr(REMOTE_GROUPS_PAGE) + '"', S));
+  S := RemoteGroupsJson(3, REMOTE_GROUPS_PAGE, Length(R), G);
+  AssertTrue(Pos('"from":' + IntToStr(REMOTE_GROUPS_PAGE) + ',', S) > 0);
+  AssertTrue(Pos('[[' + IntToStr(REMOTE_GROUPS_PAGE * 2) + ',"Album ' + IntToStr(REMOTE_GROUPS_PAGE) + '"', S) > 0);
+  AssertTrue(Pos('"groups":[]', RemoteGroupsJson(3, REMOTE_GROUPS_PAGE * 5, Length(R), G)) > 0);
+  AssertTrue(Pos('"from":0,', RemoteGroupsJson(3, -9, Length(R), G)) > 0);
+  { the question }
+  AssertTrue(ParseRemoteCommand('qgroups 0', C));
+  AssertTrue(C.Kind = rcQueueGroups);
+  AssertTrue(ParseRemoteCommand('qgroups 1500', C));
+  AssertEquals(1500, C.Value);
+  AssertFalse(ParseRemoteCommand('qgroups', C));
+  AssertFalse(ParseRemoteCommand('qgroups -1', C));
+  AssertFalse(ParseRemoteCommand('qgroups 1 2', C));
+  AssertFalse(ParseRemoteCommand('qgroups 1234567890', C));
+end;
+procedure TTestRemoteLists.ATrackUnderAHeadingHasItsNumber;
+var
+  R: TRemoteRows;
+  S: string;
+begin
+  { the number of the tags, with the disc in front in an album of several
+    discs; a track without one gets its place under the heading }
+  R := AlbumRows([4, 3]);
+  R[0].TrackNum := 3;
+  R[1].TrackNum := 12; R[1].DiscNum := 2;
+  R[2].TrackNum := 104;
+  R[5].TrackNum := 7;
+  AssertEquals(2, Length(RemoteMarkGroups(R)));
+  AssertEquals('03', R[0].No);
+  AssertEquals('2-12', R[1].No);
+  AssertEquals('104', R[2].No);
+  AssertEquals('04', R[3].No);        // no number: the fourth under its heading
+  AssertEquals('01', R[4].No);
+  AssertEquals('07', R[5].No);
+  AssertEquals('03', R[6].No);
+  S := RemoteQueueJson(1, 0, R);
+  AssertTrue(Pos(',0,"","2-12"]', S) > 0);
+  { an album of one disc shows no disc }
+  R := AlbumRows([3]);
+  R[0].TrackNum := 1; R[0].DiscNum := 1;
+  R[1].TrackNum := 2; R[1].DiscNum := 1;
+  R[2].TrackNum := 3; R[2].DiscNum := 1;
+  RemoteMarkGroups(R);
+  AssertEquals('02', R[1].No);
+  R[2].DiscNum := 2;
+  RemoteMarkGroups(R);
+  AssertEquals('1-02', R[1].No);
+  AssertEquals('2-03', R[2].No);
+  { a plain list has no such numbers, and its rows are as short as before }
+  R := AlbumRows([1, 1, 1]);
+  R[0].TrackNum := 5;
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  AssertEquals('', R[0].No);
+  S := RemoteQueueJson(1, 0, R);
+  AssertTrue(Pos('[1,"T0",' + JsonStr(R[0].Sub) + ',0]', S) > 0);
+  { a number of an earlier grouping does not stay }
+  R := AlbumRows([2, 2]);
+  RemoteMarkGroups(R);
+  AssertEquals('02', R[1].No);
+  R[0].AlbumKey := ''; R[1].AlbumKey := ''; R[2].AlbumKey := 'x';
+  AssertEquals(0, Length(RemoteMarkGroups(R)));
+  AssertEquals('', R[1].No);
+end;
+procedure TTestRemoteLists.TheSameQueueIsKnownAgain;
+var
+  R: TRemoteRows;
+  Ids: array of Integer;
+  Paths: array of string;
+  I: Integer;
+begin
+  R := Rows(5);
+  Ids := nil;
+  Paths := nil;
+  SetLength(Ids, 5);
+  SetLength(Paths, 5);
+  for I := 0 to 4 do
+  begin
+    Ids[I] := R[I].Id;
+    Paths[I] := R[I].Path;
+  end;
+  { the play order built again with the same tracks in the same places }
+  AssertTrue(RemoteSameQueue(Ids, Paths, R));
+  { another order (a shuffle) }
+  Ids[1] := R[2].Id; Paths[1] := R[2].Path;
+  Ids[2] := R[1].Id; Paths[2] := R[1].Path;
+  AssertFalse(RemoteSameQueue(Ids, Paths, R));
+  Ids[1] := R[1].Id; Paths[1] := R[1].Path;
+  Ids[2] := R[2].Id; Paths[2] := R[2].Path;
+  AssertTrue(RemoteSameQueue(Ids, Paths, R));
+  { the same file under another entry, another file under the same entry }
+  Ids[3] := 77;
+  AssertFalse(RemoteSameQueue(Ids, Paths, R));
+  Ids[3] := R[3].Id;
+  Paths[3] := 'C:\other.flac';
+  AssertFalse(RemoteSameQueue(Ids, Paths, R));
+  Paths[3] := R[3].Path;
+  { a track more, a track less, lists that do not fit each other }
+  SetLength(Ids, 4);
+  SetLength(Paths, 4);
+  AssertFalse(RemoteSameQueue(Ids, Paths, R));
+  SetLength(Ids, 5);
+  Ids[4] := R[4].Id;
+  AssertFalse(RemoteSameQueue(Ids, Paths, R));
+  SetLength(Paths, 5);
+  Paths[4] := R[4].Path;
+  AssertTrue(RemoteSameQueue(Ids, Paths, R));
+  AssertFalse(RemoteSameQueue(Ids, Paths, nil));
+  AssertTrue(RemoteSameQueue([], [], nil));
+end;
+procedure TTestRemoteLists.AFoundListIsOrderedByAlbum;
+var
+  R, M: TRemoteRows;
+  I: Integer;
+  S: string;
+begin
+  { album 0: T0 (track 2), T1 (track 1); album 1: T2 (3), T3 (disc 2, track 1), T4 (2) }
+  R := AlbumRows([2, 3]);
+  for I := 0 to 4 do R[I].Path := 'p' + IntToStr(I);
+  R[0].TrackNum := 2;
+  R[1].TrackNum := 1;
+  R[2].TrackNum := 3;
+  R[3].TrackNum := 1; R[3].DiscNum := 2;
+  R[4].TrackNum := 2;
+  { as a search finds them: in any order }
+  M := nil;
+  SetLength(M, 5);
+  M[0] := R[4]; M[1] := R[1]; M[2] := R[2]; M[3] := R[0]; M[4] := R[3];
+  RemoteSortFound(M);
+  S := '';
+  for I := 0 to 4 do S := S + M[I].Title + ' ';
+  AssertEquals('T1 T0 T4 T2 T3 ', S);
+  AssertEquals(2, Length(RemoteMarkGroups(M)));
+  { tracks without a number: by their files }
+  R := AlbumRows([3]);
+  R[0].Path := 'c.flac'; R[1].Path := 'a.flac'; R[2].Path := 'b.flac';
+  RemoteSortFound(R);
+  AssertEquals('a.flac', R[0].Path);
+  AssertEquals('c.flac', R[2].Path);
+  { nothing, and one }
+  M := nil;
+  RemoteSortFound(M);
+  AssertEquals(0, Length(M));
+  R := AlbumRows([1]);
+  RemoteSortFound(R);
+  AssertEquals('T0', R[0].Title);
+end;
+
+procedure TTestRemoteLists.AnAlbumWithoutANameShowsItsFolder;
+begin
+  AssertEquals('Real', RemoteAlbumShown('Real', 'C:\Music\Tapes\', 'Unknown Album'));
+  AssertEquals('Tapes', RemoteAlbumShown('', 'C:\Music\Tapes\', 'Unknown Album'));
+  AssertEquals('Tapes', RemoteAlbumShown('  ', 'C:\Music\Tapes', 'Unknown Album'));
+  AssertEquals('Tapes', RemoteAlbumShown('unknown album', 'C:\Music\Tapes\', 'Unknown Album'));
+  AssertEquals('', RemoteAlbumShown('', '', 'Unknown Album'));
+  AssertEquals('', RemoteAlbumShown('', 'C:\', 'Unknown Album'));
+end;
+
+procedure TTestRemoteLists.TheAlbumsOfAFoundListGoOut;
+var
+  R: TRemoteRows;
+  G: TRemoteGroups;
+  L: TRemoteLibRows;
+  S: string;
+  C: TRemoteCommand;
+begin
+  R := AlbumRows([2, 3]);
+  G := RemoteMarkGroups(R);
+  AssertEquals('{"t":"lgroups","lid":12,"view":4,"ver":7,"from":0,"count":2,"rows":5,"groups":[[0,"Album 0","Artist 0","unknown_album"],'
+    + '[2,"Album 1","Artist 1","unknown_album"]]}', RemoteLibGroupsJson(12, 4, 7, 0, 5, G));
+  AssertEquals('{"t":"lgroups","lid":3,"view":0,"ver":1,"from":0,"count":0,"rows":9,"groups":[]}',
+    RemoteLibGroupsJson(3, 0, 1, 0, 9, nil));
+  { a found track brings what it shows under a heading, only when there is something }
+  L := nil;
+  SetLength(L, 2);
+  L[0].Kind := REMOTE_LIB_TRACK; L[0].Caption := 'T'; L[0].Sub := 'S'; L[0].Count := 1;
+  L[1] := L[0];
+  L[1].Under := 'A guest'; L[1].No := '03';
+  S := RemoteLibJson(12, 0, 7, 0, 2, nil, 'tide', L);
+  AssertTrue(Pos('[5,"T","S",0,1],[5,"T","S",0,1,"A guest","03"]', S) > 0);
+  L[1].Under := '';
+  AssertTrue(Pos('[5,"T","S",0,1,"","03"]', RemoteLibJson(12, 0, 7, 0, 2, nil, 'tide', L)) > 0);
+  { the question: the list, the view, the first album }
+  AssertTrue(ParseRemoteCommand('lgroups 12 0 500', C));
+  AssertTrue(C.Kind = rcLibGroups);
+  AssertEquals(12, C.Value);
+  AssertEquals(0, C.Value2);
+  AssertEquals(500, C.Value3);
+  AssertFalse(ParseRemoteCommand('lgroups', C));
+  AssertFalse(ParseRemoteCommand('lgroups 1 2', C));
+  AssertFalse(ParseRemoteCommand('lgroups 1 2 3 4', C));
+  AssertFalse(ParseRemoteCommand('lgroups 1 2 x', C));
+end;
+procedure TTestRemoteLists.APlaylistHasItsAlbums;
+var
+  R: TRemoteRows;
+  G: TRemoteGroups;
+  Item: TRemoteListItem;
+  S: string;
+  C: TRemoteCommand;
+begin
+  R := AlbumRows([2, 3]);
+  R[3].Artist := 'A guest';
+  R[4].TrackNum := 7;
+  G := RemoteMarkGroups(R);
+  AssertEquals('{"t":"pgroups","ver":4,"n":1,"from":0,"count":2,"rows":5,"groups":[[0,"Album 0","Artist 0","unknown_album"],'
+    + '[2,"Album 1","Artist 1","unknown_album"]]}', RemoteListGroupsJson(4, 1, 0, 5, G));
+  AssertEquals('{"t":"pgroups","ver":4,"n":1,"from":0,"count":0,"rows":3,"groups":[]}', RemoteListGroupsJson(4, 1, 0, 3, nil));
+  { a playlist's rows bring what they show under a heading, as the queue's }
+  Item := Default(TRemoteListItem);
+  Item.Name := 'Jazz';
+  S := RemoteListJson(4, 1, 0, Item, 0, R);
+  AssertTrue(Pos('["T0",' + JsonStr(R[0].Sub) + ',0,"","01"]', S) > 0);
+  AssertTrue(Pos('["T3",' + JsonStr(R[3].Sub) + ',0,"A guest","02"]', S) > 0);
+  AssertTrue(Pos('["T4",' + JsonStr(R[4].Sub) + ',0,"","07"]', S) > 0);
+  { the question: the version of the list of playlists, the playlist, the first album }
+  AssertTrue(ParseRemoteCommand('pgroups 4 1 500', C));
+  AssertTrue(C.Kind = rcListGroups);
+  AssertEquals(4, C.Value);
+  AssertEquals(1, C.Value2);
+  AssertEquals(500, C.Value3);
+  AssertFalse(ParseRemoteCommand('pgroups', C));
+  AssertFalse(ParseRemoteCommand('pgroups 4 1', C));
+  AssertFalse(ParseRemoteCommand('pgroups 4 1 2 3', C));
+end;
+
+procedure TTestRemoteLists.RowsOfAPlaylistAreChosen;
+var
+  C: TRemoteCommand;
+  F: TRemoteFlags;
+  S: string;
+  I: Integer;
+begin
+  { several rows: what is done, the version, the playlist, the rows }
+  AssertTrue(ParseRemoteCommand('psel 2 4 1 3 5 8', C));
+  AssertTrue(C.Kind = rcListSome);
+  AssertEquals(REMOTE_SELECT_ADD, C.Value3);
+  AssertEquals(4, C.Value);
+  AssertEquals(1, C.Value2);
+  AssertEquals(3, Length(C.Rows));
+  AssertEquals(8, C.Rows[2]);
+  AssertFalse(RemoteAllBut(C));
+  AssertFalse(ParseRemoteCommand('psel 3 4 1 3', C));        // no such action
+  AssertFalse(ParseRemoteCommand('psel 0 4 1', C));          // no rows
+  AssertFalse(ParseRemoteCommand('psel 0 4 1 5 3', C));      // not rising
+  AssertFalse(ParseRemoteCommand('psel 0 4 1 5 5', C));
+  AssertFalse(ParseRemoteCommand('psel', C));
+  AssertFalse(ParseRemoteCommand('psel 0 4', C));
+  S := 'psel 0 4 1';
+  for I := 1 to REMOTE_SELECT_MAX + 1 do S := S + ' ' + IntToStr(I);
+  AssertFalse(ParseRemoteCommand(S, C));                     // more than the limit
+  { all of a playlist but some rows, or but none }
+  AssertTrue(ParseRemoteCommand('pall 1 4 1', C));
+  AssertTrue(C.Kind = rcListAll);
+  AssertEquals(REMOTE_SELECT_NEXT, C.Value3);
+  AssertEquals(0, Length(C.Rows));
+  AssertTrue(RemoteAllBut(C));
+  AssertTrue(ParseRemoteCommand('pall 0 4 1 2 9', C));
+  AssertEquals(2, Length(C.Rows));
+  AssertFalse(ParseRemoteCommand('pall 0 4', C));
+  { which rows that names }
+  AssertTrue(RemotePickRows(5, [1, 3], False, F));
+  AssertEquals(5, Length(F));
+  AssertTrue(F[1] and F[3] and not F[0] and not F[2] and not F[4]);
+  AssertTrue(RemotePickRows(5, [1, 3], True, F));
+  AssertTrue(F[0] and F[2] and F[4] and not F[1] and not F[3]);
+  AssertTrue(RemotePickRows(3, [], True, F));
+  AssertTrue(F[0] and F[1] and F[2]);
+  AssertFalse(RemotePickRows(5, [1, 5], False, F));          // a row the list has not
+  AssertFalse(RemotePickRows(5, [], False, F));              // nothing named
+  AssertFalse(RemotePickRows(0, [], True, F));               // an empty list
+  AssertFalse(RemotePickRows(3, [0, 1, 2], True, F));        // all but all
+end;
+procedure TTestRemoteLists.PlayNowNeverReplacesThePlaylistChosenFrom;
+var
+  Items: TRemoteListItems;
+begin
+  Items := nil;
+  SetLength(Items, 2);
+  Items[0].Name := 'Default PlayList';
+  Items[0].Count := 12;
+  Items[0].PlayTarget := True;
+  Items[1].Name := 'Jazz';
+  Items[1].Count := 20;
+  { the playlist Play now fills says so; the others are as short as before }
+  AssertEquals('{"t":"lists","ver":4,"items":[["Default PlayList",12,0,0,1],["Jazz",20,0,0]]}', RemoteListsJson(4, Items));
+  { a selection made in it may go next or be added, never be played now }
+  AssertFalse(RemoteSelectionAllowed(Items[0], REMOTE_SELECT_PLAY));
+  AssertTrue(RemoteSelectionAllowed(Items[0], REMOTE_SELECT_NEXT));
+  AssertTrue(RemoteSelectionAllowed(Items[0], REMOTE_SELECT_ADD));
+  AssertTrue(RemoteSelectionAllowed(Items[1], REMOTE_SELECT_PLAY));
+  AssertTrue(RemoteSelectionAllowed(Items[1], REMOTE_SELECT_ADD));
 end;
 
 procedure TTestRemoteLists.TheLineUnderATitle;

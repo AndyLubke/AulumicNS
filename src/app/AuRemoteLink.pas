@@ -76,14 +76,24 @@ type
     rcLibSome, rcQueueRemoveSome,
     { all of a list but some rows: every row of a library list played, put
       behind the playing track or added; every track of the queue taken out }
-    rcLibAll, rcQueueRemoveAll);
+    rcLibAll, rcQueueRemoveAll,
+    { a question: the albums of the queue from a place }
+    rcQueueGroups,
+    { a question: the albums of a found list - the list, the view, the first
+      album }
+    rcLibGroups,
+    { a playlist's tracks: a question for its albums (the version of the list
+      of playlists, the playlist, the first album); several of its rows, or
+      all but some, played, put behind the playing track or added }
+    rcListGroups, rcListSome, rcListAll);
 
   TRemoteNumbers = array of Integer;
 
   TRemoteCommand = record
     Kind: TRemoteCmdKind;
     { rcSeek: 0 .. 1000, rcVolume: 0 .. 1000, rcRate: 0 .. 5;
-      rcQueueRows: the first row; rcQueuePlay / rcQueueRemove: the entry;
+      rcQueueRows: the first row; rcQueueGroups: the first album;
+      rcQueuePlay / rcQueueRemove: the entry;
       rcListRows: the version of the list of playlists, the playlist's place
       in it, the first row; rcListPlay: the same with the track's place }
     Value, Value2, Value3: Integer;
@@ -101,7 +111,10 @@ type
       numbers, each larger than the one before.
       rcLibAll (the numbers of rcLibSome) and rcQueueRemoveAll (the version
       of the queue in Value): Rows are the rows or entries left out, none to
-      REMOTE_SELECT_MAX of them. No other command has rows. }
+      REMOTE_SELECT_MAX of them. rcListSome / rcListAll: what is done, the
+      version of the list of playlists and the playlist in Value3, Value and
+      Value2, the rows (or the rows left out) in Rows. No other command has
+      rows. }
     Rows: TRemoteNumbers;
     Text: string;         // rcLibFind: what is searched for
     Conn: Integer;        // the connection it came on (0: none); answers go there
@@ -218,20 +231,23 @@ const
     'queue', 'lists', 'pl', 'qplay', 'qremove', 'pplay',
     'lopen', 'lrows', 'lup', 'lfind', 'lplay', 'lnext', 'ladd',
     'tone', 'preset', 'rg', 'shuffle', 'repeat', 'stopafter',
-    'lsel', 'qsel', 'lall', 'qall');
+    'lsel', 'qsel', 'lall', 'qall', 'qgroups', 'lgroups',
+    'pgroups', 'psel', 'pall');
   { how many numbers follow the word, and the largest each may be. The two
     commands with rows are read by ParseRows: here they have the numbers in
     front of their rows. }
   CMD_ARGS: array[TRemoteCmdKind] of Integer = (0, 0, 0, 1, 1, 1, 0, 1, 0, 3, 1, 1, 3,
     4, 3, 3, 1, 4, 4, 4,
     1, 2, 1, 1, 1, 1,
-    4, 0, 4, 1);
+    4, 0, 4, 1, 1, 3,
+    3, 3, 3);
   CMD_MAX: array[TRemoteCmdKind] of Integer = (0, 0, 0, REMOTE_SEEK_MAX, REMOTE_VOLUME_MAX,
     REMOTE_RATING_MAX, 0, REMOTE_NUMBER_MAX, 0, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     1, REMOTE_NUMBER_MAX, 2, 2, 2, 1,
+    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX);
   FIND_WORD = 'lfind ';
 
@@ -284,7 +300,8 @@ begin
     begin
       if N < CMD_ARGS[AKind] then
       begin
-        if (AKind in [rcLibSome, rcLibAll]) and (N = 0) then Max := REMOTE_SELECT_ADD else Max := CMD_MAX[AKind];
+        if (AKind in [rcLibSome, rcLibAll, rcListSome, rcListAll]) and (N = 0) then Max := REMOTE_SELECT_ADD
+        else Max := CMD_MAX[AKind];
         if not ParseNumber(Copy(AText, Start, P - Start), Max, V) then Exit;
         Head[N] := V;
       end
@@ -300,7 +317,7 @@ begin
       Start := P + 1;
     end;
   if N < CMD_ARGS[AKind] then Exit;
-  if (Count = 0) and not (AKind in [rcLibAll, rcQueueRemoveAll]) then Exit;
+  if (Count = 0) and not (AKind in [rcLibAll, rcQueueRemoveAll, rcListAll]) then Exit;
   SetLength(Rows, Count);
   ACmd.Kind := AKind;
   if AKind in [rcLibSome, rcLibAll] then
@@ -309,6 +326,13 @@ begin
     ACmd.Value := Head[1];
     ACmd.Value2 := Head[2];
     ACmd.Value4 := Head[3];
+  end
+  else if AKind in [rcListSome, rcListAll] then
+  begin
+    { what is done, the version of the list of playlists, the playlist }
+    ACmd.Value3 := Head[0];
+    ACmd.Value := Head[1];
+    ACmd.Value2 := Head[2];
   end
   else if AKind = rcQueueRemoveAll then
     ACmd.Value := Head[0];
@@ -337,7 +361,7 @@ end;
 
 function RemoteAllBut(const ACmd: TRemoteCommand): Boolean;
 begin
-  Result := ACmd.Kind in [rcLibAll, rcQueueRemoveAll];
+  Result := ACmd.Kind in [rcLibAll, rcQueueRemoveAll, rcListAll];
 end;
 
 function ParseRemoteCommand(const AText: string; out ACmd: TRemoteCommand): Boolean;
@@ -367,7 +391,7 @@ begin
     Exit(True);
   end;
   { several rows: a longer line with its own limits }
-  for K in [rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll] do
+  for K in [rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll] do
     if Copy(AText, 1, Length(CMD_WORDS[K]) + 1) = CMD_WORDS[K] + ' ' then
       Exit(ParseRows(AText, K, ACmd));
   if (AText = '') or (Length(AText) > REMOTE_COMMAND_MAX) then Exit;
@@ -392,7 +416,7 @@ begin
       Found := True;
       Break;
     end;
-  if not Found or (K in [rcLibFind, rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll])
+  if not Found or (K in [rcLibFind, rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll])
     or (N - 1 <> CMD_ARGS[K]) then Exit;
   V[0] := 0; V[1] := 0; V[2] := 0; V[3] := 0;
   for I := 1 to N - 1 do
@@ -616,7 +640,7 @@ begin
           Exit(True);
         end;
     { a list that is scrolled to and fro asks again for what it asked for }
-    if ACmd.Kind in [rcQueueRows, rcLists, rcListRows, rcLibRows] then
+    if ACmd.Kind in [rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcLibRows, rcLibGroups, rcListGroups] then
       for I := 0 to High(FQueue) do
         if (FQueue[I].Kind = ACmd.Kind) and (FQueue[I].Conn = ACmd.Conn) and (FQueue[I].Value = ACmd.Value)
           and (FQueue[I].Value2 = ACmd.Value2) and (FQueue[I].Value3 = ACmd.Value3) then

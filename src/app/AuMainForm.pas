@@ -65,12 +65,14 @@ type
     Name: string;
     Ver, Sec: Integer;
     Rows: TRemoteRows;
+    Groups: TRemoteGroups;
     Used: QWord;
   end;
   TRemoteFoundKept = record
     Key: string;
     Rows: TRemoteLibRows;
     Paths: array of string;
+    Groups: TRemoteGroups;
     Used: QWord;
   end;
 
@@ -187,8 +189,10 @@ type
     { the remote's lists (AuMainForm_remote.inc): each made again when what it
       was made from changed (the signature), its version counted up then }
     FRemoteQSig: string;
+    FRemoteQRest: string;            // its part that is not the play queue itself
     FRemoteQVer, FRemoteQSec: Integer;
     FRemoteQRows: TRemoteRows;       // the queue in its play order
+    FRemoteQGroups: TRemoteGroups;   // ... and its albums (none: a plain list)
     FRemoteLSig: string;
     FRemoteLVer: Integer;            // the list of playlists and their rows
     FRemoteLItems: TRemoteListItems;
@@ -196,6 +200,7 @@ type
     FRemoteRows: TRemoteRows;        // the rows of one playlist ...
     FRemoteRowsName: string;         // ... this one
     FRemoteRowsVer, FRemoteRowsSec: Integer;
+    FRemoteRowsGroups: TRemoteGroups;    // the albums of that playlist's rows (none: a plain list)
     FRemotePlEdits: Integer;         // counts the changes of the shown playlist
     FRemoteHeld: TRemoteCommands;    // commands that wait for an open window to close
     { the remote's library: a library pane that is never shown gives the
@@ -209,6 +214,7 @@ type
     FRemoteTilesKey: string;         // what the hidden pane's tiles were made for
     FRemoteFound: TRemoteLibRows;    // the tracks a search found ...
     FRemoteFoundPaths: array of string;
+    FRemoteFoundGroups: TRemoteGroups;   // ... and their albums (none: a plain list)
     FRemoteFoundKey: string;         // ... this search
     FRemotePresetSig: string;        // the names of the tone presets the devices have ...
     FRemotePresetVer: Integer;       // ... and their version
@@ -325,6 +331,8 @@ type
     function RemoteLibCollect(ALid, AView: Integer; const ARows: array of Integer; AAllBut: Boolean;
       AList: TTrackList; out AName: string): Boolean;
     procedure RemoteLibAction(const ACmd: TRemoteCommand);
+    procedure RemoteListAction(const ACmd: TRemoteCommand);
+    function RemoteTracksAction(AKind: TRemoteCmdKind; AList: TTrackList; const AWhat: string): string;
     function RemoteCanAdd(out ACanNext: Boolean): Boolean;
     procedure RemoteAddTracks(AList: TTrackList; ANext: Boolean);
     function RemotePlayingCount: Integer;

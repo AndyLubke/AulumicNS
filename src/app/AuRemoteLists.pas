@@ -23,6 +23,8 @@ uses
 
 const
   REMOTE_ROWS_PAGE = 100;
+  { the albums of the queue go out in pieces of so many }
+  REMOTE_GROUPS_PAGE = 500;
 
 type
   TRemoteRow = record
@@ -30,14 +32,36 @@ type
     Title, Sub: string;   // Sub: "Artist  ·  Album"
     Seconds: Integer;     // 0: not known
     Path: string;         // the file (never sent)
+    { The queue's albums are made from these (RemoteMarkGroups); none of them
+      is sent with a row. AlbumKey: rows that follow each other with the same
+      key are one album ('' never joins a neighbour); Hash: the name of the
+      album's small cover picture. }
+    Artist, Album, AlbumArtist: string;
+    AlbumKey, Hash: string;
+    { the track's and the disc's number in the tags (0: none; never sent) }
+    TrackNum, DiscNum: Integer;
+    { what the row shows below its title when it is under an album's
+      heading: its artist where the heading names another one, else '' }
+    Under: string;
+    { the number the row shows under an album's heading: the track number of
+      the tags ("03"; "2-03" in an album with several discs), else its place under the heading }
+    No: string;
   end;
   TRemoteRows = array of TRemoteRow;
+
+  { an album of the queue: the row it begins at and what its heading shows }
+  TRemoteGroup = record
+    Start: Integer;
+    Album, Artist, Hash: string;
+  end;
+  TRemoteGroups = array of TRemoteGroup;
 
   TRemoteListItem = record
     Name: string;
     Count: Integer;
     Auto: Boolean;        // an auto-playlist
     Playing: Boolean;     // the queue was made from it
+    PlayTarget: Boolean;  // Play now puts its tracks here, in place of what it holds
   end;
   TRemoteListItems = array of TRemoteListItem;
 
@@ -52,6 +76,9 @@ type
     Count: Integer;         // tracks (0: not counted)
     Found: Integer;
     Hash: string;
+    { a track a search found, under its album's heading: its artist where the
+      heading names another one, and its number (as a row of the queue) }
+    Under, No: string;
   end;
   TRemoteLibRows = array of TRemoteLibRow;
   TRemoteNames = array of string;
@@ -118,8 +145,41 @@ function RemoteSubText(const AArtist, AAlbum: string): string;
 function RemoteRowsSeconds(const ARows: TRemoteRows): Integer;
 { the queue's rows from AFrom on }
 function RemoteQueueJson(AVersion, AFrom: Integer; const ARows: TRemoteRows): string;
+{ The albums of the queue: rows that follow each other and belong to one
+  album are a group, and each row's Under is set for its place in one. No
+  groups (and no Under) when there would be more headings than half the rows:
+  a queue of single tracks is a plain list. }
+function RemoteMarkGroups(var ARows: TRemoteRows): TRemoteGroups;
+{ The queue as it is now (the entry and the file of each track, in the play
+  order) against the rows it was sent as: True when it holds the same tracks
+  in the same places. }
+function RemoteSameQueue(const AIds: array of Integer; const APaths: array of string;
+  const ARows: TRemoteRows): Boolean;
+{ The tracks a search found, put in order: album by album (by AlbumKey, so by
+  album artist and album), inside an album by disc, track number and file. }
+procedure RemoteSortFound(var ARows: TRemoteRows);
+{ What an album's heading shows as its name: the album, or - for files without
+  one (AUnknown is the library's word for that) - the name of their folder. }
+function RemoteAlbumShown(const AAlbum, AFolder, AUnknown: string): string;
+{ the albums of a found list from group AFrom on; ARowCount: its rows }
+function RemoteLibGroupsJson(ALid, AView, AVersion, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+{ the albums of the playlist at place AList (of the list of version AVersion)
+  from group AFrom on; ARowCount: its rows }
+function RemoteListGroupsJson(AVersion, AList, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+{ Which of a list's ACount rows a command names: the rows of ARows, or - with
+  AAllBut - every row but those. False when a row is not in the list or
+  nothing is left to act on. }
+function RemotePickRows(ACount: Integer; const ARows: array of Integer; AAllBut: Boolean;
+  out APicked: TRemoteFlags): Boolean;
+{ the queue's albums from group AFrom on; ARowCount: the rows of the queue }
+function RemoteGroupsJson(AVersion, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
 { the playlists, then the auto-playlists }
 function RemoteListsJson(AVersion: Integer; const AItems: TRemoteListItems): string;
+{ What may be done with a selection made in a playlist (AWhat: one of
+  REMOTE_SELECT_* of AuRemoteLink - play 0, next 1, add 2): everything, but
+  never Play now in the playlist that Play now fills - it would replace the
+  playlist by the selection. }
+function RemoteSelectionAllowed(const AItem: TRemoteListItem; AWhat: Integer): Boolean;
 { the rows of the playlist at place AList of the list of version AVersion }
 function RemoteListJson(AVersion, AList, AFrom: Integer; const AItem: TRemoteListItem;
   ASeconds: Integer; const ARows: TRemoteRows): string;
@@ -164,7 +224,13 @@ begin
   begin
     S := '[';
     if AWithId then S := S + IntToStr(ARows[I].Id) + ',';
-    S := S + JsonStr(ARows[I].Title) + ',' + JsonStr(ARows[I].Sub) + ',' + IntToStr(ARows[I].Seconds) + ']';
+    S := S + JsonStr(ARows[I].Title) + ',' + JsonStr(ARows[I].Sub) + ',' + IntToStr(ARows[I].Seconds);
+    if (ARows[I].Under <> '') or (ARows[I].No <> '') then
+    begin
+      S := S + ',' + JsonStr(ARows[I].Under);
+      if ARows[I].No <> '' then S := S + ',' + JsonStr(ARows[I].No);
+    end;
+    S := S + ']';
     if I > AFrom then Result := Result + ',';
     Result := Result + S;
   end;
@@ -178,6 +244,189 @@ begin
     + ',"from":' + IntToStr(AFrom)
     + ',"count":' + IntToStr(Length(ARows))
     + ',"rows":' + RowsArray(AFrom, ARows, True) + '}';
+end;
+
+function RemoteMarkGroups(var ARows: TRemoteRows): TRemoteGroups;
+var
+  I, K, N, Last: Integer;
+  Same, Discs: Boolean;
+begin
+  Result := nil;
+  for I := 0 to High(ARows) do
+  begin
+    ARows[I].Under := '';
+    ARows[I].No := '';
+  end;
+  N := 0;
+  SetLength(Result, Length(ARows));
+  for I := 0 to High(ARows) do
+    if (I = 0) or (ARows[I].AlbumKey = '') or (ARows[I].AlbumKey <> ARows[I - 1].AlbumKey) then
+    begin
+      Result[N].Start := I;
+      Inc(N);
+    end;
+  if N * 2 > Length(ARows) then Exit(nil);
+  SetLength(Result, N);
+  for K := 0 to N - 1 do
+  begin
+    I := Result[K].Start;
+    if K < N - 1 then Last := Result[K + 1].Start - 1 else Last := High(ARows);
+    Result[K].Album := ARows[I].Album;
+    if RemoteThumbNameOk(ARows[I].Hash) then Result[K].Hash := ARows[I].Hash;
+    { the album artist, else the artist when all its tracks have the same }
+    Result[K].Artist := ARows[I].AlbumArtist;
+    if Result[K].Artist = '' then
+    begin
+      Same := True;
+      for I := Result[K].Start + 1 to Last do
+        if not SameText(ARows[I].Artist, ARows[Result[K].Start].Artist) then Same := False;
+      if Same then Result[K].Artist := ARows[Result[K].Start].Artist;
+    end;
+    { the disc goes in front only where the album's tracks here are of more
+      than one disc }
+    Discs := False;
+    for I := Result[K].Start + 1 to Last do
+      if ARows[I].DiscNum <> ARows[Result[K].Start].DiscNum then Discs := True;
+    for I := Result[K].Start to Last do
+    begin
+      if not SameText(ARows[I].Artist, Result[K].Artist) then ARows[I].Under := ARows[I].Artist;
+      if ARows[I].TrackNum <= 0 then ARows[I].No := Format('%.2d', [I - Result[K].Start + 1])
+      else if Discs and (ARows[I].DiscNum > 0) then
+        ARows[I].No := Format('%d-%.2d', [ARows[I].DiscNum, ARows[I].TrackNum])
+      else ARows[I].No := Format('%.2d', [ARows[I].TrackNum]);
+    end;
+  end;
+end;
+
+function RemoteSameQueue(const AIds: array of Integer; const APaths: array of string;
+  const ARows: TRemoteRows): Boolean;
+var
+  I: Integer;
+begin
+  if (Length(AIds) <> Length(ARows)) or (Length(APaths) <> Length(ARows)) then Exit(False);
+  for I := 0 to High(ARows) do
+    if (AIds[I] <> ARows[I].Id) or (APaths[I] <> ARows[I].Path) then Exit(False);
+  Result := True;
+end;
+
+{ from, count, rows and the groups [AFrom, AFrom + REMOTE_GROUPS_PAGE), as the
+  end of an answer }
+function GroupsTail(AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+var
+  I, Last: Integer;
+begin
+  if AFrom < 0 then AFrom := 0;
+  Result := ',"from":' + IntToStr(AFrom)
+    + ',"count":' + IntToStr(Length(AGroups))
+    + ',"rows":' + IntToStr(ARowCount)
+    + ',"groups":[';
+  Last := AFrom + REMOTE_GROUPS_PAGE - 1;
+  if Last > High(AGroups) then Last := High(AGroups);
+  for I := AFrom to Last do
+  begin
+    if I > AFrom then Result := Result + ',';
+    Result := Result + '[' + IntToStr(AGroups[I].Start) + ',' + JsonStr(AGroups[I].Album) + ','
+      + JsonStr(AGroups[I].Artist) + ',' + JsonStr(AGroups[I].Hash) + ']';
+  end;
+  Result := Result + ']}';
+end;
+
+function RemoteGroupsJson(AVersion, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+begin
+  Result := '{"t":"qgroups","ver":' + IntToStr(AVersion) + GroupsTail(AFrom, ARowCount, AGroups);
+end;
+
+function RemoteLibGroupsJson(ALid, AView, AVersion, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+begin
+  Result := '{"t":"lgroups","lid":' + IntToStr(ALid) + ',"view":' + IntToStr(AView)
+    + ',"ver":' + IntToStr(AVersion) + GroupsTail(AFrom, ARowCount, AGroups);
+end;
+
+function RemoteSelectionAllowed(const AItem: TRemoteListItem; AWhat: Integer): Boolean;
+begin
+  Result := (AWhat <> 0) or not AItem.PlayTarget;
+end;
+
+function RemoteListGroupsJson(AVersion, AList, AFrom, ARowCount: Integer; const AGroups: TRemoteGroups): string;
+begin
+  Result := '{"t":"pgroups","ver":' + IntToStr(AVersion) + ',"n":' + IntToStr(AList)
+    + GroupsTail(AFrom, ARowCount, AGroups);
+end;
+
+function RemotePickRows(ACount: Integer; const ARows: array of Integer; AAllBut: Boolean;
+  out APicked: TRemoteFlags): Boolean;
+var
+  I, N: Integer;
+begin
+  Result := False;
+  APicked := nil;
+  if ACount <= 0 then Exit;
+  SetLength(APicked, ACount);
+  for I := 0 to ACount - 1 do APicked[I] := AAllBut;
+  N := 0;
+  for I := 0 to High(ARows) do
+  begin
+    if (ARows[I] < 0) or (ARows[I] >= ACount) then Exit;
+    if APicked[ARows[I]] = AAllBut then Inc(N);
+    APicked[ARows[I]] := not AAllBut;
+  end;
+  if AAllBut then Result := N < ACount else Result := N > 0;
+end;
+
+function RemoteAlbumShown(const AAlbum, AFolder, AUnknown: string): string;
+begin
+  Result := Trim(AAlbum);
+  if (Result = '') or SameText(Result, AUnknown) then
+    Result := ExtractFileName(ExcludeTrailingPathDelimiter(AFolder));
+end;
+
+{ a before b in a found list }
+function FoundBefore(const A, B: TRemoteRow): Boolean;
+var
+  C: Integer;
+begin
+  C := CompareStr(A.AlbumKey, B.AlbumKey);
+  if C = 0 then C := A.DiscNum - B.DiscNum;
+  if C = 0 then C := A.TrackNum - B.TrackNum;
+  if C = 0 then C := CompareText(A.Path, B.Path);
+  Result := C < 0;
+end;
+
+procedure RemoteSortFound(var ARows: TRemoteRows);
+var
+  Tmp: TRemoteRows;
+
+  { a merge sort: rows that are equal keep their order }
+  procedure Sort(ALo, AHi: Integer);
+  var
+    Mid, I, J, K: Integer;
+  begin
+    if AHi <= ALo then Exit;
+    Mid := (ALo + AHi) div 2;
+    Sort(ALo, Mid);
+    Sort(Mid + 1, AHi);
+    if not FoundBefore(ARows[Mid + 1], ARows[Mid]) then Exit;
+    for I := ALo to AHi do Tmp[I] := ARows[I];
+    I := ALo;
+    J := Mid + 1;
+    for K := ALo to AHi do
+      if (J > AHi) or ((I <= Mid) and not FoundBefore(Tmp[J], Tmp[I])) then
+      begin
+        ARows[K] := Tmp[I];
+        Inc(I);
+      end
+      else
+      begin
+        ARows[K] := Tmp[J];
+        Inc(J);
+      end;
+  end;
+
+begin
+  if Length(ARows) < 2 then Exit;
+  Tmp := nil;
+  SetLength(Tmp, Length(ARows));
+  Sort(0, High(ARows));
 end;
 
 function BoolNum(B: Boolean): string;
@@ -194,7 +443,9 @@ begin
   begin
     if I > 0 then Result := Result + ',';
     Result := Result + '[' + JsonStr(AItems[I].Name) + ',' + IntToStr(AItems[I].Count) + ','
-      + BoolNum(AItems[I].Auto) + ',' + BoolNum(AItems[I].Playing) + ']';
+      + BoolNum(AItems[I].Auto) + ',' + BoolNum(AItems[I].Playing);
+    if AItems[I].PlayTarget then Result := Result + ',1';
+    Result := Result + ']';
   end;
   Result := Result + ']}';
 end;
@@ -264,9 +515,14 @@ begin
         + JsonStr(APageRows[I].Hash) + ',' + IntToStr(APageRows[I].Count) + ','
         + IntToStr(APageRows[I].Found) + ']'
     else
+    begin
       S := '[' + IntToStr(APageRows[I].Kind) + ',' + JsonStr(APageRows[I].Caption) + ','
         + JsonStr(APageRows[I].Sub) + ',' + BoolNum(APageRows[I].HasChildren) + ','
-        + IntToStr(APageRows[I].Count) + ']';
+        + IntToStr(APageRows[I].Count);
+      if (APageRows[I].Under <> '') or (APageRows[I].No <> '') then
+        S := S + ',' + JsonStr(APageRows[I].Under) + ',' + JsonStr(APageRows[I].No);
+      S := S + ']';
+    end;
     if I > 0 then Result := Result + ',';
     Result := Result + S;
   end;

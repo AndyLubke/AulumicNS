@@ -61,6 +61,10 @@ type
     Volume         : Integer;   // 0 .. 1000 (1000 = 100 %)
     RGFactor       : Double;    // the linear ReplayGain factor applied (1 = none)
     PreampDB       : Double;    // the preamp in RGFactor (also without ReplayGain)
+    // The ReplayGain value the tags ask for (dB) before the peak limit of
+    // CalcRGFactor; RGTagFound False = no value in the tags
+    RGTagFound     : Boolean;
+    RGTagDB        : Double;
     SoftClip       : Boolean;
     OutputApi      : Integer;   // 0 WASAPI exclusive, 1 ASIO
     ResampleQuality: Integer;
