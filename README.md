@@ -2,7 +2,7 @@
 
 **A bit-perfect music player for Windows.** Aulumic sends your music straight to your DAC, over WASAPI exclusive mode or your DAC's ASIO driver. Out of the box nothing is touched: resampling is off, DSD goes out as DSD, and the only thing in the way is the volume control.
 
-**Website:** [andylubke.github.io/aulumic](https://andylubke.github.io/aulumic/)
+**Website:** [aulumic.nl](https://aulumic.nl/)
 
 ![The main window of Aulumic](help/shots/02-dark-playing.png)
 
