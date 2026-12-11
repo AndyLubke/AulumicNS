@@ -2,6 +2,8 @@
 
 **A bit-perfect music player for Windows.** Aulumic sends your music straight to your DAC, over WASAPI exclusive mode or your DAC's ASIO driver. Out of the box nothing is touched: resampling is off, DSD goes out as DSD, and the only thing in the way is the volume control.
 
+**Website:** [andylubke.github.io/aulumic](https://andylubke.github.io/aulumic/)
+
 ![The main window of Aulumic](help/shots/02-dark-playing.png)
 
 Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, Monkey's Audio, MP3, AAC), the resampler, the loudness meter and the whole user interface are part of the program.
