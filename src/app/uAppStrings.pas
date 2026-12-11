@@ -298,6 +298,9 @@ const
   ERR_CUE_TRACK_GONE          = 'The cue file of this track is no longer there, or no longer lists it. Rescan the library (Ctrl+F5).';
   ERR_DECODE_M4A_OTHER        = 'This M4A file does not hold Apple Lossless (ALAC) audio.';
   ERR_DECODE_AIFF_COMPRESSED  = 'This AIFF file is compressed. Only uncompressed AIFF files are played.';
+  ERR_DECODE_APE_INVALID      = 'Could not find audio data in APE file.';
+  ERR_DECODE_APE_OLD          = 'This APE file was made with a Monkey''s Audio before version 3.99. Only files of version 3.99 and later are played.';
+  ERR_DECODE_APE_FORMAT       = 'This APE file is of a kind that is not played (32 bit, floating point or more than two channels).';
   ERR_DECODE_MP3_INVALID      = 'Could not find audio data in MP3 file.';
   ERR_DECODE_AAC_INVALID      = 'Could not find audio data in AAC file.';
   ERR_DECODE_AAC_HE           = 'This file holds HE-AAC audio (high efficiency AAC), which is not played. Only plain AAC (AAC-LC) is played.';
@@ -375,7 +378,7 @@ const
   // General open / save dialog filters
   // ===========================================================================
   DIALOG_FILTER_PLAYLISTS     = 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8';
-  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.aac;*.mp3;*.dsf;*.dff;*.cue';
+  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.dsf;*.dff;*.cue';
 
   // ===========================================================================
   // ARTIST INFO & COVER ART POPUP HINTS (AuArtistInfo / AuCoverViewer)

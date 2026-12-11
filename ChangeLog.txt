@@ -6,6 +6,56 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.30 (11 December 2026)
+-------------------------------------------------------------------------------
+
+Aulumic Converter
+  - New: Aulumic Converter (AulumicConverter.exe), a second program in the
+    same download. It turns music files into FLAC, WAV, AIFF or DSF. The
+    original files are never touched; the new files go next to them, into one
+    folder, or into a sub folder beside each file.
+  - It reads FLAC, WAV, AIFF, Apple Lossless, AAC, MP3, Monkey's Audio and
+    DSD (DSF and DFF) files. It can change the sample rate and the bit depth,
+    convert PCM to DSD and DSD to PCM, and copy the tags and covers into the
+    new files. An album stays gapless when it is resampled, and clipping is
+    prevented.
+  - The tracks of a cue sheet are converted to files of their own.
+  - To convert from Aulumic, right-click an album, tracks or a folder in the
+    library or the playlist and choose Tools > Convert to another format.
+    Main menu > Tools > Convert audio files opens the converter with an
+    empty list. Both entries only show when AulumicConverter.exe is in the
+    same folder as AulumicNS.exe.
+
+File formats
+  - Monkey's Audio files (.ape) are now played, with a decoder built into the
+    program: 8, 16 and 24 bit, mono and stereo, from Monkey's Audio 3.99 on.
+    They appear in the library with their tags and covers, which Properties
+    can edit, and the ReplayGain scanner measures them. A Rescan (Ctrl+F5)
+    adds the APE files that are already in the library folders.
+  - An album kept as one APE file with its cue sheet stored inside now shows
+    as separate tracks, as such a FLAC file does.
+
+Remote control
+  - A remote page that is open on a device now loads itself anew after
+    Aulumic was updated, so it no longer has to be reloaded by hand.
+  - The Queue tab and a playlist now have a find line (the magnifier at the
+    top): it goes to the tracks whose title, artist or album holds the text
+    and marks them, one after the other.
+  - A tap on the artist and album of the Playing tab now opens the album or
+    the artist in the Library tab.
+  - The sheet of a track - in the queue, a playlist or the library's list -
+    now shows its rating and heart, which can be changed there.
+  - The sheet of an album's heading now shows the stars and the heart of the
+    whole album; stars set there go to every track of it, after a question
+    when the tracks have different ratings.
+  - Tracks, albums and selections of the Library tab and of a playlist can now
+    be added to a playlist (Add to playlist).
+  - With a keyboard, N and P now go to the next and the previous track, 1 to 5
+    show the tabs, and / goes to the search or the find line.
+
+General
+  - Fixed: a possible error message when a list is made very small.
+
 Version 1.1.0.29 (9 December 2026)
 -------------------------------------------------------------------------------
 

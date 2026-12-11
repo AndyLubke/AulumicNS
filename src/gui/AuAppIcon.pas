@@ -30,6 +30,14 @@ procedure DrawAppLogo(G: TGfx; X, Y, Size: Single; WithTile: Boolean = True);
 function SaveAppIconFile(const FileName: string): Boolean;
 function SaveAppIconPng(const FileName: string; Size: Integer): Boolean;
 
+type
+  TAppLogoMark = procedure(G: TGfx; X, Y, Size: Single);
+
+var
+  { drawn over the logo wherever it is drawn (nil: nothing): the sign of a
+    second program that shares the logo }
+  AppLogoMark: TAppLogoMark = nil;
+
 implementation
 
 const
@@ -153,6 +161,7 @@ begin
       P.Free;
     end;
   end;
+  if Assigned(AppLogoMark) then AppLogoMark(G, X, Y, Size);
 end;
 
 function AppIconBitmap(Size: Integer): TGfxBitmap;

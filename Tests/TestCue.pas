@@ -66,6 +66,7 @@ type
     procedure ReplayGainComesFromTheSheet;
     procedure TheScannerLeavesCueTracksOut;
     procedure AFlacWithItsSheetInsideShowsAsItsTracks;
+    procedure AMonkeysAudioFileWithItsSheetInsideShowsAsItsTracks;
     procedure ACueFileBesideItWins;
     procedure AnExistingLibraryIsLookedAtOnce;
     procedure SheetsInACodePageAreReadAgainOnce;
@@ -94,7 +95,9 @@ implementation
 
 uses
   ALCueSheet, AuAudioTypes, ALMetadata, ALReaders, ALSourceFactory, ALAudioTypes, uAppStrings, uReplayGainScan,
-  AudioTag, baseTag, tag_vorbis, TestHelpers, Forms, AuPlaylistPane;
+  AudioTag, baseTag, tag_vorbis, TestHelpers, Forms, AuPlaylistPane, base64, TestApe;
+
+{$I ApeFixtures.inc}
 
 { ---- one thread asks for a file's sheet ---- }
 
@@ -956,6 +959,66 @@ begin
   CheckTracksAreTheFile(Self, F, [1, 2, 3]);
   AssertEquals('Night', ReadTrackMetadata(CueTrackPath(F, 3), False).Title);
   AssertEquals('Not handed on with a track', '', ReadTrackMetadata(CueTrackPath(F, 3), False).CueSheet);
+
+  // switched off: one file again
+  CueFilesEnabled := False;
+  ForgetCueSheets;
+  RunScan;
+  AssertEquals(1, FLib.GetTrackCount);
+  AssertTrue(Has(F));
+end;
+
+// A Monkey's Audio file of two seconds whose tag holds a cue sheet of three
+// tracks (the item is named as other programs write it)
+procedure TTestCueLibrary.AMonkeysAudioFileWithItsSheetInsideShowsAsItsTracks;
+const
+  APE_SHEET =
+    'PERFORMER "The Example Quartet"'#13#10 +
+    'TITLE "First Light"'#13#10 +
+    'FILE "Image.wav" WAVE'#13#10 +
+    '  TRACK 01 AUDIO'#13#10'    TITLE "Morning"'#13#10'    INDEX 01 00:00:00'#13#10 +
+    '  TRACK 02 AUDIO'#13#10'    TITLE "Noon"'#13#10'    INDEX 01 00:00:50'#13#10 +
+    '  TRACK 03 AUDIO'#13#10'    TITLE "Night"'#13#10'    INDEX 01 00:01:25'#13#10;
+var
+  T: TTrackInfo;
+  F: string;
+  Raw: AnsiString;
+  Paths: TStringList;
+begin
+  F := FAlbum + 'Image.ape';
+  ForceDirectories(FAlbum);
+  Raw := DecodeStringBase64(APE_TONE16_2000_B64) +
+    ApeTagBytes(ApeItem('Album', 0, 'WHOLE FILE') + ApeItem('Cuesheet', 0, APE_SHEET), 2);
+  WriteFileBytes(F, BytesOf(Raw));
+  AssertEquals('The sheet is read with the tags, line breaks included', APE_SHEET,
+    ReadTrackMetadata(F, False).CueSheet);
+
+  RunScan;
+  AssertEquals('Three tracks, and nothing else', 3, FLib.GetTrackCount);
+  AssertFalse('The file itself is not a track', Has(F));
+  AssertTrue(FLib.TryGetTrack(CueTrackPath(F, 2), T));
+  AssertEquals('Noon', T.Title);
+  AssertEquals('The sheet''s album, not the file''s', 'First Light', T.Album);
+  AssertEquals('The Example Quartet', T.Artist);
+  AssertEquals(2, T.TrackNumber);
+
+  RunScan;
+  AssertFalse('A second scan changes nothing', FLastChange);
+  AssertEquals(3, FLib.GetTrackCount);
+
+  // its tracks together are the file, and each is read through the file
+  CheckTracksAreTheFile(Self, F, [1, 2, 3]);
+  AssertEquals('Night', ReadTrackMetadata(CueTrackPath(F, 3), False).Title);
+
+  // added to a playlist without the library: its tracks too
+  ForgetCueSheets;
+  Paths := TStringList.Create;
+  try
+    AssertEquals(3, CueTrackPathsOf(F, Paths));
+    AssertEquals(CueTrackPath(F, 1), Paths[0]);
+  finally
+    Paths.Free;
+  end;
 
   // switched off: one file again
   CueFilesEnabled := False;

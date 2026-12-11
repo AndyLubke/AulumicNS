@@ -1,8 +1,8 @@
 # Third-party notices
 
-Aulumic (AulumicNS) is Copyright © 2026 André Lubke and licensed under the GNU General Public License, version 3. Its full text comes with the program as `LICENSE.txt` (in the source: `LICENSE`). The source code is at https://github.com/AndyLubke/AulumicNS
+Aulumic (AulumicNS) and Aulumic Converter are Copyright © 2026 André Lubke and licensed under the GNU General Public License, version 3. Its full text comes with the programs as `LICENSE.txt` (in the source: `LICENSE`). The source code is at https://github.com/AndyLubke/AulumicNS
 
-Aulumic contains or uses the following work of others.
+Both programs contain or use the following work of others.
 
 ## AulumicTag (a fork of OvoTag)
 
@@ -32,6 +32,21 @@ In the source, the comment at the top of these units still carries the GNU Gener
 - Licence: GNU General Public License, version 2 or later. Aulumic uses it under version 3.
 - Code from FAAD2 is copyright (c) Nero AG, www.nero.com
 - https://github.com/knik0/faad2
+
+## Monkey's Audio
+
+- What: the decoder of Monkey's Audio files (.ape), written in Pascal after the Monkey's Audio SDK (in the source: `src\audio\ALDecApe.pas` and `src\audio\ALReaderAPE.pas`).
+- Copyright 2000-2027 Matthew T. Ashland. All rights reserved.
+- Licence: 3-clause BSD, as follows.
+- https://www.monkeysaudio.com/
+
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+>
+> 1) Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+> 2) Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+> 3) Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Lazarus Component Library (LCL) and the Free Pascal run-time library
 

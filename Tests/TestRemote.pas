@@ -107,6 +107,9 @@ type
     procedure AnswersGoToTheirConnection;
     procedure TheLibraryCommands;
     procedure ASearchKeepsItsLastText;
+    procedure AFindInAListIsParsed;
+    procedure TheWayToAnAlbumAndOneTrackAreParsed;
+    procedure RowsForAPlaylistAreParsed;
     procedure TheSettingsCommands;
     procedure TheStateCarriesTheSettings;
     procedure SeveralRowsInOneCommand;
@@ -140,6 +143,7 @@ type
     procedure APlaylistHasItsAlbums;
     procedure RowsOfAPlaylistAreChosen;
     procedure PlayNowNeverReplacesThePlaylistChosenFrom;
+    procedure ATextIsFoundInTheRowsOfAList;
   end;
 
 implementation
@@ -780,7 +784,7 @@ begin
   AssertTrue(Pos('Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=' + CRLF + CRLF, A.Data) > 0);
   AssertTrue(A.Upgrade);
   AssertEquals(FAccess.Devices[0].Id, A.DeviceId);
-  AssertEquals('{"t":"hello","pc":"MUSICPC"}', FSite.HelloMessage);
+  AssertEquals('{"t":"hello","pc":"MUSICPC","page":"' + FSite.PageMark + '"}', FSite.HelloMessage);
   { not from another site's page, and not without the lines of a WebSocket }
   A := Ask('GET /ws HTTP/1.1' + CRLF + HOST + Cookie + 'Origin: http://evil.example' + CRLF
     + 'Upgrade: websocket' + CRLF + 'Sec-WebSocket-Version: 13' + CRLF
@@ -794,16 +798,39 @@ end;
 { a let-in device hears which program answers: its version and when it was
   built, each only when it is known }
 procedure TTestRemoteSite.TheHelloNamesTheProgram;
+var
+  Other: TRemoteSite;
 begin
-  AssertEquals('{"t":"hello","pc":"MUSICPC"}', FSite.HelloMessage);
+  AssertEquals('{"t":"hello","pc":"MUSICPC","page":"' + FSite.PageMark + '"}', FSite.HelloMessage);
   FSite.AppVersion := '1.2.3.4';
-  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"1.2.3.4"}', FSite.HelloMessage);
+  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"1.2.3.4","page":"' + FSite.PageMark + '"}', FSite.HelloMessage);
   FSite.AppBuilt := '2026-01-02 03:04';
-  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"1.2.3.4","built":"2026-01-02 03:04"}', FSite.HelloMessage);
+  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"1.2.3.4","built":"2026-01-02 03:04","page":"' + FSite.PageMark + '"}', FSite.HelloMessage);
   { a text is given as JSON, whatever it holds }
   FSite.AppVersion := 'a"b';
   FSite.AppBuilt := '';
-  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"a\"b"}', FSite.HelloMessage);
+  AssertEquals('{"t":"hello","pc":"MUSICPC","ver":"a\"b","page":"' + FSite.PageMark + '"}', FSite.HelloMessage);
+  { the page's mark: twelve hex digits, the same for the same page, another
+    for another page }
+  AssertEquals(12, Length(FSite.PageMark));
+  Other := TRemoteSite.Create(FAccess, PAGE, 'MUSICPC');
+  try
+    AssertEquals(FSite.PageMark, Other.PageMark);
+  finally
+    Other.Free;
+  end;
+  Other := TRemoteSite.Create(FAccess, PAGE + ' ', 'MUSICPC');
+  try
+    AssertTrue(Other.PageMark <> FSite.PageMark);
+  finally
+    Other.Free;
+  end;
+  Other := TRemoteSite.Create(FAccess, '', 'MUSICPC');
+  try
+    AssertEquals('{"t":"hello","pc":"MUSICPC"}', Other.HelloMessage);
+  finally
+    Other.Free;
+  end;
 end;
 
 procedure TTestRemoteSite.ARemovedDeviceGetsNoSocket;
@@ -1649,6 +1676,71 @@ begin
   AssertFalse(RemotePickRows(0, [], True, F));               // an empty list
   AssertFalse(RemotePickRows(3, [0, 1, 2], True, F));        // all but all
 end;
+procedure TTestRemoteLists.ATextIsFoundInTheRowsOfAList;
+var
+  Tr: TRemoteRows;
+  Found: TRemoteFound;
+  N, I: Integer;
+
+  procedure Put(AIndex: Integer; const ATitle, AArtist, AAlbum, AAlbumArtist: string);
+  begin
+    Tr[AIndex] := Default(TRemoteRow);
+    Tr[AIndex].Title := ATitle;
+    Tr[AIndex].Sub := RemoteSubText(AArtist, AAlbum);
+    Tr[AIndex].AlbumArtist := AAlbumArtist;
+  end;
+
+  function Hits(const AText: string): string;
+  var
+    J: Integer;
+  begin
+    Found := RemoteFindRows(Tr, AText, N);
+    Result := IntToStr(N) + ':';
+    for J := 0 to High(Found) do Result := Result + ' ' + IntToStr(Found[J]);
+  end;
+
+begin
+  Tr := nil;
+  SetLength(Tr, 5);
+  Put(0, 'Blue Hour', 'Mira Vale', 'First Light', '');
+  Put(1, 'Sonata Op. 27 No. 2', 'J.S. Bach', 'Works', 'Various');
+  Put(2, 'Caf' + #$C3#$A9 + ' del Mar', 'The Blue Notes', 'Evening', '');
+  Put(3, #$D0#$9C#$D0#$98#$D0#$A0, 'Someone', 'Songs', '');
+  Put(4, 'First Light', 'Mira Vale', 'First Light', '');
+  { in the title, the artist or the album, whatever the capitals }
+  AssertEquals('2: 0 2', Hits('blue'));
+  AssertEquals('2: 0 4', Hits('FIRST LIGHT'));
+  AssertEquals('1: 1', Hits('various'));
+  { every word must be there, in any order and any field }
+  AssertEquals('1: 0', Hits('vale hour'));
+  AssertEquals('0:', Hits('vale evening'));
+  { accents, full stops and commas do not count, on either side }
+  AssertEquals('1: 2', Hits('cafe'));
+  AssertEquals('1: 1', Hits('op 27'));
+  AssertEquals('1: 1', Hits('op. 27'));
+  AssertEquals('1: 1', Hits('js bach'));
+  { another alphabet, small letters for capitals }
+  AssertEquals('1: 3', Hits(#$D0#$BC#$D0#$B8#$D1#$80));
+  { nothing to look for finds nothing }
+  AssertEquals('0:', Hits('. ,'));
+  AssertEquals('0:', Hits('zzz'));
+  { more hits than the answer names: the count is of all, the rows the first }
+  SetLength(Tr, REMOTE_FIND_MAX + 40);
+  for I := 0 to High(Tr) do Put(I, 'Track ' + IntToStr(I), 'Artist', 'Album', '');
+  Found := RemoteFindRows(Tr, 'track', N);
+  AssertEquals(REMOTE_FIND_MAX + 40, N);
+  AssertEquals(REMOTE_FIND_MAX, Length(Found));
+  AssertEquals(0, Found[0]);
+  AssertEquals(REMOTE_FIND_MAX - 1, Found[High(Found)]);
+  { the answers }
+  SetLength(Found, 3);
+  Found[0] := 2; Found[1] := 9; Found[2] := 40;
+  AssertEquals('{"t":"qfound","ver":7,"q":"a \"b\"","count":12,"rows":[2,9,40]}', RemoteQueueFoundJson(7, 'a "b"', 12, Found));
+  AssertEquals('{"t":"pfound","ver":4,"n":2,"q":"blue","count":3,"rows":[2,9,40]}', RemoteListFoundJson(4, 2, 'blue', 3, Found));
+  AssertEquals('{"t":"qfound","ver":7,"q":"blue","count":0,"rows":[]}', RemoteQueueFoundJson(7, 'blue', 0, nil));
+  AssertEquals('{"t":"qfound","ver":6,"q":"blue","gone":1}', RemoteQueueFoundGoneJson(6, 'blue'));
+end;
+
 procedure TTestRemoteLists.PlayNowNeverReplacesThePlaylistChosenFrom;
 var
   Items: TRemoteListItems;
@@ -1846,6 +1938,170 @@ begin
   { no other command takes a text }
   AssertFalse(ParseRemoteCommand('next tide', C));
   AssertFalse(ParseRemoteCommand('lrows 1 2 tide', C));
+end;
+
+procedure TTestRemoteLink.AFindInAListIsParsed;
+const
+  BAD: array[0..13] of string = ('qfind', 'qfind ', 'qfind 4', 'qfind 4 ', 'qfind x ab', 'qfind  4 ab', 'qfind 4 a',
+    'qfind 4 a'#9'b', 'pfind 4 ab', 'pfind 4 1', 'pfind 4 1 ', 'pfind 4 1 a', 'pfind 4 x ab', 'pfind 4 1 a'#0'b');
+var
+  C: TRemoteCommand;
+  L: TRemoteLink;
+  Cmds: TRemoteCommands;
+  I: Integer;
+begin
+  { the queue: its version, then the text as it is }
+  AssertTrue(ParseRemoteCommand('qfind 7 blue hour', C));
+  AssertTrue(C.Kind = rcQueueFind);
+  AssertEquals(7, C.Value);
+  AssertEquals('blue hour', C.Text);
+  { a playlist: the version of the list of playlists, the playlist, the text
+    (which may begin with a digit) }
+  AssertTrue(ParseRemoteCommand('pfind 4 2 no. 2 "Tide"', C));
+  AssertTrue(C.Kind = rcListFind);
+  AssertEquals(4, C.Value);
+  AssertEquals(2, C.Value2);
+  AssertEquals('no. 2 "Tide"', C.Text);
+  AssertTrue(ParseRemoteCommand('pfind 4 2 12', C));
+  AssertEquals('12', C.Text);
+  { the limits of a search }
+  AssertTrue(ParseRemoteCommand('qfind 7 ' + StringOfChar('a', REMOTE_SEARCH_MAX), C));
+  AssertFalse(ParseRemoteCommand('qfind 7 ' + StringOfChar('a', REMOTE_SEARCH_MAX + 1), C));
+  AssertFalse(ParseRemoteCommand('pfind 4 2 ' + StringOfChar('a', 100000), C));
+  AssertFalse(ParseRemoteCommand('qfind 1234567890 ab', C));
+  for I := Low(BAD) to High(BAD) do
+    AssertFalse(BAD[I], ParseRemoteCommand(BAD[I], C));
+  { typed on: only the last text of a device and a kind waits }
+  L := TRemoteLink.Create;
+  try
+    AssertTrue(ParseRemoteCommand('qfind 7 bl', C)); C.Conn := 3; AssertTrue(L.Push(C));
+    AssertTrue(ParseRemoteCommand('pfind 4 2 ti', C)); C.Conn := 3; AssertTrue(L.Push(C));
+    AssertTrue(ParseRemoteCommand('qfind 7 blue', C)); C.Conn := 3; AssertTrue(L.Push(C));
+    AssertTrue(ParseRemoteCommand('qfind 7 other', C)); C.Conn := 5; AssertTrue(L.Push(C));
+    Cmds := L.Take;
+    AssertEquals(3, Length(Cmds));
+    AssertEquals('blue', Cmds[0].Text);
+    AssertEquals('ti', Cmds[1].Text);
+    AssertEquals('other', Cmds[2].Text);
+  finally
+    L.Free;
+  end;
+end;
+
+procedure TTestRemoteLink.TheWayToAnAlbumAndOneTrackAreParsed;
+const
+  BAD: array[0..15] of string = ('lgo', 'lgo 0', 'lgo 2 5', 'lgo 0 5 1', 'lgo x 5', 'qtrk', 'qtrk 0', 'qtrk 2 7',
+    'qtrk 9 7', 'qtrk 16 7', 'qtrk 0 7 1', 'ptrk 0 4 2', 'ptrk 3 4 2 17', 'ltrk 0 9 3', 'ltrk 16 9 3 5', 'ltrk 0 9 3 5 1');
+var
+  C: TRemoteCommand;
+  I: Integer;
+begin
+  { from the playing track to its album or its artist, in a view }
+  AssertTrue(ParseRemoteCommand('lgo 0 5', C));
+  AssertTrue(C.Kind = rcLibGo);
+  AssertEquals(REMOTE_GO_ALBUM, C.Value);
+  AssertEquals(5, C.Value2);
+  AssertTrue(ParseRemoteCommand('lgo 1 0', C));
+  AssertEquals(REMOTE_GO_ARTIST, C.Value);
+  { one track: asked about, its heart turned, its rating set }
+  AssertTrue(ParseRemoteCommand('qtrk 0 7', C));
+  AssertTrue(C.Kind = rcQueueTrack);
+  AssertEquals(REMOTE_TRACK_ASK, C.Value);
+  AssertEquals('q 7', RemoteTrackOf(C));
+  AssertTrue(ParseRemoteCommand('ptrk 1 4 2 17', C));
+  AssertTrue(C.Kind = rcListTrack);
+  AssertEquals(REMOTE_TRACK_HEART, C.Value);
+  AssertEquals('p 4 2 17', RemoteTrackOf(C));
+  AssertTrue(ParseRemoteCommand('ltrk 13 9 3 5', C));
+  AssertTrue(C.Kind = rcLibTrack);
+  AssertEquals(REMOTE_TRACK_RATE + 3, C.Value);
+  AssertEquals('l 9 3 5', RemoteTrackOf(C));
+  AssertTrue(ParseRemoteCommand('qtrk 10 7', C));
+  AssertTrue(ParseRemoteCommand('qtrk 15 7', C));
+  { the same for the whole album of that track: 20 more }
+  AssertTrue(ParseRemoteCommand('qtrk 20 7', C));
+  AssertEquals(REMOTE_TRACK_ALBUM + REMOTE_TRACK_ASK, C.Value);
+  AssertEquals('aq 7', RemoteTrackOf(C));
+  AssertTrue(ParseRemoteCommand('ptrk 21 4 2 17', C));
+  AssertEquals('ap 4 2 17', RemoteTrackOf(C));
+  AssertTrue(ParseRemoteCommand('ltrk 35 9 3 5', C));
+  AssertEquals(REMOTE_TRACK_ALBUM + REMOTE_TRACK_RATE + 5, C.Value);
+  AssertEquals('al 9 3 5', RemoteTrackOf(C));
+  AssertFalse(ParseRemoteCommand('qtrk 19 7', C));
+  AssertFalse(ParseRemoteCommand('qtrk 22 7', C));
+  AssertFalse(ParseRemoteCommand('qtrk 29 7', C));
+  AssertFalse(ParseRemoteCommand('qtrk 36 7', C));
+  AssertEquals('{"t":"trk","of":"aq 7","known":1,"rating":4,"fav":1,"mixed":0,"tracks":12}', RemoteAlbumJson('aq 7', 12, 4, False, True));
+  AssertEquals('{"t":"trk","of":"ap 4 2 17","known":1,"rating":0,"fav":0,"mixed":1,"tracks":9}', RemoteAlbumJson('ap 4 2 17', 9, 0, True, False));
+  for I := Low(BAD) to High(BAD) do
+    AssertFalse(BAD[I], ParseRemoteCommand(BAD[I], C));
+  { the answer names the track as the device did }
+  AssertEquals('{"t":"trk","of":"q 7","known":1,"rating":4,"fav":1}', RemoteTrackJson('q 7', True, 4, True));
+  AssertEquals('{"t":"trk","of":"p 4 2 17","known":1,"rating":0,"fav":0}', RemoteTrackJson('p 4 2 17', True, 0, False));
+  AssertEquals('{"t":"trk","of":"l 9 3 5","known":0}', RemoteTrackJson('l 9 3 5', False, 3, True));
+end;
+
+procedure TTestRemoteLink.RowsForAPlaylistAreParsed;
+const
+  BAD: array[0..11] of string = ('lto', 'lto 12 1 9 4 2', 'lto 12 1 9 4 2 ', 'lto 12 1 9 4 3 5 5', 'lto 12 1 9 4 3 8 5',
+    'lto 12 1 9 4 x 3', 'lto 12 1 9 4', 'ltoall 12 1 9 4', 'pto 4 1', 'pto 4 1 3', 'pto 4 1 3 9 9', 'ptoall 4 1');
+var
+  C: TRemoteCommand;
+  Items: TRemoteListItems;
+  S: string;
+  I: Integer;
+begin
+  { rows of the library: the list, the view, the library's version, the
+    version of the list of playlists, the playlist they go to, the rows }
+  AssertTrue(ParseRemoteCommand('lto 12 1 9 4 2 3 5 8', C));
+  AssertTrue(C.Kind = rcLibSomeTo);
+  AssertEquals(12, C.Value);
+  AssertEquals(1, C.Value2);
+  AssertEquals(9, C.Value4);
+  AssertEquals(4, C.Value3);
+  AssertEquals(2, C.Value5);
+  AssertEquals(3, Length(C.Rows));
+  AssertEquals(8, C.Rows[2]);
+  AssertFalse(RemoteAllBut(C));
+  { all rows, with and without rows left out }
+  AssertTrue(ParseRemoteCommand('ltoall 12 1 9 4 2', C));
+  AssertTrue(C.Kind = rcLibAllTo);
+  AssertEquals(0, Length(C.Rows));
+  AssertTrue(RemoteAllBut(C));
+  AssertTrue(ParseRemoteCommand('ltoall 12 1 9 4 2 7', C));
+  AssertEquals(1, Length(C.Rows));
+  { rows of a playlist: the version, the playlist, the one they go to }
+  AssertTrue(ParseRemoteCommand('pto 4 1 3 0 6', C));
+  AssertTrue(C.Kind = rcListSomeTo);
+  AssertEquals(4, C.Value);
+  AssertEquals(1, C.Value2);
+  AssertEquals(3, C.Value5);
+  AssertEquals(2, Length(C.Rows));
+  AssertTrue(ParseRemoteCommand('ptoall 4 1 3', C));
+  AssertTrue(C.Kind = rcListAllTo);
+  AssertTrue(RemoteAllBut(C));
+  { as many rows as a selection may have, and no more }
+  S := 'pto 4 1 3';
+  for I := 1 to REMOTE_SELECT_MAX do S := S + ' ' + IntToStr(I);
+  AssertTrue(ParseRemoteCommand(S, C));
+  AssertEquals(REMOTE_SELECT_MAX, Length(C.Rows));
+  AssertFalse(ParseRemoteCommand(S + ' ' + IntToStr(REMOTE_SELECT_MAX + 1), C));
+  for I := Low(BAD) to High(BAD) do
+    AssertFalse(BAD[I], ParseRemoteCommand(BAD[I], C));
+  { where tracks can go: a playlist that is there, no auto-playlist, not the
+    one they come from }
+  Items := nil;
+  SetLength(Items, 3);
+  Items[0].Name := 'Default PlayList';
+  Items[1].Name := 'Jazz';
+  Items[2].Name := 'Recently added';
+  Items[2].Auto := True;
+  AssertTrue(RemoteAddTarget(Items, 0, -1));
+  AssertTrue(RemoteAddTarget(Items, 1, 0));
+  AssertFalse(RemoteAddTarget(Items, 1, 1));
+  AssertFalse(RemoteAddTarget(Items, 2, -1));
+  AssertFalse(RemoteAddTarget(Items, 3, -1));
+  AssertFalse(RemoteAddTarget(Items, -1, -1));
 end;
 
 procedure TTestRemoteLink.ASearchKeepsItsLastText;

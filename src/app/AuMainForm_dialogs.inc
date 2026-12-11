@@ -232,6 +232,55 @@ begin
   end;
 end;
 
+{ ---- Aulumic Converter (a program of its own beside this one) ---- }
+
+{ the converter with these files in its list (none: with an empty list) }
+procedure TMainForm.ConvertPaths(APaths: TStrings);
+var
+  Why: string;
+begin
+  if not StartConverter(APaths, Why) then ALMessageDlg('Aulumic Converter', Why, mkError);
+end;
+
+{ the library's menus: the tracks of the selection, from the library's records }
+procedure TMainForm.MnLibConvert(Sender: TObject);
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    Screen.Cursor := crHourGlass;
+    try
+      LibraryPaths(FLib.ActionNodes, SL);
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    if SL.Count > 0 then ConvertPaths(SL);
+  finally
+    SL.Free;
+  end;
+end;
+
+{ the playlist's menu: the selected tracks }
+procedure TMainForm.MnPlConvert(Sender: TObject);
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    PlaylistPaths(SL);
+    if SL.Count > 0 then ConvertPaths(SL);
+  finally
+    SL.Free;
+  end;
+end;
+
+{ Main menu > Tools: the converter with an empty list }
+procedure TMainForm.MnConverter(Sender: TObject);
+begin
+  ConvertPaths(nil);
+end;
+
 { the library's context menu }
 procedure TMainForm.MnLibProperties(Sender: TObject);
 var

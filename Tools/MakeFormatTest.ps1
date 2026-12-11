@@ -13,6 +13,7 @@
 #  Every channel has its own pitch; the LFE channel is a low 80 Hz.
 #
 #  PCM (WAV, AIFF, ALAC, FLAC) is made by ffmpeg, DSD (DSF, DFF) by the audio simulator
+#  (Monkey's Audio by its own library, where lib\MonkeysAudio is there),
 #  (AudioSim dsdtest: stereo at DSD64 .. DSD512, the layouts with more channels
 #  at DSD64). A new format: one more entry in $Formats.
 #
@@ -160,7 +161,7 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 if ($Only -ne '') {
   # one format: its folder alone is made again
-  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64', 'Layouts')
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64', 'Layouts', 'APE')
   if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
   $one = Join-Path $Out $Only
   if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
@@ -219,6 +220,50 @@ foreach ($fmt in $Lossy) {
   }
 }
 
+# ---- Monkey's Audio --------------------------------------------------------------
+# ffmpeg reads Monkey's Audio files but cannot write them: the files are
+# compressed by the official library (the SDK's MACDll64.dll, called by
+# lib\MonkeysAudio\tool\MakeApe.exe) from WAV files made here, and tagged by
+# ApeTag.exe. One and two channels, 16 and 24 bit, the five compression levels
+# in turn. Without those tools the folder is left out.
+
+if (($Only -eq '') -or ($Only -eq 'APE')) {
+  $apeDir  = Join-Path $Root 'lib\MonkeysAudio'
+  $apeMake = Join-Path $apeDir 'tool\MakeApe.exe'
+  $apeTag  = Join-Path $apeDir 'tool\ApeTag.exe'
+  $apeDll  = Join-Path $apeDir 'sdk\Shared\64\MACDll64.dll'
+  if (-not ((Test-Path -LiteralPath $apeMake) -and (Test-Path -LiteralPath $apeTag) -and (Test-Path -LiteralPath $apeDll))) {
+    "APE: left out (lib\MonkeysAudio with the Monkey's Audio SDK and its two tools is not there)"
+  } else {
+    $levels = 1000, 2000, 3000, 4000, 5000
+    $levelNames = @{ 1000 = 'fast'; 2000 = 'normal'; 3000 = 'high'; 4000 = 'extra high'; 5000 = 'insane' }
+    $turn = 0
+    foreach ($lay in ($Layouts | Where-Object { $_.Freq.Count -le 2 })) {
+      $dir = Join-Path $Out (Join-Path 'APE' $lay.Name)
+      New-Item -ItemType Directory -Force $dir | Out-Null
+      $track = 0
+      foreach ($rate in $AllRates) {
+        if ($rate -gt 384000) { continue }
+        foreach ($bits in 16, 24) {
+          $track++
+          $level = $levels[$turn % $levels.Count]; $turn++
+          $what = "APE $bits/$(Get-RateText $rate) $($lay.Name) ($($levelNames[$level]))"
+          $file = Join-Path $dir ("{0:00} APE {1}-{2} {3}.ape" -f $track, $bits, (Get-RateText $rate), $lay.Name)
+          $wav = Join-Path $dir 'source.wav'
+          & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i (Get-CheckSource $lay $rate) -c:a "pcm_s${bits}le" $wav
+          if (Test-Path -LiteralPath $wav) {
+            & $apeMake $apeDll $wav $file $level | Out-Null
+            Remove-Item -LiteralPath $wav -Force -Confirm:$false
+          }
+          if (Test-Path -LiteralPath $file) {
+            & $apeTag $file "TITLE=$what" "ALBUM=Format test - APE $($lay.Name)" 'ARTIST=Aulumic format test' "TRACKNUMBER=$track" | Out-Null
+          }
+          if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $what") } else { $made++ }
+        }
+      }
+    }
+  }
+}
 # ---- cue files -------------------------------------------------------------------
 # One folder per case; what the library must show is in the README. A music
 # file that holds a whole album is tagged "WHOLE FILE": seeing that title in

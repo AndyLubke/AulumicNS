@@ -16,7 +16,7 @@ unit RegisterAllReader;
 interface
 
 uses
-  file_Dummy, file_flac, file_dsf, file_dff, file_Wave, file_aiff, file_m4a, file_mp3, file_aac;
+  file_Dummy, file_flac, file_dsf, file_dff, file_Wave, file_aiff, file_m4a, file_ape, file_mp3, file_aac;
 
 implementation
 

@@ -33,7 +33,8 @@ type
     BitDepth    : integer;
     // MP3 and AAC only, in kbit/s (the average of a variable bit rate); else 0
     BitrateKbps : integer;
-    // The cue sheet a FLAC file carries in its CUESHEET tag ('': none); empty
+    // The cue sheet a FLAC or Monkey's Audio file carries in its CUESHEET tag
+    // ('': none); empty
     // for a track of a cue sheet
     CueSheet    : string;
     Channels    : integer;
@@ -441,11 +442,11 @@ begin
   Result := ReadMetadataInternal(FileName, False, False, False, True, True);
 end;
 
-// For ALCueSheet: the cue sheet a FLAC file carries in its tags
+// For ALCueSheet: the cue sheet a music file carries in its tags
 function EmbeddedCueTextOf(const AMusicFile: string): string;
 begin
   Result := '';
-  if IsCuePath(AMusicFile) or not SameText(ExtractFileExt(AMusicFile), '.flac') then
+  if IsCuePath(AMusicFile) or not CueSheetInTags(AMusicFile) then
     Exit;
   Result := ReadMetadataInternal(AMusicFile, False, False, False, True, True).CueSheet;
 end;
@@ -645,9 +646,10 @@ begin
           if (not Assigned(Frame)) or (Frame is TImageElement) then
             Continue;
 
-          // The cue sheet a FLAC file carries: its text as it is, line
-          // breaks included (it may be longer than a text field is allowed)
-          if (LowExt = '.flac') and (Frame.Size <= MAX_CUE_TAG_LEN) and SameText(Trim(Frame.ID), 'CUESHEET') then
+          // The cue sheet a FLAC or Monkey's Audio file carries: its text as
+          // it is, line breaks included (it may be longer than a text field
+          // is allowed)
+          if CueSheetInTags(FileName) and (Frame.Size <= MAX_CUE_TAG_LEN) and SameText(Trim(Frame.ID), 'CUESHEET') then
             Result.CueSheet := Frame.AsString;
 
           // Skip oversized text frames BEFORE calling

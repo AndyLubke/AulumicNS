@@ -4,16 +4,16 @@
 
 ![The main window of Aulumic](help/shots/02-dark-playing.png)
 
-Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, MP3, AAC), the resampler, the loudness meter and the whole user interface are part of the program.
+Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, Monkey's Audio, MP3, AAC), the resampler, the loudness meter and the whole user interface are part of the program.
 
 ## What it does
 
 **Playback**
 - WASAPI exclusive mode and ASIO, with a badge and a Signal Path window that show whether the output is bit-perfect, and every stage between the file and the DAC when it isn't.
-- Lossless: FLAC, WAV, AIFF and Apple Lossless (ALAC), and DSD in DSF and DFF files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
+- Lossless: FLAC, WAV, AIFF, Apple Lossless (ALAC) and Monkey's Audio (APE), and DSD in DSF and DFF files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
 - Lossy: MP3 and AAC (plain AAC, in M4A and .aac files).
 - Lossless files with more than two channels (5.1, for example) play as a stereo mix.
-- Cue files: an album stored as one file plays as its tracks, and never shows twice. The cue sheet may also be a tag inside a FLAC file. Cue files of older rips in Cyrillic, Japanese, Chinese, Korean or other code pages are recognized.
+- Cue files: an album stored as one file plays as its tracks, and never shows twice. The cue sheet may also be a tag inside a FLAC or APE file. Cue files of older rips in Cyrillic, Japanese, Chinese, Korean or other code pages are recognized.
 - Gapless playback, and Stop after current track.
 - A resampler you can leave off, or set up in detail (quality, phase, bandwidth, anti-aliasing).
 - PCM to DSD, for a DAC that treats DSD differently from PCM: all music can go out as DSD64 to DSD512.
@@ -29,6 +29,9 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - Playlists and auto-playlists with a query builder, M3U import and export, ratings and favourites.
 - A tag editor, a check of the tags for things that don't agree, a cover viewer, a booklet viewer for PDF booklets and artist information.
 
+**Converter**
+- Aulumic Converter, a second program in the same download, turns music files into FLAC, WAV, AIFF or DSF. It reads everything Aulumic plays: FLAC, WAV, AIFF, Apple Lossless, AAC, MP3, Monkey's Audio and DSD (DSF and DFF). It can change the sample rate or bit depth, convert PCM to DSD and back, and copies the tags and covers along. Your original files are never touched. It starts from Aulumic's menus, or on its own.
+
 **Look and feel**
 - Dark and light theme (or follow Windows), six accent colours, touch scrolling.
 - A complete help inside the program (F1).
@@ -39,7 +42,7 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 
 Bit-perfect playback is the default, and the program shows when it isn't: the Signal path badge is green with a tick when the output is bit-perfect and amber with a dot when it is processed, and the Signal Path lists every stage that touches the audio.
 
-- **Lossless means identical:** The built-in lossless decoders are tested to give exactly the samples that were stored. Apple Lossless and AIFF files are checked against the same audio as FLAC and WAV, bit for bit.
+- **Lossless means identical:** The built-in lossless decoders are tested to give exactly the samples that were stored. Apple Lossless, Monkey's Audio and AIFF files are checked against the same audio as FLAC or WAV, bit for bit.
 - **Lossy files, played as they are:** An MP3 or AAC file is decoded to 24 bit, and what the decoder gives reaches the DAC unchanged; the Signal Path names such a file as a lossy source. Against the decoders of ffmpeg, the built-in ones agree to -114 dB or better.
 - **One calculation, one rounding:** Whatever changes the audio (volume, ReplayGain, tone control, resampler) is calculated in 64-bit floating point and rounded once, at the very end, with dither. A 16-bit file is never rounded back to 16 bits on the way.
 - **The resampler:** Own code, with a choice of linear, intermediate and minimum phase. Measured with test tones, what it adds stays below -150 dB at 24-bit precision and below -200 dB at the highest setting. Against libsoxr, a widely used resampler, the output agrees to within 0.001 dB in level.
@@ -52,13 +55,14 @@ Bit-perfect playback is the default, and the program shows when it isn't: the Si
 Aulumic does one thing: it plays your own music files, unchanged, on Windows. Some things are left out on purpose, others follow from how the program is built.
 
 - **Other lossy formats (HE-AAC, Ogg Vorbis, Opus):** not played; MP3 and plain AAC are. Aulumic uses no external DLLs, so every format needs its own decoder inside the program. An HE-AAC file is refused with a message.
-- **Other lossless formats (APE, WavPack):** not at present.
+- **Other lossless formats (WavPack):** not at present. APE files made before Monkey's Audio 3.99, with 32 bits or with more than two channels are refused with a message.
 - **SACD ISO images:** not played. DSD plays from DSF and DFF files.
 - **Streaming services (Qobuz, Tidal, Spotify) and internet radio:** no. The services only open their catalogues to programs with a contract, and Aulumic plays files, not streams.
 - **Network playback (UPnP / DLNA):** no. The music has to be in folders the PC can reach; a network share or NAS is fine. A phone or tablet can control Aulumic in its browser, but the sound always comes from the PC.
 - **Remote control from outside the home:** no. The remote control works on the home network only, over plain http.
 - **Multichannel output:** no. Lossless files with more than two channels play as a stereo mix; an AAC file with more than two channels is not played.
 - **Shared mode and plugins:** Aulumic takes the audio device exclusively, which is what makes bit-perfect playback possible, so other programs are silent on that device while it plays. There are no VST plugins and no room correction.
+- **Converting to MP3, AAC or other lossy formats:** no. Aulumic Converter writes FLAC, WAV, AIFF and DSF.
 - **Linux and macOS:** Windows 10 and 11 only. The output and the whole user interface are built on Windows itself.
 
 Wishes are welcome under **Discussions**, faults under **Issues**; the Support section below says what to expect.
@@ -67,7 +71,7 @@ Aulumic only changes a music file when asked to: saving tags, a cover or ReplayG
 
 ## Download
 
-Take `AulumicNS-<version>-win64.zip` from the **Releases** page of this repository, unpack it into a folder of your choice and start `AulumicNS.exe`.
+Take `AulumicNS-<version>-win64.zip` from the **Releases** page of this repository, unpack it into a folder of your choice and start `AulumicNS.exe`. `AulumicConverter.exe` in the same folder is the converter; keep the two together.
 
 - Windows 10 or 11, 64 bit.
 - The program isn't signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
@@ -108,7 +112,7 @@ You need [Lazarus](https://www.lazarus-ide.org/) 4.8 with Free Pascal 3.2.2, 64 
 lazbuild --build-mode=Release AulumicNS.lpi
 ```
 
-The program is written to `bin\Release\AulumicNS.exe`. Use `--build-mode=Debug` for a build with range checks and a memory leak report (`heaptrc.log`). You can also open `AulumicNS.lpi` in Lazarus and press F9.
+The program is written to `bin\Release\AulumicNS.exe`. The converter is built the same way with `lazbuild --build-mode=Release AulumicConverter\AulumicConverter.lpi` and is written to `AulumicConverter\bin\Release\AulumicConverter.exe`. Use `--build-mode=Debug` for a build with range checks and a memory leak report (`heaptrc.log`). You can also open `AulumicNS.lpi` in Lazarus and press F9.
 
 The tests (FPCUnit, nothing is played on a device):
 
@@ -127,6 +131,7 @@ Tests\lib\x86_64-win64\AulumicNSTests.exe --all --format=plain
 | `src\library` | The music library: database, scanner, queries, folder watching |
 | `src\tags` | AulumicTag: reading and writing tags (a fork of OvoTag) |
 | `help` | The help text (Markdown) and its screenshots, built into the program |
+| `AulumicConverter` | Aulumic Converter: its window, the conversion, the FLAC and DSF writers, its tests. It is built from the units in `src` |
 | `Tests` | The test program |
 | `Tools` | Development tools: an audio simulator, a library benchmark, check scripts |
 

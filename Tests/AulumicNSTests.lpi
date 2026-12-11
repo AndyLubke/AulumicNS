@@ -256,6 +256,11 @@
         <UnitName Value="TestAlac"/>
       </Unit>
       <Unit>
+        <Filename Value="TestApe.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestApe"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestMp3.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestMp3"/>
@@ -349,6 +354,11 @@
         <Filename Value="TestUpdateCheck.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestUpdateCheck"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestConverterLink.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestConverterLink"/>
       </Unit>
       <Unit>
         <Filename Value="TestPlaylistFormat.pas"/>

@@ -47,7 +47,7 @@ uses
   uAudioUtils, uMetaUtils, uOSUtils, uLibraryTypes, uLibraryManager, uUserStatsManager,
   uLibraryWatcher, uEngineStateManager, uPlaylistStore, uPlaylistFile, uPlaylistRows,
   uPlaylistImport, uAutoPlaylist, uMetadataCustodian, AuTagLoader, AuPropertiesForm, AuReplayGainForm, AuVirtualFolderForm,
-  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
+  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck, uConverterLink{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
   { a library list a device of the remote control has open: the place in the
@@ -258,6 +258,7 @@ type
     FRemoteDemoAt: QWord;
     FRemoteDemoQ: TRemoteRows;   // ... its queue
     FRemoteDemoQList, FRemoteDemoQVer, FRemoteDemoLVer: Integer;
+    FRemoteDemoMarks: array of record Key: string; Rating: Integer; Fav: Boolean; end;
     FRemoteDemoRows: TRemoteRows;   // the rows of the made-up playlist asked for last
     FRemoteDemoRowsN: Integer;
     FShotWait: Integer;
@@ -332,6 +333,12 @@ type
       AList: TTrackList; out AName: string): Boolean;
     procedure RemoteLibAction(const ACmd: TRemoteCommand);
     procedure RemoteListAction(const ACmd: TRemoteCommand);
+    function RemoteLibFolderPlace(const ADir: string): string;
+    function RemoteLibArtistPlace(const AAlbumArtist, AArtist: string): string;
+    procedure RemoteLibGo(const ACmd: TRemoteCommand; const APath: string);
+    procedure RemoteTrack(const ACmd: TRemoteCommand);
+    procedure RemoteAlbumOfTrackRated(const ACmd: TRemoteCommand; const ATrack: TTrackInfo);
+    procedure RemoteToList(const ACmd: TRemoteCommand);
     function RemoteTracksAction(AKind: TRemoteCmdKind; AList: TTrackList; const AWhat: string): string;
     function RemoteCanAdd(out ACanNext: Boolean): Boolean;
     procedure RemoteAddTracks(AList: TTrackList; ANext: Boolean);
@@ -524,6 +531,10 @@ type
     procedure MnLibOpenFolder(Sender: TObject);
     procedure MnVirtualFolder(Sender: TObject);
     procedure MnLibShowGroup(Sender: TObject);
+    procedure MnLibConvert(Sender: TObject);
+    procedure MnPlConvert(Sender: TObject);
+    procedure MnConverter(Sender: TObject);
+    procedure ConvertPaths(APaths: TStrings);
     procedure MnCheckTags(Sender: TObject);
     procedure MnCheckTagsAll(Sender: TObject);
     procedure MnPlCheckTags(Sender: TObject);
@@ -1546,6 +1557,8 @@ begin
     menus have them for the selection }
   M.Add('Calculate ReplayGain for the library...', @MnReplayGain, icWave);
   M.Add('Check tag consistency of the library...', @MnCheckTagsAll, icDocument);
+  { a program of its own beside this one: offered only when it is there }
+  if ConverterAvailable then M.Add('Convert audio files...', @MnConverter, icExport);
   M.AddSeparator;
   M.Add('Show log...', @MnLog, icLog, 'Ctrl+L');
   M.Add('Show Debug Play Queue...', @MnDebugQueue, icBug, 'Ctrl+D');

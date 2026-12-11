@@ -25,6 +25,9 @@ const
   REMOTE_ROWS_PAGE = 100;
   { the albums of the queue go out in pieces of so many }
   REMOTE_GROUPS_PAGE = 500;
+  { so many of the rows a text was found in are named in the answer; the
+    count is of all of them }
+  REMOTE_FIND_MAX = 500;
 
 type
   TRemoteRow = record
@@ -48,6 +51,7 @@ type
     No: string;
   end;
   TRemoteRows = array of TRemoteRow;
+  TRemoteFound = array of Integer;
 
   { an album of the queue: the row it begins at and what its heading shows }
   TRemoteGroup = record
@@ -180,16 +184,32 @@ function RemoteListsJson(AVersion: Integer; const AItems: TRemoteListItems): str
   never Play now in the playlist that Play now fills - it would replace the
   playlist by the selection. }
 function RemoteSelectionAllowed(const AItem: TRemoteListItem; AWhat: Integer): Boolean;
+{ Whether tracks can be added to the playlist at place ATarget: it is there,
+  it is no auto-playlist, and it is not the playlist the tracks come from
+  (ASource; -1: they come from the library). }
+function RemoteAddTarget(const AItems: TRemoteListItems; ATarget, ASource: Integer): Boolean;
 { the rows of the playlist at place AList of the list of version AVersion }
 function RemoteListJson(AVersion, AList, AFrom: Integer; const AItem: TRemoteListItem;
   ASeconds: Integer; const ARows: TRemoteRows): string;
 { a playlist asked for from a list that is no longer the one there is }
 function RemoteListGoneJson(AList: Integer): string;
 
+{ The rows of a queue or playlist that hold a text: every word of AText is in
+  the row's title, artist, album or album artist, in any order; capitals,
+  accents, full stops and commas do not count. The result names the first
+  REMOTE_FIND_MAX of them in the list's order, ACount is of all. }
+function RemoteFindRows(const ARows: TRemoteRows; const AText: string; out ACount: Integer): TRemoteFound;
+{ the answer for the queue of version AVersion ... }
+function RemoteQueueFoundJson(AVersion: Integer; const AText: string; ACount: Integer; const AFound: TRemoteFound): string;
+{ ... for a queue that is no longer the one asked about ... }
+function RemoteQueueFoundGoneJson(AVersion: Integer; const AText: string): string;
+{ ... and for the playlist at place AList of the list of version AVersion }
+function RemoteListFoundJson(AVersion, AList: Integer; const AText: string; ACount: Integer; const AFound: TRemoteFound): string;
+
 implementation
 
 uses
-  Classes, AuRemoteProto;
+  Classes, AuRemoteProto, uMetaUtils;
 
 function RemoteSubText(const AArtist, AAlbum: string): string;
 begin
@@ -340,6 +360,11 @@ function RemoteLibGroupsJson(ALid, AView, AVersion, AFrom, ARowCount: Integer; c
 begin
   Result := '{"t":"lgroups","lid":' + IntToStr(ALid) + ',"view":' + IntToStr(AView)
     + ',"ver":' + IntToStr(AVersion) + GroupsTail(AFrom, ARowCount, AGroups);
+end;
+
+function RemoteAddTarget(const AItems: TRemoteListItems; ATarget, ASource: Integer): Boolean;
+begin
+  Result := (ATarget >= 0) and (ATarget <= High(AItems)) and not AItems[ATarget].Auto and (ATarget <> ASource);
 end;
 
 function RemoteSelectionAllowed(const AItem: TRemoteListItem; AWhat: Integer): Boolean;
@@ -695,4 +720,102 @@ begin
   end;
 end;
 
+{ the form a text is compared in: as a search compares, without full stops
+  and commas }
+function FindForm(const S: string): string;
+var
+  I, N: Integer;
+begin
+  Result := SearchForm(S);
+  if (Pos('.', Result) = 0) and (Pos(',', Result) = 0) then Exit;
+  N := 0;
+  for I := 1 to Length(Result) do
+    if not (Result[I] in ['.', ',']) then
+    begin
+      Inc(N);
+      Result[N] := Result[I];
+    end;
+  SetLength(Result, N);
+end;
+
+function RemoteFindRows(const ARows: TRemoteRows; const AText: string; out ACount: Integer): TRemoteFound;
+var
+  Words: TStringList;
+  Title, Sub, Artist: string;
+  I, W, N: Integer;
+  Hit: Boolean;
+begin
+  Result := nil;
+  ACount := 0;
+  Words := TStringList.Create;
+  try
+    Words.Delimiter := ' ';
+    Words.StrictDelimiter := True;
+    Words.DelimitedText := FindForm(AText);
+    for I := Words.Count - 1 downto 0 do
+      if Words[I] = '' then Words.Delete(I);
+    if Words.Count = 0 then Exit;
+    N := 0;
+    Sub := '';
+    Artist := '';
+    for I := 0 to High(ARows) do
+    begin
+      Title := FindForm(ARows[I].Title);
+      { the tracks of an album follow each other with the same artist and
+        album: their form is made once }
+      if (I = 0) or (ARows[I].Sub <> ARows[I - 1].Sub) then Sub := FindForm(ARows[I].Sub);
+      if (I = 0) or (ARows[I].AlbumArtist <> ARows[I - 1].AlbumArtist) then Artist := FindForm(ARows[I].AlbumArtist);
+      Hit := True;
+      for W := 0 to Words.Count - 1 do
+        if (Pos(Words[W], Title) = 0) and (Pos(Words[W], Sub) = 0) and (Pos(Words[W], Artist) = 0) then
+        begin
+          Hit := False;
+          Break;
+        end;
+      if not Hit then Continue;
+      Inc(ACount);
+      if N >= REMOTE_FIND_MAX then Continue;
+      if N >= Length(Result) then SetLength(Result, N * 2 + 16);
+      Result[N] := I;
+      Inc(N);
+    end;
+    SetLength(Result, N);
+  finally
+    Words.Free;
+  end;
+end;
+function FoundTail(const AText: string; ACount: Integer; const AFound: TRemoteFound): string;
+var
+  SB: TStringBuilder;
+  I: Integer;
+begin
+  SB := TStringBuilder.Create;
+  try
+    SB.Append(',"q":').Append(JsonStr(AText)).Append(',"count":').Append(ACount).Append(',"rows":[');
+    for I := 0 to High(AFound) do
+    begin
+      if I > 0 then SB.Append(',');
+      SB.Append(AFound[I]);
+    end;
+    SB.Append(']}');
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+function RemoteQueueFoundJson(AVersion: Integer; const AText: string; ACount: Integer; const AFound: TRemoteFound): string;
+begin
+  Result := '{"t":"qfound","ver":' + IntToStr(AVersion) + FoundTail(AText, ACount, AFound);
+end;
+
+function RemoteQueueFoundGoneJson(AVersion: Integer; const AText: string): string;
+begin
+  Result := '{"t":"qfound","ver":' + IntToStr(AVersion) + ',"q":' + JsonStr(AText) + ',"gone":1}';
+end;
+
+function RemoteListFoundJson(AVersion, AList: Integer; const AText: string; ACount: Integer; const AFound: TRemoteFound): string;
+begin
+  Result := '{"t":"pfound","ver":' + IntToStr(AVersion) + ',"n":' + IntToStr(AList) + FoundTail(AText, ACount, AFound);
+end;
 end.

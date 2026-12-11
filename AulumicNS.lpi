@@ -26,8 +26,8 @@
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="1"/>
       <MinorVersionNr Value="1"/>
-      <BuildNr Value="29"/>
-      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 André Lubke" ProductName="Aulumic" ProductVersion="1.1.0.29"/>
+      <BuildNr Value="30"/>
+      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 André Lubke" ProductName="Aulumic" ProductVersion="1.1.0.30"/>
     </VersionInfo>
     <BuildModes Count="2">
       <Item1 Name="Debug" Default="True"/>
@@ -697,6 +697,22 @@
         <Filename Value="src/app/AuRemoteLists.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit153>
+      <Unit154>
+        <Filename Value="src/audio/ALDecApe.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit154>
+      <Unit155>
+        <Filename Value="src/audio/ALReaderAPE.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit155>
+      <Unit156>
+        <Filename Value="src/tags/file_ape.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit156>
+      <Unit157>
+        <Filename Value="src/app/uConverterLink.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit157>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

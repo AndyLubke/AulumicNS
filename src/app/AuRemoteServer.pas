@@ -58,6 +58,10 @@ type
       was built ('' = not said). Set before the first request. }
     AppVersion: string;
     AppBuilt: string;
+    { a short mark of the page served: a page that hears another mark than at
+      its first greeting was loaded from an earlier program and loads itself
+      anew; '' when there is no page or no hash }
+    PageMark: string;
     { ALink: the way to the player (nil: a site that only lets devices in) }
     constructor Create(AAccess: TRemoteAccess; const APage, APcName: string; ALink: TRemoteLink = nil);
     { ATick / ANow: the clock (the tests set it); APeer: the address the
@@ -375,6 +379,7 @@ begin
   inherited Create;
   FAccess := AAccess;
   FPage := APage;
+  if APage <> '' then PageMark := Copy(HexOf(Sha256Bytes(APage)), 1, 12);
   FPcName := APcName;
   FLink := ALink;
 end;
@@ -397,7 +402,7 @@ begin
   Result := (FLink <> nil) and ParseRemoteCommand(AText, Cmd);
   { a question without a connection to answer on is no question }
   if Result and (Cmd.Kind in [rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp,
-    rcLibFind, rcLibGroups, rcListGroups])
+    rcLibFind, rcLibGroups, rcListGroups, rcQueueFind, rcListFind, rcLibGo])
     and (AConn <= 0) then Result := False;
   if not Result then Exit;
   Cmd.Conn := AConn;
@@ -421,6 +426,7 @@ begin
   Result := '{"t":"hello","pc":' + JsonStr(FPcName);
   if AppVersion <> '' then Result := Result + ',"ver":' + JsonStr(AppVersion);
   if AppBuilt <> '' then Result := Result + ',"built":' + JsonStr(AppBuilt);
+  if PageMark <> '' then Result := Result + ',"page":' + JsonStr(PageMark);
   Result := Result + '}';
 end;
 

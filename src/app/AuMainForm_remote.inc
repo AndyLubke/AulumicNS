@@ -100,9 +100,9 @@ const
     stays alive whatever a device sends }
   QUESTIONS_PER_TICK = 4;
   QUESTIONS = [rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp, rcLibFind,
-    rcLibGroups, rcListGroups];
+    rcLibGroups, rcListGroups, rcQueueFind, rcListFind, rcLibGo];
   CHANGES = [rcQueuePlay, rcQueueRemove, rcListPlay, rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcQueueRemoveSome,
-    rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll];
+    rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll, rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo];
   SOUND = [rcTone, rcPreset, rcReplayGain];
   TRACK = [rcPlayPause, rcNext, rcPrev, rcSeek];
 var
@@ -231,15 +231,17 @@ begin
         FPl.RefreshRatings;
       end;
     rcHeart: BannerHeart(nil);
-    rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcListGroups: RemoteAnswer(ACmd);
+    rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcListGroups, rcQueueFind, rcListFind: RemoteAnswer(ACmd);
     rcQueuePlay: RemoteQueuePlay(ACmd.Value);
     rcQueueRemove: RemoteQueueRemove([ACmd.Value]);
     rcQueueRemoveSome: RemoteQueueRemove(ACmd.Rows);
     rcQueueRemoveAll: RemoteQueueRemoveAllBut(ACmd.Value, ACmd.Rows);
     rcListPlay: RemoteListPlay(ACmd.Value, ACmd.Value2, ACmd.Value3);
-    rcLibOpen, rcLibRows, rcLibUp, rcLibFind, rcLibGroups: RemoteLibAnswer(ACmd);
+    rcLibOpen, rcLibRows, rcLibUp, rcLibFind, rcLibGroups, rcLibGo: RemoteLibAnswer(ACmd);
     rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcLibAll: RemoteLibAction(ACmd);
     rcListSome, rcListAll: RemoteListAction(ACmd);
+    rcQueueTrack, rcListTrack, rcLibTrack: RemoteTrack(ACmd);
+    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo: RemoteToList(ACmd);
     rcTone, rcPreset, rcReplayGain, rcShuffle, rcRepeat, rcStopAfter: RemoteSetting(ACmd);
   end;
 end;
@@ -858,8 +860,33 @@ end;
 
 { a device's question, answered to that device }
 procedure TMainForm.RemoteAnswer(const ACmd: TRemoteCommand);
+var
+  Found: TRemoteFound;
+  N: Integer;
 begin
   case ACmd.Kind of
+    rcQueueFind:
+      begin
+        RemoteMakeQueue;
+        if ACmd.Value <> FRemoteQVer then
+          RemoteLink.Reply(ACmd.Conn, RemoteQueueFoundGoneJson(ACmd.Value, ACmd.Text))
+        else
+        begin
+          Found := RemoteFindRows(FRemoteQRows, ACmd.Text, N);
+          RemoteLink.Reply(ACmd.Conn, RemoteQueueFoundJson(FRemoteQVer, ACmd.Text, N, Found));
+        end;
+      end;
+    rcListFind:
+      begin
+        RemoteCheckLists;
+        if (ACmd.Value <> FRemoteLVer) or not RemoteMakeListRows(ACmd.Value2) then
+          RemoteLink.Reply(ACmd.Conn, RemoteListGoneJson(ACmd.Value2))
+        else
+        begin
+          Found := RemoteFindRows(FRemoteRows, ACmd.Text, N);
+          RemoteLink.Reply(ACmd.Conn, RemoteListFoundJson(FRemoteLVer, ACmd.Value2, ACmd.Text, N, Found));
+        end;
+      end;
     rcQueueRows:
       begin
         RemoteMakeQueue;
@@ -1462,6 +1489,7 @@ begin
   RemoteLibCheck;
   case ACmd.Kind of
     rcLibRows: RemoteLibReply(ACmd.Conn, ACmd.Value, ACmd.Value2, ACmd.Value3);
+    rcLibGo: RemoteLibGo(ACmd, FPlayingPath);
     rcLibFind: RemoteLibReply(ACmd.Conn, RemoteLibListId('', Trim(ACmd.Text)), ACmd.Value, 0);
     rcLibGroups:
       { the albums of a found list; any other list has none }
@@ -1956,6 +1984,346 @@ begin
   end;
 end;
 
+{ The place of a folder in the tree of the library, found from the library
+  folders downwards ('' when it is not below one of them). }
+function TMainForm.RemoteLibFolderPlace(const ADir: string): string;
+var
+  Pane: TLibraryPane;
+  N, C, Deeper: TAuTreeNode;
+  Dir, P: string;
+  I, Depth: Integer;
+begin
+  Result := '';
+  Pane := RemoteLibPane;
+  Dir := ExcludeTrailingPathDelimiter(ADir);
+  N := nil;
+  for I := 0 to Pane.Tree.RootCount - 1 do
+    if Pane.Category(Pane.Tree.Roots(I)) = lcFolders then N := Pane.Tree.Roots(I);
+  if (N = nil) or (Dir = '') then Exit;
+  for Depth := 0 to 64 do
+  begin
+    Pane.Tree.Expand(N);
+    Deeper := nil;
+    for I := 0 to N.Count - 1 do
+    begin
+      C := N[I];
+      if (Pane.NodeType(C) <> lntFolder) or Pane.IsVirtualLink(C) then Continue;
+      P := ExcludeTrailingPathDelimiter(C.Path);
+      if SameText(P, Dir) then Exit(Pane.Tree.NodePath(C));
+      if SameText(Copy(Dir, 1, Length(P) + 1), P + PathDelim) then
+      begin
+        Deeper := C;
+        Break;
+      end;
+    end;
+    if Deeper = nil then Exit;
+    N := Deeper;
+  end;
+end;
+
+{ the place of an artist in the Artists group of the tree: the album artist,
+  else the artist ('' when the group is not shown or has neither) }
+function TMainForm.RemoteLibArtistPlace(const AAlbumArtist, AArtist: string): string;
+var
+  Pane: TLibraryPane;
+  N: TAuTreeNode;
+  Names: array[0..1] of string;
+  I, K: Integer;
+begin
+  Result := '';
+  Pane := RemoteLibPane;
+  N := nil;
+  for I := 0 to Pane.Tree.RootCount - 1 do
+    if Pane.Category(Pane.Tree.Roots(I)) = lcArtists then N := Pane.Tree.Roots(I);
+  if N = nil then Exit;
+  Pane.Tree.Expand(N);
+  Names[0] := AAlbumArtist;
+  Names[1] := AArtist;
+  for K := 0 to 1 do
+    if Names[K] <> '' then
+      for I := 0 to N.Count - 1 do
+        if SameText(N[I].Text, Names[K]) then Exit(Pane.Tree.NodePath(N[I]));
+end;
+
+{ The library opened where the track APath belongs: at the folder of its
+  album, or at its artist - the artist's place in the tree, else what a search
+  for the name finds. The device gets that list as if it had opened it, or a
+  line that says why not. }
+procedure TMainForm.RemoteLibGo(const ACmd: TRemoteCommand; const APath: string);
+var
+  T: TTrackInfo;
+  Place, Shown: string;
+begin
+  RemoteLibCheck;
+  if (APath = '') or (FLibrary = nil) or not FLibrary.TryGetTrack(APath, T) then
+  begin
+    RemoteLink.Reply(ACmd.Conn, RemoteNoteJson('This track is not in the library.'));
+    Exit;
+  end;
+  if ACmd.Value = REMOTE_GO_ARTIST then
+  begin
+    Place := RemoteLibArtistPlace(T.AlbumArtist, T.Artist);
+    if Place = '' then
+    begin
+      Shown := Trim(T.AlbumArtist);
+      if Shown = '' then Shown := Trim(T.Artist);
+      Shown := Copy(Shown, 1, REMOTE_SEARCH_MAX);
+      if Length(Shown) < REMOTE_SEARCH_MIN then
+        RemoteLink.Reply(ACmd.Conn, RemoteNoteJson('This track names no artist.'))
+      else
+        RemoteLibReply(ACmd.Conn, RemoteLibListId('', Shown), ACmd.Value2, 0);
+      Exit;
+    end;
+  end
+  else
+  begin
+    Place := RemoteLibFolderPlace(ExtractFilePath(CueRealFile(T.FilePath)));
+    if Place = '' then
+    begin
+      RemoteLink.Reply(ACmd.Conn, RemoteNoteJson('The folder of this album is not in the library.'));
+      Exit;
+    end;
+  end;
+  RemoteLibReply(ACmd.Conn, RemoteLibListId(Place, ''), ACmd.Value2, 0);
+end;
+
+{ One track's rating and heart, asked for or set by a device: a track of the
+  queue, of a playlist or of the library's list view. Only a track the
+  library has can have them; the device hears what the track has now. }
+procedure TMainForm.RemoteTrack(const ACmd: TRemoteCommand);
+var
+  L: TTrackList;
+  T: TTrackInfo;
+  St: PUserTrackStats;
+  Path, Shown, Primary, Fallback: string;
+  Known, Fav: Boolean;
+  I, Rating: Integer;
+begin
+  Path := '';
+  case ACmd.Kind of
+    rcQueueTrack:
+      begin
+        RemoteMakeQueue;
+        for I := 0 to High(FRemoteQRows) do
+          if FRemoteQRows[I].Id = ACmd.Value2 then
+          begin
+            Path := FRemoteQRows[I].Path;
+            Break;
+          end;
+      end;
+    rcListTrack:
+      begin
+        RemoteCheckLists;
+        if (ACmd.Value2 = FRemoteLVer) and RemoteMakeListRows(ACmd.Value3) and (ACmd.Value4 <= High(FRemoteRows)) then
+          Path := FRemoteRows[ACmd.Value4].Path;
+      end;
+    rcLibTrack:
+      begin
+        RemoteLibCheck;
+        if ACmd.Value3 = FRemoteLibVer then
+        begin
+          L := TTrackList.Create;
+          try
+            { the list view (view 0): a row that is one track }
+            if RemoteLibCollect(ACmd.Value2, 0, [ACmd.Value4], False, L, Shown) and (L.Count = 1) then
+              Path := L[0]^.FilePath;
+          finally
+            L.Free;
+          end;
+        end;
+      end;
+  end;
+  Known := (Path <> '') and (FLibrary <> nil) and (UserStatsManager <> nil) and FLibrary.TryGetTrack(Path, T)
+    and FLibrary.TrackStatsKeys(Path, Primary, Fallback);
+  if Known and (ACmd.Value >= REMOTE_TRACK_ALBUM) then
+  begin
+    RemoteAlbumOfTrackRated(ACmd, T);
+    Exit;
+  end;
+  if Known and (ACmd.Value >= REMOTE_TRACK_RATE) then
+    UserStatsManager.SetRatingOf(Primary, Fallback, EnsureRange(ACmd.Value - REMOTE_TRACK_RATE, 0, REMOTE_RATING_MAX))
+  else if Known and (ACmd.Value = REMOTE_TRACK_HEART) then
+    FLibrary.ToggleAlbumFavorite(T.AlbumArtist, T.Album, T.Title);
+  if Known and (ACmd.Value <> REMOTE_TRACK_ASK) then
+  begin
+    FPl.RefreshRatings;
+    PlRatingChanged(nil);
+  end;
+  Rating := 0;
+  Fav := False;
+  if Known then
+  begin
+    St := UserStatsManager.PeekStatsOf(Primary, Fallback);
+    if St <> nil then
+    begin
+      Rating := EnsureRange(St^.Rating, 0, REMOTE_RATING_MAX);
+      Fav := St^.IsFavorite;
+    end;
+  end;
+  if ACmd.Conn > 0 then RemoteLink.Reply(ACmd.Conn, RemoteTrackJson(RemoteTrackOf(ACmd), Known, Rating, Fav));
+end;
+
+{ The rating and heart of the whole album a track belongs to (an album as the
+  album tiles have it), asked for or set. Stars go to every track. The heart
+  is the program's own album heart: it is on while one track of the album is
+  a favourite; turning it on makes the tracks without a rating favourites
+  with five stars and leaves the ratings of 1 to 4, turning it off takes the
+  favourites and their five stars away. }
+procedure TMainForm.RemoteAlbumOfTrackRated(const ACmd: TRemoteCommand; const ATrack: TTrackInfo);
+var
+  One, All: TTrackList;
+  What, Common, I, Unrated, Five, Fav: Integer;
+  Mixed: Boolean;
+
+  { what the album's tracks have now; the first track without a rating, with
+    five stars and that is a favourite (-1: none) }
+  procedure Gather;
+  var
+    K, R: Integer;
+    P, F: string;
+    St: PUserTrackStats;
+    IsFav: Boolean;
+  begin
+    Common := -1;
+    Mixed := False;
+    Unrated := -1;
+    Five := -1;
+    Fav := -1;
+    for K := 0 to All.Count - 1 do
+    begin
+      R := 0;
+      IsFav := False;
+      if FLibrary.TrackStatsKeys(All[K]^.FilePath, P, F) then
+      begin
+        St := UserStatsManager.PeekStatsOf(P, F);
+        if St <> nil then
+        begin
+          R := EnsureRange(St^.Rating, 0, REMOTE_RATING_MAX);
+          IsFav := St^.IsFavorite;
+        end;
+      end;
+      if Common < 0 then Common := R
+      else if R <> Common then Mixed := True;
+      if (R = 0) and (Unrated < 0) then Unrated := K;
+      if (R = REMOTE_RATING_MAX) and (Five < 0) then Five := K;
+      if IsFav and (Fav < 0) then Fav := K;
+    end;
+    if (Common < 0) or Mixed then Common := 0;
+  end;
+
+var
+  P, F: string;
+begin
+  What := ACmd.Value - REMOTE_TRACK_ALBUM;
+  One := TTrackList.Create;
+  All := TTrackList.Create;
+  try
+    One.Add(ATrack);
+    FLibrary.GetAlbumsOfTracks(One, All);
+    Gather;
+    if (What >= REMOTE_TRACK_RATE) and (All.Count > 0) then
+    begin
+      for I := 0 to All.Count - 1 do
+        if FLibrary.TrackStatsKeys(All[I]^.FilePath, P, F) then
+          UserStatsManager.SetRatingOf(P, F, EnsureRange(What - REMOTE_TRACK_RATE, 0, REMOTE_RATING_MAX));
+    end
+    else if (What = REMOTE_TRACK_HEART) and (All.Count > 0) then
+    begin
+      { the program's heart is turned for one track and takes the album with
+        it: to turn it off a track that is a favourite is named; to turn it
+        on one without a rating, so that no rating of 1 to 4 is overwritten }
+      if Fav >= 0 then I := Fav
+      else if Unrated >= 0 then I := Unrated
+      else I := Five;
+      { every track has its own rating of 1 to 4: the heart would have to
+        change one of them, so it stays off and the device hears why }
+      if I >= 0 then FLibrary.ToggleAlbumFavorite(All[I]^.AlbumArtist, All[I]^.Album, All[I]^.Title)
+      else if ACmd.Conn > 0 then
+        RemoteLink.Reply(ACmd.Conn, RemoteNoteJson('Every track of this album has its own rating. The heart would change one of them.'));
+    end;
+    if What <> REMOTE_TRACK_ASK then
+    begin
+      FPl.RefreshRatings;
+      PlRatingChanged(nil);
+      Gather;
+    end;
+    if ACmd.Conn > 0 then
+      RemoteLink.Reply(ACmd.Conn, RemoteAlbumJson(RemoteTrackOf(ACmd), All.Count, Common, Mixed, Fav >= 0));
+  finally
+    All.Free;
+    One.Free;
+  end;
+end;
+
+{ Rows of the library or of a playlist added at the end of a playlist, as
+  Add to playlist in the program does. The playlist that plays takes them
+  into the queue too. Only tracks the library has can go. }
+procedure TMainForm.RemoteToList(const ACmd: TRemoteCommand);
+var
+  L: TTrackList;
+  Picked: TRemoteFlags;
+  Tr: TTrackInfo;
+  Note, What, Shown: string;
+  FromList, CanNext: Boolean;
+  I, Source, ListsVer: Integer;
+begin
+  L := TTrackList.Create;
+  try
+    Note := '';
+    RemoteCheckLists;
+    RemoteMakeLists;
+    FromList := ACmd.Kind in [rcListSomeTo, rcListAllTo];
+    if FromList then
+    begin
+      Source := ACmd.Value2;
+      ListsVer := ACmd.Value;
+    end
+    else
+    begin
+      Source := -1;
+      ListsVer := ACmd.Value3;
+    end;
+    { a playlist seen in another version of the list may be another one now }
+    if ListsVer <> FRemoteLVer then Note := 'The playlists changed. Choose again.'
+    else if not RemoteAddTarget(FRemoteLItems, ACmd.Value5, Source) then Note := 'Nothing can be added to that playlist.'
+    else if FromList then
+    begin
+      if not RemoteMakeListRows(Source) or not RemotePickRows(Length(FRemoteRows), ACmd.Rows, RemoteAllBut(ACmd), Picked) then
+        Note := 'Nothing to add there.'
+      else if FLibrary <> nil then
+        for I := 0 to High(FRemoteRows) do
+        begin
+          if (I and 1023) = 1023 then KeepWindowAlive;
+          if Picked[I] and FLibrary.TryGetTrack(FRemoteRows[I].Path, Tr) then L.Add(Tr);
+        end;
+    end
+    else
+    begin
+      RemoteLibCheck;
+      if ACmd.Value4 <> FRemoteLibVer then Note := 'The library changed. Choose again.'
+      else if not RemoteLibCollect(ACmd.Value, ACmd.Value2, ACmd.Rows, RemoteAllBut(ACmd), L, What) then
+        Note := 'Nothing to add there.';
+    end;
+    if Note = '' then
+    begin
+      Shown := FRemoteLItems[ACmd.Value5].Name;
+      if L.Count = 0 then Note := 'Nothing to add there.'
+      else if not RemoteAddAllowed(L.Count, FRemoteLItems[ACmd.Value5].Count) then
+        Note := Format('Too many tracks at once (%d). Add a smaller part.', [L.Count])
+      else
+      begin
+        if SameText(Shown, FPlayingPl) and RemoteCanAdd(CanNext) then RemoteAddTracks(L, False)
+        else AddTracksToPlaylist(Shown, L);
+        if L.Count = 1 then Note := '1 track added to ' + Shown
+        else Note := Format('%d tracks added to %s', [L.Count, Shown]);
+      end;
+    end;
+    if (Note <> '') and (ACmd.Conn > 0) then RemoteLink.Reply(ACmd.Conn, RemoteNoteJson(Note));
+  finally
+    L.Free;
+  end;
+end;
+
 {$IFDEF DEBUG}
 { ---- --remote-demo: the remote control shows and changes made-up playlists
   and a made-up queue of the demo library; nothing is played and nothing of
@@ -2075,6 +2443,7 @@ var
   Keep: TRemoteRows;
   Gone: Boolean;
   Flags: TRemoteFlags;
+  Found: TRemoteFound;
 
   { rows played now (they become the made-up queue), put behind the playing
     track or added to it; the line for the device }
@@ -2163,6 +2532,102 @@ begin
     { the library is the real one (a scratch copy has the demo library);
       what is done with a row, or with several, changes the made-up queue }
     rcLibOpen, rcLibRows, rcLibUp, rcLibFind, rcLibGroups: RemoteLibAnswer(ACmd);
+    { the made-up playing track has no file: a track of its album stands for it }
+    rcLibGo:
+      begin
+        What := '';
+        L := TTrackList.Create;
+        try
+          if FLibrary <> nil then FLibrary.GetAllTracks(L);
+          for I := 0 to L.Count - 1 do
+            if SameText(L[I]^.Album, FRemoteDemoNow.Album) then
+            begin
+              What := L[I]^.FilePath;
+              Break;
+            end;
+        finally
+          L.Free;
+        end;
+        RemoteLibGo(ACmd, What);
+      end;
+    { ratings and hearts are kept per row as the device names it, and lost at the end }
+    rcQueueTrack, rcListTrack, rcLibTrack:
+      begin
+        What := RemoteTrackOf(ACmd);
+        K := -1;
+        for I := 0 to High(FRemoteDemoMarks) do
+          if FRemoteDemoMarks[I].Key = What then K := I;
+        N := ACmd.Value;
+        if N >= REMOTE_TRACK_ALBUM then Dec(N, REMOTE_TRACK_ALBUM);
+        if (K < 0) and (N <> REMOTE_TRACK_ASK) then
+        begin
+          K := Length(FRemoteDemoMarks);
+          SetLength(FRemoteDemoMarks, K + 1);
+          FRemoteDemoMarks[K].Key := What;
+          { an album whose heart alone was turned keeps its differing ratings (-1) }
+          if ACmd.Value >= REMOTE_TRACK_ALBUM then FRemoteDemoMarks[K].Rating := -1 else FRemoteDemoMarks[K].Rating := 0;
+          FRemoteDemoMarks[K].Fav := False;
+        end;
+        if N >= REMOTE_TRACK_RATE then FRemoteDemoMarks[K].Rating := N - REMOTE_TRACK_RATE
+        else if N = REMOTE_TRACK_HEART then FRemoteDemoMarks[K].Fav := not FRemoteDemoMarks[K].Fav;
+        if ACmd.Conn > 0 then
+        begin
+          { an album of eight tracks: until its stars are set, their ratings differ }
+          if ACmd.Value >= REMOTE_TRACK_ALBUM then
+          begin
+            if K < 0 then RemoteLink.Reply(ACmd.Conn, RemoteAlbumJson(What, 8, 0, True, False))
+            else RemoteLink.Reply(ACmd.Conn, RemoteAlbumJson(What, 8, Max(0, FRemoteDemoMarks[K].Rating),
+              FRemoteDemoMarks[K].Rating < 0, FRemoteDemoMarks[K].Fav));
+          end
+          else if K < 0 then RemoteLink.Reply(ACmd.Conn, RemoteTrackJson(What, True, 0, False))
+          else RemoteLink.Reply(ACmd.Conn, RemoteTrackJson(What, True, FRemoteDemoMarks[K].Rating, FRemoteDemoMarks[K].Fav));
+        end;
+      end;
+    { tracks for a playlist are counted and named; the made-up playlists stay as they are }
+    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo:
+      begin
+        Items := RemoteDemoListItems;
+        N := 0;
+        if ACmd.Kind in [rcListSomeTo, rcListAllTo] then
+        begin
+          if (ACmd.Value <> FRemoteDemoLVer) or (ACmd.Value2 >= REMOTE_DEMO_LISTS) then Note := 'The playlists changed. Choose again.'
+          else if not RemoteAddTarget(Items, ACmd.Value5, ACmd.Value2) then Note := 'Nothing can be added to that playlist.'
+          else if not RemotePickRows(REMOTE_DEMO_LIST_COUNTS[ACmd.Value2], ACmd.Rows, RemoteAllBut(ACmd), Flags) then
+            Note := 'Nothing to add there.'
+          else
+          begin
+            for I := 0 to High(Flags) do
+              if Flags[I] then Inc(N);
+            Note := '';
+          end;
+        end
+        else
+        begin
+          RemoteLibCheck;
+          L := TTrackList.Create;
+          try
+            if ACmd.Value3 <> FRemoteDemoLVer then Note := 'The playlists changed. Choose again.'
+            else if not RemoteAddTarget(Items, ACmd.Value5, -1) then Note := 'Nothing can be added to that playlist.'
+            else if ACmd.Value4 <> FRemoteLibVer then Note := 'The library changed. Choose again.'
+            else if not RemoteLibCollect(ACmd.Value, ACmd.Value2, ACmd.Rows, RemoteAllBut(ACmd), L, What) then Note := 'Nothing to add there.'
+            else
+            begin
+              N := L.Count;
+              Note := '';
+            end;
+          finally
+            L.Free;
+          end;
+        end;
+        if Note = '' then
+        begin
+          if N = 0 then Note := 'Nothing to add there.'
+          else if not RemoteAddAllowed(N, Items[ACmd.Value5].Count) then Note := Format('Too many tracks at once (%d). Add a smaller part.', [N])
+          else if N = 1 then Note := '1 track added to ' + Items[ACmd.Value5].Name
+          else Note := Format('%d tracks added to %s', [N, Items[ACmd.Value5].Name]);
+        end;
+        if ACmd.Conn > 0 then RemoteLink.Reply(ACmd.Conn, RemoteNoteJson(Note));
+      end;
     rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcLibAll:
       begin
         L := TTrackList.Create;
@@ -2229,6 +2694,23 @@ begin
     rcQueueGroups:
       RemoteLink.Reply(ACmd.Conn, RemoteGroupsJson(FRemoteDemoQVer, ACmd.Value, Length(FRemoteDemoQ),
         RemoteMarkGroups(FRemoteDemoQ)));
+    rcQueueFind:
+      if ACmd.Value <> FRemoteDemoQVer then
+        RemoteLink.Reply(ACmd.Conn, RemoteQueueFoundGoneJson(ACmd.Value, ACmd.Text))
+      else
+      begin
+        Found := RemoteFindRows(FRemoteDemoQ, ACmd.Text, N);
+        RemoteLink.Reply(ACmd.Conn, RemoteQueueFoundJson(FRemoteDemoQVer, ACmd.Text, N, Found));
+      end;
+    rcListFind:
+      if (ACmd.Value <> FRemoteDemoLVer) or (ACmd.Value2 >= REMOTE_DEMO_LISTS) then
+        RemoteLink.Reply(ACmd.Conn, RemoteListGoneJson(ACmd.Value2))
+      else
+      begin
+        Rows := RemoteDemoListRows(ACmd.Value2);
+        Found := RemoteFindRows(Rows, ACmd.Text, N);
+        RemoteLink.Reply(ACmd.Conn, RemoteListFoundJson(FRemoteDemoLVer, ACmd.Value2, ACmd.Text, N, Found));
+      end;
     rcLists:
       RemoteLink.Reply(ACmd.Conn, RemoteListsJson(FRemoteDemoLVer, RemoteDemoListItems));
     rcListRows:

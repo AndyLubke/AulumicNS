@@ -66,12 +66,15 @@ type
     procedure BrokenFileWithSeveralThreads;
     procedure StopWithSeveralThreadsEndsCleanly;
     procedure TracksWithoutAnAlbumTagGetTheirTrackGainOnly;
+    procedure AMonkeysAudioFileIsMeasuredAsItsSamples;
   end;
 
 implementation
 
 uses
-  Math, uAppConsts, TestHelpers;
+  Math, base64, uAppConsts, ALReaderAPE, TestHelpers;
+
+{$I ApeFixtures.inc}
 
 const
   GAIN_DELTA = 0.2;   // dB
@@ -215,6 +218,79 @@ begin
   AssertEquals('No album peak', 0.0, A^.AlbumPeak, 0.0);
   AssertEquals('None for the other either', 0.0, B^.AlbumGain, 0.0);
   AssertTrue('The broken one: decode error', FindResult('03 - Broken.wav')^.Status = rsDecodeError);
+end;
+
+// A Monkey's Audio file and a WAV file with the samples it decodes to get
+// the same gain and peak
+procedure TTestReplayGainThread.AMonkeysAudioFileIsMeasuredAsItsSamples;
+var
+  Groups: TRGAlbumGroups;
+  A, W: PRGScanResult;
+  S: string;
+  B, Pcm, Wav: TBytes;
+  R: TApeReader;
+  N, Total: Integer;
+
+  procedure Put32(AAt: Integer; AValue: Cardinal);
+  begin
+    Wav[AAt] := AValue and $FF;
+    Wav[AAt + 1] := (AValue shr 8) and $FF;
+    Wav[AAt + 2] := (AValue shr 16) and $FF;
+    Wav[AAt + 3] := AValue shr 24;
+  end;
+
+begin
+  FLooseTracks := True;
+  ForceDirectories(FDir + 'Ape');
+  S := DecodeStringBase64(APE_TONE16_2000_B64);
+  B := nil;
+  SetLength(B, Length(S));
+  Move(S[1], B[0], Length(S));
+  WriteFileBytes(FDir + 'Ape\01 - Tone.ape', B);
+
+  Pcm := nil;
+  SetLength(Pcm, APE_TONE16_2000_BYTES);
+  R := TApeReader.Create(FDir + 'Ape\01 - Tone.ape');
+  try
+    Total := 0;
+    while Total < Length(Pcm) do
+    begin
+      N := R.ReadData(@Pcm[Total], Length(Pcm) - Total);
+      if N = 0 then Break;
+      Inc(Total, N);
+    end;
+    AssertEquals(Length(Pcm), Total);
+    AssertEquals(22050, Integer(R.SampleRate));
+  finally
+    R.Free;
+  end;
+  // the same samples as a WAV file: 16 bit, two channels, 22.05 kHz
+  Wav := nil;
+  SetLength(Wav, 44 + Length(Pcm));
+  Move('RIFF'[1], Wav[0], 4);
+  Put32(4, 36 + Length(Pcm));
+  Move('WAVEfmt '[1], Wav[8], 8);
+  Put32(16, 16);
+  Wav[20] := 1; Wav[21] := 0; Wav[22] := 2; Wav[23] := 0;
+  Put32(24, 22050);
+  Put32(28, 22050 * 4);
+  Wav[32] := 4; Wav[33] := 0; Wav[34] := 16; Wav[35] := 0;
+  Move('data'[1], Wav[36], 4);
+  Put32(40, Length(Pcm));
+  Move(Pcm[0], Wav[44], Length(Pcm));
+  WriteFileBytes(FDir + 'Ape\02 - Tone.wav', Wav);
+
+  Groups := TRGAlbumGroups.Create;
+  Groups.Add(Group(['Ape\01 - Tone.ape', 'Ape\02 - Tone.wav']));
+  RunScan(Groups);
+  AssertEquals('Two results', 2, FResults.Count);
+  A := FindResult('01 - Tone.ape');
+  W := FindResult('02 - Tone.wav');
+  AssertTrue('The WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The Monkey''s Audio file is measured', A^.Status = rsTrackOnly);
+  AssertTrue('A gain that says something: ' + FloatToStr(W^.TrackGain), Abs(W^.TrackGain) > 0.5);
+  AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak', W^.TrackPeak, A^.TrackPeak, 1e-12);
 end;
 
 function TTestReplayGainThread.FindResult(const AFileName: string): PRGScanResult;

@@ -24,6 +24,8 @@ type
     FForm: TForm;
     FClicks: Integer;
     FPart: Integer;
+    FBarSwitches: Integer;
+    procedure BarSwitched(Sender: TObject);
     procedure LabelClick(Sender: TObject);
     procedure PartClick(Sender: TObject; Index: Integer);
     procedure RowText(Sender: TObject; Row, Col: Integer; var AText: string);
@@ -38,6 +40,7 @@ type
     procedure TypingWorksInAListThatDrawsItsOwnRows;
     procedure EnterInThePageListOfPreferencesKeepsItOpen;
     procedure ADraggedColumnEdgeFollowsThePointer;
+    procedure TheScrollBarsOfAListComeToRest;
   end;
 
 implementation
@@ -62,6 +65,54 @@ end;
 procedure TTestKeyboardLinks.TearDown;
 begin
   FreeAndNil(FForm);
+end;
+
+procedure TTestKeyboardLinks.BarSwitched(Sender: TObject);
+begin
+  Inc(FBarSwitches);
+end;
+
+{ A list whose rows fit only while the bar along the bottom is not shown,
+  and whose columns need that bar: both bars are decided first and a bar is
+  switched or moved only when that changes something. Switching one off and
+  on again at every look makes the layout start over each time. A list of a
+  few pixels gives its bars no place left of or above itself. }
+procedure TTestKeyboardLinks.TheScrollBarsOfAListComeToRest;
+var
+  L: TAuListView;
+  I, Bars: Integer;
+  B: TControl;
+begin
+  L := TAuListView.Create(FForm);
+  L.Parent := FForm;
+  L.ShowHeader := False;
+  L.RowHeight := 20;
+  L.AddColumn('Line', 600);
+  L.FitPending := False;
+  L.SetBounds(0, 0, 300, 105);        // five rows are 100: they fit, but not above a bar
+  L.RowCount := 5;
+  Bars := 0;
+  for I := 0 to L.ControlCount - 1 do
+    if L.Controls[I] is TAuScrollBar then
+    begin
+      Inc(Bars);
+      AssertTrue('Both bars are shown', L.Controls[I].Visible);
+      L.Controls[I].AddHandlerOnVisibleChanged(@BarSwitched);
+    end;
+  AssertEquals(2, Bars);
+  FBarSwitches := 0;
+  L.RowCount := 5;                    // the same list looked at again
+  L.SetBounds(0, 0, 300, 105);
+  AssertEquals('No bar is switched when nothing changed', 0, FBarSwitches);
+
+  L.SetBounds(0, 0, 5, 5);
+  for I := 0 to L.ControlCount - 1 do
+    if L.Controls[I] is TAuScrollBar then
+    begin
+      B := L.Controls[I];
+      AssertTrue('A bar starts inside the list', (B.Left >= 0) and (B.Top >= 0));
+      L.Controls[I].RemoveHandlerOnVisibleChanged(@BarSwitched);
+    end;
 end;
 
 procedure TTestKeyboardLinks.LabelClick(Sender: TObject);
