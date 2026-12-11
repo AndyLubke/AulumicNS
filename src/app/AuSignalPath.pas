@@ -337,6 +337,7 @@ begin
   else if E = '.wav' then Result := 'WAV'
   else if (E = '.aiff') or (E = '.aif') or (E = '.aifc') then Result := 'AIFF'
   else if E = '.m4a' then Result := 'ALAC'
+  else if E = '.ape' then Result := 'APE'
   else if E = '.mp3' then Result := 'MP3'
   else if E = '.aac' then Result := 'AAC'
   else if E = '.dsf' then Result := 'DSF'
@@ -463,6 +464,8 @@ begin
     P.AddStage(icBolt, 'Decoder', 'Built-in FLAC decoder  ·  lossless', stTransparent)
   else if Codec = 'ALAC' then
     P.AddStage(icBolt, 'Decoder', 'Built-in Apple Lossless decoder  ·  lossless', stTransparent)
+  else if Codec = 'APE' then
+    P.AddStage(icBolt, 'Decoder', 'Built-in Monkey''s Audio decoder  ·  lossless', stTransparent)
   else if Lossy then
     { the decoder adds nothing of its own: what the file holds goes on
       unchanged, but the file itself is not the full recording }

@@ -178,6 +178,11 @@ function  HeadroomChainKey(const ACfg: TPlayThreadConfig; const AFileName: strin
 // (AUseDoP) and it has at most two channels: more channels can only be mixed
 // to stereo as PCM. False for every other file.
 function  DsdGoesOutAsDsd(AUseDoP: Boolean; const AFileName: string): Boolean;
+// The file source of a PCM file by its kind (WAV, FLAC, AIFF, Apple Lossless,
+// AAC, Monkey's Audio, MP3): the decoder alone, with the channels, rate and
+// bit depth of the file. nil for any other kind of file; raises what the
+// decoder raises for a file it cannot read.
+function  CreatePcmFileSource(const Filename: string): TAudioSource;
 function  CreateSourceFor(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
   AFloatDSP: TResamplerFloatDSPProc; const Filename: string;
   out InRate, OutRate: integer): TAudioSource;
@@ -402,6 +407,32 @@ begin
   if not IsPcmToDsdMultiple(Result) then Result := 0;
 end;
 
+function CreatePcmFileSource(const Filename: string): TAudioSource;
+begin
+  if IsWavFile(Filename) then
+    Result := TWavSource.Create(Filename)
+  else if IsFlacFile(Filename) then
+    Result := TFlacSource.Create(Filename)
+  else if IsAiffFile(Filename) then
+    Result := TAiffSource.Create(Filename)
+  else if IsM4aFile(Filename) then
+  begin
+    // an .m4a file holds Apple Lossless or AAC
+    if M4aHoldsAac(Filename) then
+      Result := TAacSource.Create(Filename)
+    else
+      Result := TAlacSource.Create(Filename);
+  end
+  else if IsAacFile(Filename) then
+    Result := TAacSource.Create(Filename)
+  else if IsApeFile(Filename) then
+    Result := TApeSource.Create(Filename)
+  else if IsMp3File(Filename) then
+    Result := TMp3Source.Create(Filename)
+  else
+    Result := nil;
+end;
+
 function CreateSourceFor(const ACfg: TPlayThreadConfig; ADsdGainDB: Integer;
   AFloatDSP: TResamplerFloatDSPProc; const Filename: string;
   out InRate, OutRate: integer): TAudioSource;
@@ -460,37 +491,11 @@ begin
       end;
     end;
   end
-  else if IsWavFile(Filename) then
-  begin
-    Res := TWavSource.Create(Filename);
-  end
-  else if IsFlacFile(Filename) then
-  begin
-    Res := TFlacSource.Create(Filename);
-  end
-  else if IsAiffFile(Filename) then
-  begin
-    Res := TAiffSource.Create(Filename);
-  end
-  else if IsM4aFile(Filename) then
-  begin
-    // an .m4a file holds Apple Lossless or AAC
-    if M4aHoldsAac(Filename) then
-      Res := TAacSource.Create(Filename)
-    else
-      Res := TAlacSource.Create(Filename);
-  end
-  else if IsAacFile(Filename) then
-  begin
-    Res := TAacSource.Create(Filename);
-  end
-  else if IsMp3File(Filename) then
-  begin
-    Res := TMp3Source.Create(Filename);
-  end
   else
   begin
-    Exit; // Unsupported file type
+    Res := CreatePcmFileSource(Filename);
+    if Res = nil then
+      Exit; // Unsupported file type
   end;
 
   // A rate no file has (a damaged header) is refused before it is used as a

@@ -183,7 +183,7 @@ begin
   if FShuttingDown then Exit;
   PrefsScanStatus('');
   FLib.ShowScanning(False);
-  { the scan has looked for cue sheets inside the FLAC files it knew }
+  { the scan has looked for cue sheets inside the music files it knew }
   if not CueRecheckEmbedded then AppSettings.Data.CueEmbeddedChecked := True;
   { ... and has read the cue files that are not Unicode in their code page }
   if not CueRecheckCodePages then AppSettings.Data.CueCodePagesChecked := True;
@@ -489,6 +489,11 @@ begin
   It.Enabled := (Node <> nil) and not IsRoot;
   It := Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);
   It.Enabled := Node <> nil;
+  if ConverterAvailable then
+  begin
+    It := Sub.Add('Convert to another format...', @MnLibConvert, icExport);
+    It.Enabled := (Node <> nil) and not IsRoot;
+  end;
   FCtxMenu.AddSeparator;
   It := FCtxMenu.Add('Properties...', @MnLibProperties, icTag, 'Alt+Enter');
   It.Enabled := Node <> nil;
@@ -538,6 +543,7 @@ begin
   Sub := FCtxMenu.AddSub('Tools', icSliders);
   Sub.Add('Calculate ReplayGain...', @MnLibReplayGain, icWave);
   Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);
+  if ConverterAvailable then Sub.Add('Convert to another format...', @MnLibConvert, icExport);
   FCtxMenu.AddSeparator;
   AddSizeLine(FCtxMenu, False);
   FCtxMenu.AddSeparator;

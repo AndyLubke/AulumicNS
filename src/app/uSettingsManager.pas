@@ -159,7 +159,7 @@ type
     AsioDriverID        : string;    // is the one of the chosen interface
     WatchFolders        : boolean;
     ReadCueFiles        : boolean;   // a music file with a cue sheet shows as the sheet's tracks
-    // a scan has looked into the FLAC files the library knew for a cue sheet
+    // a scan has looked into the music files the library knew for a cue sheet
     // in their tags (False: the next scan does)
     CueEmbeddedChecked  : boolean;
     CueCodePage         : integer;   // the code page of cue files that are not UTF-8 (0 = found out per file)

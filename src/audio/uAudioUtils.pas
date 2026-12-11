@@ -21,6 +21,7 @@ const
   EXT_AIF     = '.aif';
   EXT_AIFC    = '.aifc';
   EXT_M4A     = '.m4a';   // Apple Lossless
+  EXT_APE     = '.ape';   // Monkey's Audio
   EXT_MP3     = '.mp3';
   EXT_AAC     = '.aac';   // raw AAC; AAC also comes in .m4a files
   EXT_FLAC    = '.flac';
@@ -125,6 +126,7 @@ function IsFlacFile(const FileName: string): boolean; inline;
 function IsWavFile(const FileName: string): boolean; inline;
 function IsAiffFile(const FileName: string): boolean; inline;
 function IsM4aFile(const FileName: string): boolean; inline;
+function IsApeFile(const FileName: string): boolean; inline;
 function IsMp3File(const FileName: string): boolean; inline;
 // A raw AAC file (.aac). An .m4a file can hold AAC too: the name does not say
 function IsAacFile(const FileName: string): boolean; inline;
@@ -199,6 +201,7 @@ begin
             EndsText(EXT_AIF, FileName) or
             EndsText(EXT_AIFC, FileName) or
             EndsText(EXT_M4A, FileName) or
+            EndsText(EXT_APE, FileName) or
             EndsText(EXT_MP3, FileName) or
             EndsText(EXT_AAC, FileName);
 end;
@@ -257,6 +260,11 @@ end;
 function IsM4aFile(const FileName: string): boolean; inline;
 begin
   Result := EndsText(EXT_M4A, FileName);
+end;
+
+function IsApeFile(const FileName: string): boolean; inline;
+begin
+  Result := EndsText(EXT_APE, FileName);
 end;
 
 function IsMp3File(const FileName: string): boolean; inline;

@@ -919,6 +919,11 @@ begin
   It.Enabled := HasSel;
   It := Sub.Add('Check tag consistency...', @MnPlCheckTags, icDocument);
   It.Enabled := HasSel;
+  if ConverterAvailable then
+  begin
+    It := Sub.Add('Convert to another format...', @MnPlConvert, icExport);
+    It.Enabled := HasSel;
+  end;
   FCtxMenu.AddSeparator;
   It := FCtxMenu.Add('Remove from playlist', @MnRemoveSelected, icTrash, 'Del');
   It.Enabled := HasSel and not RO;

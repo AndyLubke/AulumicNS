@@ -189,6 +189,11 @@ function HelpImageResName(const AName: string): string;
 function RunHelpProbe(const AReport: string): Integer;
 {$ENDIF}
 
+var
+  { the title of the help window; a second program that is built with this
+    unit sets its own }
+  HelpWindowTitle: string = 'Aulumic - Help';
+
 implementation
 
 const
@@ -1979,7 +1984,8 @@ var
   Left_, Bottom_: TAuPanel;
   B, BClose: TAuButton;
 begin
-  inherited CreateAu(AOwner, 'Aulumic - Help', 1180, 820);
+  { the name of the program that shows it }
+  inherited CreateAu(AOwner, HelpWindowTitle, 1180, 820);
   BorderStyle := bsSizeable;
   { no minimize button (the help is closed or put behind; minimized it
     would have no taskbar button to come back from) }

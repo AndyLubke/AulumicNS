@@ -31,6 +31,16 @@ const
   REMOTE_SEARCH_MAX = 100;
   { ... and not shorter than this: one letter would find most of a library }
   REMOTE_SEARCH_MIN = 2;
+  { where a device goes from the playing track: its album, its artist }
+  REMOTE_GO_ALBUM = 0;
+  REMOTE_GO_ARTIST = 1;
+  { what a device does with one track: asks for its rating and heart, turns
+    the heart, or sets the rating (REMOTE_TRACK_RATE + 0 .. 5) }
+  REMOTE_TRACK_ASK = 0;
+  REMOTE_TRACK_HEART = 1;
+  REMOTE_TRACK_RATE = 10;
+  { ... added to one of them: the same for the whole album of that track }
+  REMOTE_TRACK_ALBUM = 20;
   { ... and for a command that names several rows: so many of them at most,
     each a number of nine digits with its space }
   REMOTE_SELECT_MAX = 100;
@@ -85,7 +95,24 @@ type
     { a playlist's tracks: a question for its albums (the version of the list
       of playlists, the playlist, the first album); several of its rows, or
       all but some, played, put behind the playing track or added }
-    rcListGroups, rcListSome, rcListAll);
+    rcListGroups, rcListSome, rcListAll,
+    { a text looked for in the queue (the queue's version, the text) and in
+      a playlist (the version of the list of playlists, the playlist, the
+      text): the answer names the rows that hold it }
+    rcQueueFind, rcListFind,
+    { the library opened at the album or the artist of the playing track
+      (which of the two, the view) }
+    rcLibGo,
+    { one track's rating and heart, asked for or set (REMOTE_TRACK_* first):
+      a track of the queue (its entry), of a playlist (the version of the
+      list of playlists, the playlist, the row), of the library's list view
+      (the list, the library's version, the row) }
+    rcQueueTrack, rcListTrack, rcLibTrack,
+    { rows added to a playlist: of the library (the list, the view, the
+      library's version, the version of the list of playlists, the playlist
+      they go to) or of a playlist (the version of the list of playlists, the
+      playlist, the one they go to); several rows, or all but some }
+    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo);
 
   TRemoteNumbers = array of Integer;
 
@@ -105,6 +132,7 @@ type
       the library their row was seen in (Value4): a row of another version
       may be another album. }
     Value4: Integer;
+    Value5: Integer;      // the playlist rows are added to (rcLibSomeTo .. rcListAllTo)
     { rcLibSome: the list, the view, what is done (REMOTE_SELECT_*) and the
       version of the library in Value .. Value4, the rows in Rows;
       rcQueueRemoveSome: the entries in Rows. One to REMOTE_SELECT_MAX
@@ -116,7 +144,7 @@ type
       Value2, the rows (or the rows left out) in Rows. No other command has
       rows. }
     Rows: TRemoteNumbers;
-    Text: string;         // rcLibFind: what is searched for
+    Text: string;         // rcLibFind, rcQueueFind, rcListFind: what is searched for
     Conn: Integer;        // the connection it came on (0: none); answers go there
   end;
   TRemoteCommands = array of TRemoteCommand;
@@ -217,6 +245,15 @@ function RemoteLibActionOf(const ACmd: TRemoteCommand; out ARows: TRemoteNumbers
 { the rows of a command are the ones left out: it means all the others of
   its list (rcLibAll, rcQueueRemoveAll) }
 function RemoteAllBut(const ACmd: TRemoteCommand): Boolean;
+{ Which track a command about one track means, as the device named it: the
+  answer carries it, so the device knows what the answer is for. }
+function RemoteTrackOf(const ACmd: TRemoteCommand): string;
+{ a track's rating and heart; AKnown False: a track the library does not have
+  (it has neither) }
+function RemoteTrackJson(const AOf: string; AKnown: Boolean; ARating: Integer; AFavourite: Boolean): string;
+{ An album's rating and heart: how many tracks it has, the rating they share
+  (0 with AMixed: they differ), and whether one of them is a favourite. }
+function RemoteAlbumJson(const AOf: string; ATracks, ARating: Integer; AMixed, AFavourite: Boolean): string;
 { the state as the page gets it }
 function RemoteStateJson(const N: TRemoteNow): string;
 
@@ -232,7 +269,8 @@ const
     'lopen', 'lrows', 'lup', 'lfind', 'lplay', 'lnext', 'ladd',
     'tone', 'preset', 'rg', 'shuffle', 'repeat', 'stopafter',
     'lsel', 'qsel', 'lall', 'qall', 'qgroups', 'lgroups',
-    'pgroups', 'psel', 'pall');
+    'pgroups', 'psel', 'pall', 'qfind', 'pfind',
+    'lgo', 'qtrk', 'ptrk', 'ltrk', 'lto', 'ltoall', 'pto', 'ptoall');
   { how many numbers follow the word, and the largest each may be. The two
     commands with rows are read by ParseRows: here they have the numbers in
     front of their rows. }
@@ -240,7 +278,8 @@ const
     4, 3, 3, 1, 4, 4, 4,
     1, 2, 1, 1, 1, 1,
     4, 0, 4, 1, 1, 3,
-    3, 3, 3);
+    3, 3, 3, 1, 2,
+    2, 2, 4, 4, 5, 5, 3, 3);
   CMD_MAX: array[TRemoteCmdKind] of Integer = (0, 0, 0, REMOTE_SEEK_MAX, REMOTE_VOLUME_MAX,
     REMOTE_RATING_MAX, 0, REMOTE_NUMBER_MAX, 0, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
@@ -248,8 +287,17 @@ const
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     1, REMOTE_NUMBER_MAX, 2, 2, 2, 1,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
+    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
+    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
+    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX);
-  FIND_WORD = 'lfind ';
+  { the commands that name rows, read by ParseRows }
+  ROW_COMMANDS = [rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll,
+    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo];
+  { ... those of them that mean all rows but the named ones }
+  ALL_BUT_COMMANDS = [rcLibAll, rcQueueRemoveAll, rcListAll, rcLibAllTo, rcListAllTo];
+  { the commands that end with a text; CMD_ARGS has the numbers in front of it }
+  TEXT_COMMANDS = [rcLibFind, rcQueueFind, rcListFind];
 
 { a whole number without a sign: at most four digits for a small range, nine
   for a place or an entry }
@@ -283,13 +331,13 @@ end;
 function ParseRows(const AText: string; AKind: TRemoteCmdKind; out ACmd: TRemoteCommand): Boolean;
 var
   P, Start, N, V, Max, Count: Integer;
-  Head: array[0..3] of Integer;
+  Head: array[0..4] of Integer;
   Rows: TRemoteNumbers;
 begin
   Result := False;
   ACmd := Default(TRemoteCommand);
   if Length(AText) > REMOTE_SELECT_COMMAND_MAX then Exit;
-  Head[0] := 0; Head[1] := 0; Head[2] := 0; Head[3] := 0;
+  Head[0] := 0; Head[1] := 0; Head[2] := 0; Head[3] := 0; Head[4] := 0;
   Rows := nil;
   SetLength(Rows, REMOTE_SELECT_MAX);
   Count := 0;
@@ -317,7 +365,7 @@ begin
       Start := P + 1;
     end;
   if N < CMD_ARGS[AKind] then Exit;
-  if (Count = 0) and not (AKind in [rcLibAll, rcQueueRemoveAll, rcListAll]) then Exit;
+  if (Count = 0) and not (AKind in ALL_BUT_COMMANDS) then Exit;
   SetLength(Rows, Count);
   ACmd.Kind := AKind;
   if AKind in [rcLibSome, rcLibAll] then
@@ -333,6 +381,22 @@ begin
     ACmd.Value3 := Head[0];
     ACmd.Value := Head[1];
     ACmd.Value2 := Head[2];
+  end
+  else if AKind in [rcLibSomeTo, rcLibAllTo] then
+  begin
+    { the list, the view and the library's version where the commands that
+      play have them; then the version of the list of playlists, the target }
+    ACmd.Value := Head[0];
+    ACmd.Value2 := Head[1];
+    ACmd.Value4 := Head[2];
+    ACmd.Value3 := Head[3];
+    ACmd.Value5 := Head[4];
+  end
+  else if AKind in [rcListSomeTo, rcListAllTo] then
+  begin
+    ACmd.Value := Head[0];
+    ACmd.Value2 := Head[1];
+    ACmd.Value5 := Head[2];
   end
   else if AKind = rcQueueRemoveAll then
     ACmd.Value := Head[0];
@@ -361,7 +425,35 @@ end;
 
 function RemoteAllBut(const ACmd: TRemoteCommand): Boolean;
 begin
-  Result := ACmd.Kind in [rcLibAll, rcQueueRemoveAll, rcListAll];
+  Result := ACmd.Kind in ALL_BUT_COMMANDS;
+end;
+
+{ A command that ends with a text: the word, its numbers, then the text as it
+  is (no control characters, not too short, not too long). }
+function ParseFind(const AText: string; AKind: TRemoteCmdKind; out ACmd: TRemoteCommand): Boolean;
+var
+  V: array[0..1] of Integer;
+  P, Q, I, N: Integer;
+begin
+  Result := False;
+  ACmd := Default(TRemoteCommand);
+  V[0] := 0; V[1] := 0;
+  P := Length(CMD_WORDS[AKind]) + 2;
+  for I := 0 to CMD_ARGS[AKind] - 1 do
+  begin
+    Q := Pos(' ', AText, P);
+    if (Q = 0) or not ParseNumber(Copy(AText, P, Q - P), REMOTE_NUMBER_MAX, V[I]) then Exit;
+    P := Q + 1;
+  end;
+  N := Length(AText) - P + 1;
+  if (N < REMOTE_SEARCH_MIN) or (N > REMOTE_SEARCH_MAX) then Exit;
+  for I := P to Length(AText) do
+    if AText[I] < ' ' then Exit;
+  ACmd.Kind := AKind;
+  ACmd.Value := V[0];
+  ACmd.Value2 := V[1];
+  ACmd.Text := Copy(AText, P, N);
+  Result := True;
 end;
 
 function ParseRemoteCommand(const AText: string; out ACmd: TRemoteCommand): Boolean;
@@ -374,24 +466,12 @@ var
 begin
   Result := False;
   ACmd := Default(TRemoteCommand);
-  { a search: the word, the view, then the text as it is (no control
-    characters, not empty, not too long) }
-  if Copy(AText, 1, Length(FIND_WORD)) = FIND_WORD then
-  begin
-    P := Pos(' ', AText, Length(FIND_WORD) + 1);
-    if (P = 0) or not ParseNumber(Copy(AText, Length(FIND_WORD) + 1, P - Length(FIND_WORD) - 1),
-      REMOTE_NUMBER_MAX, I) then Exit;
-    N := Length(AText) - P;
-    if (N < REMOTE_SEARCH_MIN) or (N > REMOTE_SEARCH_MAX) then Exit;
-    for Start := P + 1 to Length(AText) do
-      if AText[Start] < ' ' then Exit;
-    ACmd.Kind := rcLibFind;
-    ACmd.Value := I;
-    ACmd.Text := Copy(AText, P + 1, N);
-    Exit(True);
-  end;
+  { a search: its own limits }
+  for K in TEXT_COMMANDS do
+    if Copy(AText, 1, Length(CMD_WORDS[K]) + 1) = CMD_WORDS[K] + ' ' then
+      Exit(ParseFind(AText, K, ACmd));
   { several rows: a longer line with its own limits }
-  for K in [rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll] do
+  for K in ROW_COMMANDS do
     if Copy(AText, 1, Length(CMD_WORDS[K]) + 1) = CMD_WORDS[K] + ' ' then
       Exit(ParseRows(AText, K, ACmd));
   if (AText = '') or (Length(AText) > REMOTE_COMMAND_MAX) then Exit;
@@ -416,17 +496,51 @@ begin
       Found := True;
       Break;
     end;
-  if not Found or (K in [rcLibFind, rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll])
+  if not Found or (K in TEXT_COMMANDS + ROW_COMMANDS)
     or (N - 1 <> CMD_ARGS[K]) then Exit;
   V[0] := 0; V[1] := 0; V[2] := 0; V[3] := 0;
   for I := 1 to N - 1 do
     if not ParseNumber(Parts[I], CMD_MAX[K], V[I - 1]) then Exit;
+  { the first number of some commands is a choice }
+  if (K = rcLibGo) and (V[0] > REMOTE_GO_ARTIST) then Exit;
+  if K in [rcQueueTrack, rcListTrack, rcLibTrack] then
+  begin
+    I := V[0];
+    if I >= REMOTE_TRACK_ALBUM then Dec(I, REMOTE_TRACK_ALBUM);
+    if not ((I <= REMOTE_TRACK_HEART) or ((I >= REMOTE_TRACK_RATE) and (I <= REMOTE_TRACK_RATE + REMOTE_RATING_MAX))) then Exit;
+  end;
   ACmd.Kind := K;
   ACmd.Value := V[0];
   ACmd.Value2 := V[1];
   ACmd.Value3 := V[2];
   ACmd.Value4 := V[3];
   Result := True;
+end;
+
+function RemoteTrackOf(const ACmd: TRemoteCommand): string;
+begin
+  case ACmd.Kind of
+    rcQueueTrack: Result := 'q ' + IntToStr(ACmd.Value2);
+    rcListTrack: Result := Format('p %d %d %d', [ACmd.Value2, ACmd.Value3, ACmd.Value4]);
+    rcLibTrack: Result := Format('l %d %d %d', [ACmd.Value2, ACmd.Value3, ACmd.Value4]);
+  else
+    Result := '';
+  end;
+  { the album of that track }
+  if (Result <> '') and (ACmd.Value >= REMOTE_TRACK_ALBUM) then Result := 'a' + Result;
+end;
+
+function RemoteAlbumJson(const AOf: string; ATracks, ARating: Integer; AMixed, AFavourite: Boolean): string;
+begin
+  Result := '{"t":"trk","of":' + JsonStr(AOf) + ',"known":1,"rating":' + IntToStr(ARating)
+    + ',"fav":' + IntToStr(Ord(AFavourite)) + ',"mixed":' + IntToStr(Ord(AMixed)) + ',"tracks":' + IntToStr(ATracks) + '}';
+end;
+
+function RemoteTrackJson(const AOf: string; AKnown: Boolean; ARating: Integer; AFavourite: Boolean): string;
+begin
+  Result := '{"t":"trk","of":' + JsonStr(AOf) + ',"known":' + IntToStr(Ord(AKnown));
+  if AKnown then Result := Result + ',"rating":' + IntToStr(ARating) + ',"fav":' + IntToStr(Ord(AFavourite));
+  Result := Result + '}';
 end;
 
 function BoolText(B: Boolean): string;
@@ -646,9 +760,9 @@ begin
           and (FQueue[I].Value2 = ACmd.Value2) and (FQueue[I].Value3 = ACmd.Value3) then
           Exit(True);
     { a search typed on: only the last text of a device counts }
-    if ACmd.Kind = rcLibFind then
+    if ACmd.Kind in [rcLibFind, rcQueueFind, rcListFind] then
       for I := 0 to High(FQueue) do
-        if (FQueue[I].Kind = rcLibFind) and (FQueue[I].Conn = ACmd.Conn) then
+        if (FQueue[I].Kind = ACmd.Kind) and (FQueue[I].Conn = ACmd.Conn) then
         begin
           FQueue[I] := ACmd;
           Exit(True);

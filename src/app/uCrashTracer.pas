@@ -46,6 +46,11 @@ function  DescribeCodeAddress(AAddr: CodePointer): string;
 // <- ...'. Only meaningful inside an except block or Application.OnException.
 function  DescribeExceptionPlace(AMaxCallers: Integer = 8): string;
 
+var
+  // The name of the trace file beside the program. A second program that is
+  // built with this unit and may lie in the same folder sets a name of its own.
+  CrashTraceFileName: string = 'ShutdownTraceLog.txt';
+
 implementation
 
 uses
@@ -67,7 +72,7 @@ var
 
 function TraceFilePath: string;
 begin
-  Result := ExtractFilePath(ParamStr(0)) + 'ShutdownTraceLog.txt';
+  Result := ExtractFilePath(ParamStr(0)) + CrashTraceFileName;
 end;
 
 procedure AppendLinesToFile(ALines: TStrings);

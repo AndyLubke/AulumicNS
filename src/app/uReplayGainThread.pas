@@ -464,8 +464,9 @@ var
   AlacReader         : TAlacReader;
   Mp3Reader          : TMp3Reader;
   AacReader          : TAacReader;
-  { a DSD file as PCM, or the stereo mix of a file with more than two
-    channels: what is played, read through the engine's own sources }
+  { a DSD file as PCM, the stereo mix of a file with more than two channels,
+    or a Monkey's Audio file: what is played, read through the engine's own
+    sources }
   ChainSource        : TAudioSource;
   MixBits            : Integer;
   MixScale, Makeup   : Double;
@@ -557,6 +558,15 @@ begin
         Channels      := Mp3Reader.Channels;
         SampleRate    := Mp3Reader.SampleRate;
         BitsPerSample := Mp3Reader.BitsPerSample;
+      end
+      else if IsApeFile(FilePath) then
+      begin
+        // read through the engine's own source, as it is played
+        FileType      := 3;
+        ChainSource   := TApeSource.Create(FilePath);
+        Channels      := ChainSource.GetChannels;
+        SampleRate    := ChainSource.GetSampleRate;
+        BitsPerSample := ChainSource.GetBitsPerSample;
       end
       else if IsDSDFile(FilePath) then
       begin

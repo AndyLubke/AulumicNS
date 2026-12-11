@@ -16,7 +16,7 @@ unit ALReaders;
 interface
 
 uses
-  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaderFLAC, ALReaderDSF,
+  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderAPE, ALReaderMP3, ALReaderAAC, ALReaderFLAC, ALReaderDSF,
   AuResample,      // the built-in resampler
   ALAudioTypes;
 
@@ -112,6 +112,24 @@ type
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
     function ChannelRoles: TChannelRoles; override;
+    function DamagedFrames: Integer;
+  end;
+
+  // Monkey's Audio (.ape)
+  TApeSource = class(TAudioSource)
+  private
+    FReader: TApeReader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
     function DamagedFrames: Integer;
   end;
 
@@ -759,7 +777,8 @@ begin
 end;
 
 { The frames or packets of ASource's file that were damaged and given as
-  silence so far (FLAC, Apple Lossless; 0 for every other source) }
+  silence so far (FLAC, Apple Lossless, Monkey's Audio; 0 for every other
+  source) }
 function DamagedFramesOf(ASource: TAudioSource): Integer;
 var
   L: TAudioSource;
@@ -769,7 +788,71 @@ begin
   L := ASource.FindLayer(TFlacSource);
   if L <> nil then Exit(TFlacSource(L).DamagedFrames);
   L := ASource.FindLayer(TAlacSource);
-  if L <> nil then Result := TAlacSource(L).DamagedFrames;
+  if L <> nil then Exit(TAlacSource(L).DamagedFrames);
+  L := ASource.FindLayer(TApeSource);
+  if L <> nil then Result := TApeSource(L).DamagedFrames;
+end;
+
+{ TApeSource }
+
+constructor TApeSource.Create(const f: string);
+var
+  BytesPerSec: Int64;
+begin
+  inherited Create;
+  FReader  := TApeReader.Create(f);
+  FClipped := False;
+  BytesPerSec := Int64(FReader.SampleRate) * FReader.Channels * (FReader.BitsPerSample div 8);
+  if BytesPerSec > 0 then
+    FDuration := FReader.DataSize / BytesPerSec
+  else
+    FDuration := 0.0;
+end;
+
+destructor TApeSource.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TApeSource.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TApeSource.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TApeSource.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TApeSource.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TApeSource.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TApeSource.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TApeSource.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+function TApeSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
 end;
 
 function TAlacSource.ChannelRoles: TChannelRoles;

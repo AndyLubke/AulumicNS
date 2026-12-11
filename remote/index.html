@@ -385,6 +385,22 @@ button:disabled { opacity: 0.4; cursor: default; }
   .selgo { padding: 0 14px; }
   .selword { display: none; }
 }
+/* find in a list: a line under the heading - the text, where the match is,
+   the way to the next one and back */
+.findbar {
+  flex: none; display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 6px 6px 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.findbar input {
+  flex: 1; min-width: 0; height: 44px; padding: 0 12px; font: inherit; color: var(--text);
+  background: var(--input); border: 1px solid var(--border); border-radius: 10px;
+}
+.findbar .vbtn { width: 40px; }
+.findbar .vbtn:disabled { opacity: 0.35; cursor: default; }
+.findcount { flex: none; padding: 0 4px; font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* the match: a bar at its left edge (a shape, not a colour alone) and a tint */
+.row.found { box-shadow: inset 4px 0 0 var(--accent); background: var(--hover); }
+.row.found .t1 { font-weight: 600; }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (hover: hover) { .selbtn:hover, .selcancel:hover { background: var(--hover); } .selbtn[aria-pressed="true"]:hover { background: var(--input); } }
 
@@ -451,8 +467,21 @@ body[data-l="wide"] .sheetbox { border-radius: 16px; }
 #sheetTitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sheetSub { margin: -8px 0 6px; font-size: 14px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheetbtn {
-  height: 52px; border: 1px solid var(--border); border-radius: 10px; background: transparent; font-weight: 600; cursor: pointer;
+  height: 52px; flex: none; border: 1px solid var(--border); border-radius: 10px; background: transparent; font-weight: 600; cursor: pointer;
 }
+/* a long list in the sheet (the playlists to add to) scrolls inside it */
+.sheetbox { max-height: calc(100% - 24px); overflow-y: auto; overscroll-behavior: contain; }
+.sheetbox .primary { flex: none; }
+/* one track's rating and heart, as on the Playing tab */
+.sheetrate { display: flex; align-items: center; gap: 8px; margin: -4px 0 2px; }
+.sheetrate .stars { flex: 1; }
+/* the artist and album of the playing track lead to them in the library */
+.golink {
+  display: block; width: 100%; padding: 2px 0; border: 0; background: transparent; font: inherit; text-align: left;
+  cursor: pointer; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 4px;
+}
+.golink:disabled { cursor: default; text-decoration: none; }
+@media (hover: hover) { .golink:not(:disabled):hover { text-decoration-color: currentColor; } }
 @media (hover: hover) { .sheetbtn:hover, .empty button:hover { background: var(--hover); } }
 
 /* a phone on its side: the tabs as icons at the left, the cover beside the controls */
@@ -550,7 +579,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       </div>
       <div class="meta">
         <div class="title" id="title"></div>
-        <div class="sub" id="sub"></div>
+        <button type="button" class="sub golink" id="sub" aria-label="Go to the album or the artist" disabled></button>
       </div>
       <div class="srcs">
         <div class="src" id="src"></div>
@@ -596,11 +625,27 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
           </button></h2>
           <div class="lsub" id="qSub"></div>
         </div>
+        <button type="button" class="vbtn" id="qFindBtn" aria-pressed="false" aria-label="Find in the queue" title="Find in the queue" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+        </button>
         <button type="button" class="vbtn" id="qGroupBtn" aria-pressed="true" aria-label="Album headings" title="Album headings" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="6.5" height="6.5" rx="1"/><path d="M13 5.5h7.5M13 9h5M6.5 14.5h14M6.5 18.5h14"/></svg>
         </button>
         <button type="button" class="selbtn" id="qSelBtn" aria-pressed="false" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.3 12.2l2.6 2.6 4.9-5.2"/></svg>Select
+        </button>
+      </div>
+      <div class="findbar" id="qFind" hidden>
+        <input type="search" id="qFindText" placeholder="Find in the queue" aria-label="Find in the queue" maxlength="60" enterkeyhint="search" autocomplete="off">
+        <span class="findcount" id="qFindCount" role="status" aria-live="polite"></span>
+        <button type="button" class="vbtn" id="qFindPrev" aria-label="Previous match" title="Previous match" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+        </button>
+        <button type="button" class="vbtn" id="qFindNext" aria-label="Next match" title="Next match" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <button type="button" class="vbtn" id="qFindClose" aria-label="Close find" title="Close find">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
         </button>
       </div>
       <div class="vlist" id="qBox"><div class="vspace" id="qSpace" role="list" aria-label="Queue"></div></div>
@@ -626,6 +671,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg><span>Playlists</span>
         </button>
         <div class="htext"><h2 id="pTitle"></h2><div class="lsub" id="pSub"></div></div>
+        <button type="button" class="vbtn" id="pFindBtn" aria-pressed="false" aria-label="Find in this playlist" title="Find in this playlist" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+        </button>
         <button type="button" class="vbtn" id="pGroupBtn" aria-pressed="true" aria-label="Album headings" title="Album headings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="6.5" height="6.5" rx="1"/><path d="M13 5.5h7.5M13 9h5M6.5 14.5h14M6.5 18.5h14"/></svg>
         </button>
@@ -634,6 +682,19 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
         </button>
         <button type="button" class="playall" id="pPlay" aria-label="Play">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span class="btext">Play</span>
+        </button>
+      </div>
+      <div class="findbar" id="pFind" hidden>
+        <input type="search" id="pFindText" placeholder="Find in this playlist" aria-label="Find in this playlist" maxlength="60" enterkeyhint="search" autocomplete="off">
+        <span class="findcount" id="pFindCount" role="status" aria-live="polite"></span>
+        <button type="button" class="vbtn" id="pFindPrev" aria-label="Previous match" title="Previous match" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+        </button>
+        <button type="button" class="vbtn" id="pFindNext" aria-label="Next match" title="Next match" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <button type="button" class="vbtn" id="pFindClose" aria-label="Close find" title="Close find">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
         </button>
       </div>
       <div class="vlist" id="pBox"><div class="vspace" id="pSpace" role="list"></div></div>
@@ -764,8 +825,15 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   <div class="sheetbox" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
     <div id="sheetTitle"></div>
     <div id="sheetSub"></div>
+    <div class="sheetrate" id="sheetRate" hidden>
+      <div class="stars" id="sheetStars" role="group" aria-label="Rating"></div>
+      <span class="words" id="sheetMixed" aria-live="polite"></span>
+      <button type="button" class="ibtn heart" id="sheetHeart" aria-pressed="false" aria-label="Favourite">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3s-7.4-4.5-7.4-10A4.2 4.2 0 0 1 12 7.7a4.2 4.2 0 0 1 7.4 2.6c0 5.5-7.4 10-7.4 10z"/></svg>
+      </button>
+    </div>
     <div id="sheetBtns" style="display: contents"></div>
-    <button type="button" class="sheetbtn" id="sheetCancel">Cancel</button>
+    <button type="button" class="sheetbtn" id="sheetCancel">Close</button>
   </div>
 </div>
 
@@ -791,6 +859,21 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   var volSent = 0;
   var coverShown = -1;
 
+  /* The program says in its greeting which page it serves. A page that hears
+     another mark than at its first greeting was loaded from an earlier
+     program: it loads itself anew - once per mark, so nothing can make it
+     load again and again. */
+  var pageMark = '';
+  function pageIsOld(mark) {
+    if (!mark) return false;
+    if (!pageMark) { pageMark = mark; return false; }
+    if (mark === pageMark) return false;
+    try {
+      if (sessionStorage.getItem('reloadedFor') === mark) return false;
+      sessionStorage.setItem('reloadedFor', mark);
+    } catch (err) { return false; }
+    return true;
+  }
   /* what the device keeps: the theme of the page, the tab, the hint */
   function keep(key, value) {
     try {
@@ -892,6 +975,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('laterTitle').textContent = TAB_NAMES[shown] || '';
     if (!qList) return;
     checkSel();
+    checkFind();
     if (shown === 'queue') {
       queueSeen();
       /* a list out of view draws nothing: what it was told meanwhile (another
@@ -984,12 +1068,14 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       try { m = JSON.parse(e.data); } catch (err) { return; }
       if (!m) return;
       if (m.t === 'hello') {
+        if (pageIsOld(m.page)) { location.reload(); return; }
         if (m.pc) pc = m.pc;
         $('sAbout').textContent = m.ver ? 'Aulumic ' + m.ver + (m.built ? '  ·  built ' + m.built : '') + (pc ? '  ·  on ' + pc : '') : '';
         setOnline(true);
         /* a program started again counts its versions from the start: what
            the lists have is asked for again */
         endSel();
+        closeFind();
         qList.ver = null;
         qGroups.ver = null;
         lGroups.key = null;
@@ -1316,6 +1402,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     /* under an album's heading a track names its artist only where the
        heading names another one */
     if (qList.heads) cls += ' one';
+    if (i === findRow('queue')) cls += ' found';
     return rowParts(at, i, cls, num, r.t, qList.heads ? r.u : r.s, r.sec, tag, true);
   }
 
@@ -1400,6 +1487,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     var r = qList.row(g.start);
     if (!r) return;
     openSheet(g.album || 'Unknown album', g.artist, [{ label: 'Play this album', run: function () { send('qplay ' + r.id); } }]);
+    /* the stars and heart of the whole album, through its first track */
+    albumSheet(g, 'q ' + r.id, function (what) { return 'qtrk ' + what + ' ' + r.id; }, function () { queueHeadTap(k, g); });
   }
 
   function showQueueHead() {
@@ -1410,6 +1499,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('qEmpty').hidden = n > 0 || !st;
     /* nothing can be taken out of an auto-playlist */
     $('qSelBtn').hidden = !st || n === 0 || !!st.qauto;
+    $('qFindBtn').hidden = !st || n === 0;
     $('qGroupBtn').hidden = !st || n === 0;
     $('qGroupBtn').setAttribute('aria-pressed', groupsOn ? 'true' : 'false');
     $('qJump').disabled = !st || n === 0 || !(st.qpos >= 0);
@@ -1547,6 +1637,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (!inView && st.qver !== qList.ver) qJumpDue = true;
       queueReset(st.qcount, st.qver);
     }
+    checkFind();
     groupsDue();
     if (mark !== qList.mark) {
       qList.mark = mark;
@@ -1599,6 +1690,13 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
         '</span></span><span class="end"><span class="tag">' + (it[3] ? 'Playing' : '') + '</span></span></button>';
     }
     $('lvBox').innerHTML = html;
+    /* the playlists to add to were waited for */
+    if (pickDue && Date.now() < pickDue.until) {
+      var p = pickDue;
+      pickDue = null;
+      showPick(p);
+    }
+    pickDue = null;
     /* a playlist that is open stays open, wherever it is in the new list */
     if (plOpen) {
       var at = -1;
@@ -1616,13 +1714,17 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     $('pTitle').textContent = it[0];
     $('pSub').textContent = tracksText(it[1]) + (it[2] ? '  ·  Auto' : '');
     $('pPlay').disabled = it[1] === 0;
-    showTab('playlists');
+    /* (the list of playlists asked for from another tab - to add to one -
+       leaves that tab where it is) */
+    if (!again || tab === 'playlists') showTab('playlists');
     pList.reset(it[1], listsVer + ':' + n);
     $('pBox').scrollTop = top;
     pList.draw();
     $('pSelBtn').hidden = it[1] === 0;
+    $('pFindBtn').hidden = it[1] === 0;
     $('pGroupBtn').setAttribute('aria-pressed', groupsOn ? 'true' : 'false');
     plGroupsDue();
+    checkFind();
   }
 
   function closePlaylist() {
@@ -1641,7 +1743,123 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       num = tickHtml(selOn(i));
       if (selOn(i)) cls += ' picked';
     }
+    if (i === findRow('list')) cls += ' found';
     return rowParts(at, i, cls, num, r.t, heads ? r.u : r.s, r.sec, '', true);
+  }
+
+  /* ---- find in the queue or in a playlist ----
+     Aulumic looks for the text (the page holds only the rows it has shown)
+     and names the rows that hold it. The list is not filtered: it goes to a
+     match and marks it. A list that changes ends the find, as it ends a
+     selection. */
+  var FIND_BYTES = 100;                     /* the longest text Aulumic takes */
+  var FIND_PART = { queue: 'q', list: 'p' };
+  var find = null, findTimer = 0;
+
+  function findList(where) { return where === 'queue' ? qList : pList; }
+  /* what a find belongs to: this version of the queue, or this playlist */
+  function findKey(where) {
+    if (where === 'queue') return st ? 'q' + st.qver : '';
+    return plOpen ? listsVer + ':' + plOpen.n : '';
+  }
+  /* the row of the match shown (-1: none) */
+  function findRow(where) {
+    return find && find.where === where && find.at >= 0 ? find.rows[find.at] : -1;
+  }
+  function byteLength(s) { return new TextEncoder().encode(s).length; }
+
+  function openFind(where) {
+    if (find && find.where === where) { closeFind(true); return; }
+    closeFind();
+    if (sel) endSel();
+    find = { where: where, key: findKey(where), text: '', asked: '', rows: [], count: -1, at: -1 };
+    var p = FIND_PART[where];
+    $(p + 'Find').hidden = false;
+    $(p + 'FindBtn').setAttribute('aria-pressed', 'true');
+    $(p + 'FindText').value = '';
+    showFind(false);
+    $(p + 'FindText').focus();
+  }
+
+  /* AToButton: the keyboard goes back to the magnifier */
+  function closeFind(toButton, note) {
+    if (!find) return;
+    var p = FIND_PART[find.where], l = findList(find.where);
+    clearTimeout(findTimer);
+    find = null;
+    $(p + 'Find').hidden = true;
+    $(p + 'FindBtn').setAttribute('aria-pressed', 'false');
+    if (toButton && $(p + 'FindBtn').offsetParent) $(p + 'FindBtn').focus();
+    l.key = '';
+    l.draw();
+    if (note) showNote(note);
+  }
+
+  /* the find ends when its list is no longer shown, or is another one */
+  function checkFind() {
+    if (!find) return;
+    var shown = find.where === 'queue' ? !$('qv').hidden && !!st && st.qcount > 0 : !$('pv').hidden && !!plOpen;
+    if (!shown) closeFind();
+    else if (findKey(find.where) !== find.key) closeFind(false, find.asked ? 'The list changed. Find again.' : '');
+  }
+
+  /* the text as it is typed, sent once it rests a moment (or at Enter) */
+  function findSend() {
+    clearTimeout(findTimer);
+    if (!find) return;
+    var cps = Array.from($(FIND_PART[find.where] + 'FindText').value.replace(/[\x00-\x1f]/g, ' ').trim());
+    while (cps.length && byteLength(cps.join('')) > FIND_BYTES) cps.pop();
+    var text = cps.join('').trim();
+    if (byteLength(text) < 2) {
+      find.asked = '';
+      find.rows = [];
+      find.count = -1;
+      find.at = -1;
+      showFind(false);
+      return;
+    }
+    if (text === find.asked) return;
+    find.asked = text;
+    if (find.where === 'queue') send('qfind ' + st.qver + ' ' + text);
+    else send('pfind ' + listsVer + ' ' + plOpen.n + ' ' + text);
+  }
+
+  /* Aulumic's answer: taken only for the text asked last, in the list shown */
+  function findMessage(m) {
+    var where = m.t === 'qfound' ? 'queue' : 'list';
+    if (!find || find.where !== where || m.q !== find.asked || m.gone) return;
+    if (where === 'queue' ? !st || m.ver !== st.qver : !plOpen || m.ver !== listsVer || m.n !== plOpen.n) return;
+    var count = findList(where).count;
+    find.rows = (Array.isArray(m.rows) ? m.rows : []).filter(function (i) { return i >= 0 && i < count; });
+    find.count = Math.max(m.count | 0, find.rows.length);
+    find.at = find.rows.length ? 0 : -1;
+    showFind(true);
+  }
+
+  /* where the match is, the buttons, the mark; AJump: the match brought into view */
+  function showFind(jump) {
+    if (!find) return;
+    var p = FIND_PART[find.where], l = findList(find.where), text = '';
+    if (find.count === 0) text = 'No match';
+    else if (find.at >= 0) text = (find.at + 1).toLocaleString('en-GB') + ' of ' + find.count.toLocaleString('en-GB');
+    $(p + 'FindCount').textContent = text;
+    $(p + 'FindPrev').disabled = find.rows.length < 2;
+    $(p + 'FindNext').disabled = find.rows.length < 2;
+    l.key = '';
+    var i = findRow(find.where);
+    if (jump && i >= 0 && l.box.offsetParent) {
+      /* left where it is when it can be seen whole, else near the top */
+      var line = l.lineOf(i), y = l.yOfLine(line), top = l.box.scrollTop;
+      if (y < top || y + l.hOfLine(line) > top + l.box.clientHeight) l.box.scrollTop = l.yOfLine(Math.max(0, line - 2));
+    }
+    l.draw();
+  }
+
+  /* the next match (1) or the one before (-1); from the last to the first */
+  function findStep(by) {
+    if (!find || !find.rows.length) return;
+    find.at = (find.at + by + find.rows.length) % find.rows.length;
+    showFind(true);
   }
 
   function listHead(k, at) {
@@ -1660,6 +1878,9 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function listHeadTap(k, g) {
     if (sel && sel.where === 'list') { tickKeys(listAlbumRows(k)); return; }
     openSheet(g.album || 'Unknown album', g.artist, [{ label: 'Play from this album', run: function () { playFrom(g.start); } }]);
+    if (!plOpen) return;
+    var at = listsVer + ' ' + plOpen.n + ' ' + g.start;
+    albumSheet(g, 'p ' + at, function (what) { return 'ptrk ' + what + ' ' + at; }, function () { listHeadTap(k, g); });
   }
 
   /* ---- the albums of a playlist: as in the queue, the same switch ----
@@ -1953,15 +2174,24 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     /* with the version of the library the row was seen in: Aulumic does
        nothing with a row of an older one */
     var at = lib.lid + ' ' + libView + ' ' + i + ' ' + lib.ver;
+    var to = lib.lid + ' ' + libView + ' ' + lib.ver;
     var buttons = [{ label: 'Play now', run: function () {
       send('lplay ' + at);
       if (layout !== 'wide') showTab('now');
     } }];
     if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { send('lnext ' + at); } });
     if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { send('ladd ' + at); } });
+    buttons.push({ label: 'Add to playlist', run: function () {
+      pickPlaylist(r.t, -1, true, function (target) { send('lto ' + to + ' ' + listsVer + ' ' + target + ' ' + i); });
+    } });
     var sub = r.s || '';
     if (r.n > 0 && viewTiles()) sub += (sub ? '  ·  ' : '') + tracksText(r.n);
     openSheet(r.t, sub, buttons);
+    /* a track of the list view: its rating and heart */
+    if (!viewTiles() && r.kind === 5 && !r.kids) {
+      var row = lib.lid + ' ' + lib.ver + ' ' + i;
+      trackSheet('l ' + row, function (what) { return 'ltrk ' + what + ' ' + row; });
+    }
   }
 
   function libTap(i, r) {
@@ -1984,6 +2214,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (!libNav || Date.now() > libNav.until || m.lid === libNav.from || (libNav.to && m.lid !== libNav.to)) return;
     }
     lib = { lid: m.lid, path: m.path || [], q: m.q || '', ver: m.ver };
+    /* a search the page did not type (Go to artist found the name) shows its text */
+    if (fresh && lib.q && !$('bSearch').value) $('bSearch').value = lib.q;
     checkSel();
     var ver = m.lid + ':' + m.view + ':' + m.ver;
     if (ver !== bList.ver || m.count !== bList.count) bList.reset(m.count, ver, true);
@@ -2086,13 +2318,21 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     if (sel && sel.where === 'lib') { tickKeys(rows); return; }
     if (rows.length > SEL_MAX) { showNote('At most ' + SEL_MAX + ' at once.'); return; }
     var at = lib.lid + ' ' + libView + ' ' + lib.ver + ' ' + rows.join(' ');
+    var to = lib.lid + ' ' + libView + ' ' + lib.ver;
     var buttons = [{ label: 'Play now', run: function () {
       send('lsel 0 ' + at);
       if (layout !== 'wide') showTab('now');
     } }];
     if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { send('lsel 1 ' + at); } });
     if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { send('lsel 2 ' + at); } });
+    buttons.push({ label: 'Add to playlist', run: function () {
+      pickPlaylist(g.album || 'Unknown album', -1, true, function (target) {
+        send('lto ' + to + ' ' + listsVer + ' ' + target + ' ' + rows.join(' '));
+      });
+    } });
     openSheet(g.album || 'Unknown album', (g.artist ? g.artist + '  ·  ' : '') + tracksText(rows.length) + ' found', buttons);
+    var row = lib.lid + ' ' + lib.ver + ' ' + g.start;
+    albumSheet(g, 'l ' + row, function (what) { return 'ltrk ' + what + ' ' + row; }, function () { libHeadTap(k, g); });
   }
 
   /* a text of at most so many bytes as Aulumic takes, cut between two
@@ -2310,7 +2550,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
      list is ticked but those in out (nout of them) - a list can be far
      longer than what one command may name, so All is said as "all but". */
   function startSel(where) {
-    sel = { where: where, key: selKey(where), picked: {}, n: 0, all: false, out: {}, nout: 0 };
+    closeFind();
+    sel ={ where: where, key: selKey(where), picked: {}, n: 0, all: false, out: {}, nout: 0 };
     showSel();
   }
 
@@ -2399,6 +2640,13 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     } }];
     if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { go(1); } });
     if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { go(2); } });
+    var to = (sel.all ? 'ltoall ' : 'lto ') + lib.lid + ' ' + libView + ' ' + lib.ver;
+    buttons.push({ label: 'Add to playlist', run: function () {
+      pickPlaylist(count + ' selected', -1, true, function (target) {
+        send(to + ' ' + listsVer + ' ' + target + (rows.length ? ' ' + rows.join(' ') : ''));
+        selDone($('bSelBtn'));
+      });
+    } });
     /* albums do not share tracks: their tracks can be counted */
     var sub = '';
     if (viewTiles()) {
@@ -2430,8 +2678,111 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     } });
     if (st && st.cannext) buttons.push({ label: 'Play next', run: function () { go(1); } });
     if (st && st.canadd) buttons.push({ label: 'Add to queue', run: function () { go(2); } });
-    if (!buttons.length) { showNote('Nothing can be done with a selection here now.'); return; }
+    /* the rows are of this version of the playlists: the list is not asked
+       for again, and the program refuses rows of an older one */
+    var to = (sel.all ? 'ptoall ' : 'pto ') + listsVer + ' ' + plOpen.n, from = plOpen.n;
+    buttons.push({ label: 'Add to playlist', run: function () {
+      pickPlaylist(tracksText(count) + ' selected', from, false, function (target) {
+        send(to + ' ' + target + (rows.length ? ' ' + rows.join(' ') : ''));
+        selDone($('pSelBtn'));
+      });
+    } });
     openSheet(tracksText(count) + ' selected', plOpen.name, buttons);
+  }
+
+  /* ---- Add to playlist: the normal playlists, not the one the rows come
+     from (AFrom; -1 for the library). AFresh: the list of playlists is asked
+     for first when it is older than the program's (rows of the library do
+     not depend on it); the choice runs AGo with the playlist's place. ---- */
+  var pickDue = null;
+  function pickPlaylist(what, from, fresh, go) {
+    var p = { what: what, from: from, go: go, until: Date.now() + 5000 };
+    if (!lists || (fresh && st && st.lver !== listsVer)) {
+      pickDue = p;
+      listsAsked = 0;
+      askLists();
+      return;
+    }
+    showPick(p);
+  }
+
+  function showPick(p) {
+    var buttons = [];
+    (lists || []).forEach(function (it, i) {
+      if (it[2] || i === p.from) return;
+      buttons.push({ label: it[0], run: function () { p.go(i); } });
+    });
+    if (!buttons.length) { showNote('There is no playlist to add to.'); return; }
+    openSheet('Add to playlist', p.what, buttons, true);
+  }
+
+  /* ---- one track's rating and heart, in the sheet of the track ----
+     AOf names the track as the answer does; AWord(what) the command. The
+     line is shown once Aulumic said what the track has (a track outside the
+     library has neither, and gets no line). */
+  var sheetTrk = null;
+  function trackSheet(of, word) {
+    sheetTrk = { of: of, word: word, rating: 0 };
+    send(word(0));
+  }
+
+  /* The same for the whole album of a heading: the track named is the
+     heading's first, and every command for it is one for its album
+     (ALBUM_TRACK more). AAgain opens the heading's sheet again, after the
+     question asked before differing ratings are overwritten. */
+  var ALBUM_TRACK = 20;
+  function albumSheet(g, of, word, again) {
+    sheetTrk = { of: 'a' + of, word: function (what) { return word(ALBUM_TRACK + what); }, rating: 0,
+      album: g.album || 'Unknown album', tracks: 0, mixed: false, again: again };
+    send(sheetTrk.word(0));
+  }
+
+  /* a star of the sheet tapped: the rating that is set, tapped again, takes
+     the rating away; an album whose tracks have different ratings asks first */
+  function sheetStar(n) {
+    var t = sheetTrk;
+    if (!t) return;
+    var what = 10 + (t.rating === n ? 0 : n);
+    if (!t.mixed || what === 10) { send(t.word(what)); return; }
+    var stars = n === 1 ? '1 star' : n + ' stars';
+    openSheet('Give all ' + t.tracks + ' tracks of ' + t.album + ' ' + stars + '?', 'Their ratings differ now.', [
+      { label: 'Give ' + stars, run: function () { send(t.word(what)); t.again(); } },
+      { label: 'Keep the ratings', run: function () { t.again(); } }
+    ]);
+  }
+
+  function trackMessage(m) {
+    if (!sheetTrk || $('sheet').hidden || m.of !== sheetTrk.of) return;
+    if (!m.known) { $('sheetRate').hidden = true; return; }
+    sheetTrk.rating = m.rating | 0;
+    sheetTrk.mixed = !!m.mixed;
+    sheetTrk.tracks = m.tracks | 0;
+    /* the ratings of an album's tracks differ: a word, the stars stay empty */
+    $('sheetMixed').textContent = m.mixed ? 'Mixed' : '';
+    var stars = $('sheetStars').children;
+    for (var i = 0; i < stars.length; i++) {
+      stars[i].classList.toggle('on', i < sheetTrk.rating);
+      stars[i].setAttribute('aria-pressed', sheetTrk.rating === i + 1 ? 'true' : 'false');
+    }
+    $('sheetHeart').classList.toggle('on', !!m.fav);
+    $('sheetHeart').setAttribute('aria-pressed', m.fav ? 'true' : 'false');
+    $('sheetRate').hidden = false;
+  }
+
+  /* the playing track's album or artist, opened in the Library tab */
+  function goPlaying() {
+    if (!st || !st.track) return;
+    function go(which) {
+      showTab('library');
+      $('bSearch').value = '';
+      if (!lib.q) libBefore = lib.lid;
+      libGo(0);
+      send('lgo ' + which + ' ' + libView);
+    }
+    var buttons = [];
+    if (st.album) buttons.push({ label: 'Go to album', run: function () { go(0); } });
+    if (st.artist) buttons.push({ label: 'Go to artist', run: function () { go(1); } });
+    if (buttons.length) openSheet(st.title, $('sub').textContent, buttons);
   }
 
   /* the ticked tracks of the queue leave the playlist that plays */
@@ -2454,7 +2805,10 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   /* ---- what a tap on a track offers ---- */
   var sheetFrom = null;
   function openSheet(title, sub, buttons, plain) {
-    sheetFrom = document.activeElement;
+    /* (a sheet opened from a sheet keeps where the first came from) */
+    if ($('sheet').hidden) sheetFrom = document.activeElement;
+    sheetTrk = null;
+    $('sheetRate').hidden = true;
     $('sheetTitle').textContent = title;
     $('sheetSub').textContent = sub;
     var box = $('sheetBtns');
@@ -2474,6 +2828,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   function closeSheet() {
     if ($('sheet').hidden) return;
     $('sheet').hidden = true;
+    sheetTrk = null;
+    $('sheetRate').hidden = true;
     if (sheetFrom && sheetFrom.focus && document.body.contains(sheetFrom)) sheetFrom.focus();
     sheetFrom = null;
   }
@@ -2489,11 +2845,15 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       buttons.push({ label: 'Remove from playlist', run: function () { send('qremove ' + r.id); } });
     }
     openSheet(r.t, r.s, buttons);
+    trackSheet('q ' + r.id, function (what) { return 'qtrk ' + what + ' ' + r.id; });
   }
 
   function listTap(i, r) {
     if (sel && sel.where === 'list') { pick(i, true, ''); return; }
     openSheet(r.t, r.s, [{ label: 'Play from this track', run: function () { playFrom(i); } }]);
+    if (!plOpen) return;
+    var at = listsVer + ' ' + plOpen.n + ' ' + i;
+    trackSheet('p ' + at, function (what) { return 'ptrk ' + what + ' ' + at; });
   }
 
   function takeRows(rows, withId) {
@@ -2525,9 +2885,14 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (m.count !== pList.count) pList.reset(m.count, pList.ver, true);
       pList.put(m.from, takeRows(m.rows, false));
       $('pSelBtn').hidden = m.count === 0;
+      $('pFindBtn').hidden = m.count === 0;
       plGroupsDue();
     } else if (m.t === 'pgroups') {
       plGroupsMessage(m);
+    } else if (m.t === 'qfound' || m.t === 'pfound') {
+      findMessage(m);
+    } else if (m.t === 'trk') {
+      trackMessage(m);
     }
   }
 
@@ -2561,6 +2926,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     if (has && st.artist) sub.push(st.artist);
     if (has && st.album) sub.push(st.album);
     $('sub').textContent = sub.join('  ·  ');
+    $('sub').disabled = !has || sub.length === 0;
     $('src').textContent = has ? st.source : '';
     /* what is done on the way to the device, as the program's banner says it */
     $('srcPath').textContent = has && st.path ? st.path : '';
@@ -2705,6 +3071,24 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       send('rate ' + (st.rating === n ? 0 : n));
     });
     $('heart').addEventListener('click', function () { send('heart'); });
+    $('sub').addEventListener('click', goPlaying);
+    /* the stars and the heart of the track a sheet is for */
+    var sbox = $('sheetStars');
+    for (var k = 1; k <= 5; k++) {
+      var sb = document.createElement('button');
+      sb.type = 'button';
+      sb.className = 'star';
+      sb.setAttribute('aria-label', k + (k === 1 ? ' star' : ' stars'));
+      sb.setAttribute('data-n', k);
+      sb.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + STAR + '"/></svg>';
+      sbox.appendChild(sb);
+    }
+    sbox.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.star') : null;
+      if (!b || !sheetTrk) return;
+      sheetStar(+b.getAttribute('data-n'));
+    });
+    $('sheetHeart').addEventListener('click', function () { if (sheetTrk) send(sheetTrk.word(1)); });
     $('play').addEventListener('click', function () { send('playpause'); });
     $('prev').addEventListener('click', function () { send('prev'); });
     $('next').addEventListener('click', function () { send('next'); });
@@ -2867,6 +3251,32 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     if (!fsAble) $('hintText').textContent = 'Add to Home screen in the browser\'s menu gives a quick way back.';
     $('sheetBg').addEventListener('click', closeSheet);
     $('sheetCancel').addEventListener('click', closeSheet);
+    /* Find: the magnifier opens and closes the line; Enter goes to the next
+       match with a keyboard and puts a phone's keyboard away */
+    [['q', 'queue'], ['p', 'list']].forEach(function (p) {
+      var box = $(p[0] + 'FindText');
+      $(p[0] + 'FindBtn').addEventListener('click', function () { openFind(p[1]); });
+      $(p[0] + 'FindClose').addEventListener('click', function () { closeFind(true); });
+      $(p[0] + 'FindPrev').addEventListener('click', function () { findStep(-1); });
+      $(p[0] + 'FindNext').addEventListener('click', function () { findStep(1); });
+      box.addEventListener('input', function () {
+        clearTimeout(findTimer);
+        findTimer = setTimeout(findSend, 300);
+      });
+      box.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          closeFind(true);
+          e.preventDefault();
+          e.stopPropagation();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          var was = find ? find.asked : '';
+          findSend();
+          if (!hasMouse) box.blur();
+          else if (find && find.asked === was && find.count > 0) findStep(e.shiftKey ? -1 : 1);
+        }
+      });
+    });
     /* Select: on and off; Cancel ends it, the bar's button acts on the rows */
     [['b', 'lib'], ['q', 'queue'], ['p', 'list']].forEach(function (p) {
       $(p[0] + 'SelBtn').addEventListener('click', function () {
@@ -2894,7 +3304,10 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       if (bList) { bList.draw(); showTileSize(); }
     });
 
-    /* a keyboard: Space plays and pauses, the arrows seek and set the volume */
+    /* a keyboard: Space plays and pauses, the arrows seek and set the volume,
+       N and P go to the next and the previous track, 1 - 5 to the tabs, and
+       "/" to the library's search or the find line of the list shown */
+    var KEY_TABS = ['now', 'queue', 'library', 'playlists', 'settings'];
     document.addEventListener('keydown', function (e) {
       if (!$('sheet').hidden) {
         if (e.key === 'Escape') { closeSheet(); e.preventDefault(); }
@@ -2908,9 +3321,23 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       }
       if ($('app').hidden || e.ctrlKey || e.altKey || e.metaKey) return;
       var t = e.target && e.target.tagName;
-      if (t === 'INPUT' || t === 'BUTTON' || t === 'TEXTAREA') return;
-      var used = true;
-      if (e.key === ' ') send('playpause');
+      if (t === 'INPUT' || t === 'TEXTAREA') return;
+      var used = true, k = e.key;
+      if (k === 'n' || k === 'N') send('next');
+      else if (k === 'p' || k === 'P') send('prev');
+      else if (k >= '1' && k <= '5' && k.length === 1) showTab(KEY_TABS[+k - 1]);
+      else if (k === '/') {
+        var shown = layout === 'wide' && tab === 'now' ? 'queue' : tab;
+        if (shown === 'library') $('bSearch').focus();
+        else if (shown === 'queue' && st && st.qcount > 0) {
+          if (find && find.where === 'queue') $('qFindText').focus(); else openFind('queue');
+        } else if (shown === 'playlists' && plOpen && plOpen.count > 0) {
+          if (find && find.where === 'list') $('pFindText').focus(); else openFind('list');
+        } else used = false;
+      }
+      /* the keys below are a button's own when one has the focus */
+      else if (t === 'BUTTON') return;
+      else if (k === ' ') send('playpause');
       else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && st && st.track && st.dur > 0) {
         var p = Math.max(0, Math.min(st.dur - 1, posNow() + (e.key === 'ArrowLeft' ? -10 : 10)));
         send('seek ' + Math.round(p / st.dur * 1000));

@@ -60,7 +60,7 @@ type
     FTextPool         : TDbStrPool;
     FCleanTexts       : array of string;
     FIsRefresh        : boolean;
-    // this scan looks into the long FLAC files it knows for a cue sheet in
+    // this scan looks into the long music files it knows for a cue sheet in
     // their tags (ALCueSheet.CueRecheckEmbedded at its start)
     FRecheckCue       : boolean;
     // this scan reads the tracks of the cue sheets that are in a code page
@@ -1297,9 +1297,10 @@ begin
                       FLock.Leave;
                     end;
 
-                    // Once (FRecheckCue): a long FLAC file the library knows
-                    // as one track may carry a cue sheet in its tags
-                    if CanCloneExisting and FRecheckCue and IsFlacFile(SR.Name) and
+                    // Once (FRecheckCue): a long FLAC or Monkey's Audio file
+                    // the library knows as one track may carry a cue sheet
+                    // in its tags
+                    if CanCloneExisting and FRecheckCue and CueSheetInTags(SR.Name) and
                        (StrToIntDef(Copy(ClonedTrack^.DurationStr, 1, Pos(':', ClonedTrack^.DurationStr) - 1), 0) >= CueRecheckMinutes) then
                     begin
                       FTempMeta := ReadTrackTextTags(FullPath);
@@ -1401,7 +1402,7 @@ begin
                   Continue;
                 end;
 
-                // A FLAC file that carries a cue sheet in its tags, and that
+                // A music file that carries a cue sheet in its tags, and that
                 // no cue file beside it splits: its tracks, not the file
                 if CueFilesEnabled and (FTempMeta.CueSheet <> '') and
                    EmbeddedCueSheet(FTempMeta.CueSheet, CueSheet, CueFileIdx) then

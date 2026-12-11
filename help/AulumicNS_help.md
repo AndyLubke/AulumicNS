@@ -51,12 +51,13 @@ Both skip the Windows mixer, so neither changes the audio.
 
 - **Bit-perfect output:** WASAPI exclusive mode and ASIO skip the Windows mixer, so Windows doesn't resample or change anything. Over ASIO, DSD can go to the DAC as native DSD.
 - **Sample rate switching:** The DAC is switched to the sample rate of each track (from 44.1 kHz to 192 kHz, for example), so Windows never has to convert it.
-- **File formats:** FLAC, WAV, AIFF, Apple Lossless, DSD (DSF and DFF), MP3 and AAC, and albums split by a cue file. The details are in Supported files.
+- **File formats:** FLAC, WAV, AIFF, Apple Lossless, Monkey's Audio, DSD (DSF and DFF), MP3 and AAC, and albums split by a cue file. The details are in Supported files.
 - **Gapless playback:** No pauses or clicks between tracks that run into each other, as on live albums, concept albums or classical works.
 - **Volume:** Leave the volume to the DAC for bit-perfect playback, or use the built-in volume control.
 - **Library:** Browse by folder, artist, album, genre or composer, in a tree or as album tiles. Search, edit tags and covers, and combine folders with Virtual Folders. New and changed files show up by themselves.
 - **Classical music:** The movements of a work are grouped under the name of the work, and the library can be browsed by composer.
 - **Tools:** A ReplayGain scanner (EBU R128), a check of the tags for things that don't agree, a booklet viewer, a cover viewer, artist biographies and pictures, and a five-band tone control.
+- **Converter:** Aulumic Converter, a separate program that comes with Aulumic, turns music files into FLAC, WAV, AIFF or DSF.
 - **Resampling:** Optional, with linear, intermediate or minimum phase filters. With Headroom set to Automatic, an album whose peaks wouldn't fit after resampling is lowered just far enough.
 - **PCM to DSD:** Optional. PCM files, and DSD files converted to PCM, can go to the DAC as DSD64 to DSD512.
 - **Playback priority:** Windows is asked to give the audio priority, so dropouts are less likely when the PC is busy.
@@ -74,11 +75,12 @@ While Aulumic plays, it has the device to itself: the browser and the sounds of 
 Aulumic plays music files from local and network drives; there's no internet radio or streaming.
 
 - **Lossless:** FLAC, WAV, AIFF and Apple Lossless (ALAC, in M4A files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind). WAV files of more than 4 GB (RF64) play too; their tags can't be edited.
+- **Monkey's Audio:** APE files made with Monkey's Audio 3.99 or later: 8, 16 and 24 bit, mono and stereo.
 - **DSD:** DSF and DFF files.
 - **MP3:** Mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do). The banner and the Signal Path show the bit rate where other files show a bit depth; for a variable bit rate it is the average.
 - **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files and in raw .aac files. An M4A file plays without gaps when it says how much silence the encoder added. The bit rate is shown as for MP3, and Properties edits the tags of both kinds of file. HE-AAC files and other lossy formats won't play; such a file is refused with a message.
 - **Cue files:** An album stored as one music file with a cue file beside it shows and plays as separate tracks, with no gaps between them.
-  - **Inside a FLAC file:** A cue sheet stored in the tag CUESHEET of a FLAC file works the same way. A cue file beside the FLAC file comes first.
+  - **Inside the music file:** A cue sheet stored in the tag CUESHEET of a FLAC file, or in the tag Cuesheet of an APE file, works the same way. A cue file beside the music file comes first.
   - **Never twice:** Each music file appears once, as itself or as its tracks. A cue file that names one file per track is ignored.
   - **Tags:** Title, artist and track number come from the cue sheet; Properties can't edit them.
   - **Older cue files:** A cue file that isn't Unicode is read in its own code page: Western, Central European, Cyrillic, Japanese, Chinese or Korean. Preferences > Library > Cue files sets one by hand.
@@ -102,7 +104,7 @@ From top to bottom; the numbers are those in the picture:
 - **Library:** Search, refresh, rescan and the library folders.
 - **Playlist:** New playlist, the Playlist Manager, import and export, expand or collapse all albums, remove dead items and clear the playlist.
 - **View:** The switches that are changed now and then, without opening Preferences: dark or light mode and the accent colour under Theme, Compact rows, Peak meter, Keep album headers in view, Cursor follows playback and Library as tiles. Below them: Full screen and Mini player.
-- **Tools:** Properties, Calculate ReplayGain for the library, Check tag consistency of the library, the log and the Debug Play Queue. The two library tools work on the whole library; for a selection they're in the right-click menus.
+- **Tools:** Properties, Calculate ReplayGain for the library, Check tag consistency of the library, the log and the Debug Play Queue. The two library tools work on the whole library; for a selection they're in the right-click menus. Convert audio files opens Aulumic Converter with an empty list. To convert an album, some tracks or a whole folder, right-click them in the library or the playlist and choose Tools > Convert to another format. The converter has its own help (F1).
 - **Below these:** Preferences, Help, About and Quit.
 - **About:** Check for updates asks GitHub for the latest version and, when there's a newer one, offers to open its download page.
 
@@ -230,14 +232,16 @@ A phone, a tablet or another computer on the home network controls Aulumic in it
 
 ## The five tabs
 
-- **Playing:** Cover, title, artist and album, the file's format and, when the signal is changed, what is done to it (as in the banner's rate line), the state of the signal path, the rating and the heart, the position, previous / play / next and the volume. A tap on the rating that is set takes it away. The volume follows its knob when it is dragged; a tap beside the knob makes it 2 % louder or quieter.
+- **Playing:** Cover, title, artist and album, the file's format and, when the signal is changed, what is done to it (as in the banner's rate line), the state of the signal path, the rating and the heart, the position, previous / play / next and the volume. A tap on the rating that is set takes it away. A tap on the artist and album opens the album or the artist in the Library tab. The volume follows its knob when it is dragged; a tap beside the knob makes it 2 % louder or quieter.
 - **Queue:** The tracks of the playlist that plays, in the order they play, marked Played, Playing and Next, with the tracks of each album under a heading with its cover. A tap on the title at the top brings the playing track into view, and a tap on an album's heading plays that album. The button beside Select shows or hides the album headings, in the queue and in the playlists alike; a queue of single tracks is a plain list. A tap on a track plays it or removes it from that playlist; the playing track and the tracks of an auto-playlist can't be removed.
-- **Library:** The albums as tiles, or the library level by level as in the library tree; the two buttons at the top switch between them. The arrow in front of the path goes one level up, and a tap on the Library tab itself goes back to the top. Two fingers moved apart or together on the tiles make them larger or smaller; with a mouse, the two buttons above the tiles or Ctrl and the wheel do. The search finds albums as tiles and tracks as a list; in the list the tracks found are grouped under their albums, with the number found at the right of each album, and a tap on an album offers the same choices for its tracks. A tap on an album or a track, or on the button with three dots at the end of a row, offers Play now, Play next and Add to queue. Play now replaces the Default playlist, as Play in the library does; Play next needs shuffle off and a playlist in the order it was filled.
-- **Several at once:** Select at the top of the Queue and Library tabs and of a playlist turns a tap into a tick, for up to 100 rows; a tap on an album's heading ticks all its tracks, or unticks them. All in the bar under the list ticks every row, however long the list is; up to 100 of them can then be unticked, and None clears them. The bar then removes the ticked tracks from the playlist (in the Queue tab), or plays the ticked rows now, plays them next or adds them to the queue, in the order of the list (in the Library tab and a playlist; the playlist itself stays as it is). Play now fills the Default playlist, so a selection made in the Default playlist itself offers only Play next and Add to queue. Cancel or Escape ends it, and so does another list, view or tab.
+- **Library:** The albums as tiles, or the library level by level as in the library tree; the two buttons at the top switch between them. The arrow in front of the path goes one level up, and a tap on the Library tab itself goes back to the top. Two fingers moved apart or together on the tiles make them larger or smaller; with a mouse, the two buttons above the tiles or Ctrl and the wheel do. The search finds albums as tiles and tracks as a list; in the list the tracks found are grouped under their albums, with the number found at the right of each album, and a tap on an album offers the same choices for its tracks. A tap on an album or a track, or on the button with three dots at the end of a row, offers Play now, Play next, Add to queue and Add to playlist (the playlists, not the auto-playlists). Play now replaces the Default playlist, as Play in the library does; Play next needs shuffle off and a playlist in the order it was filled.
+- **Several at once:** Select at the top of the Queue and Library tabs and of a playlist turns a tap into a tick, for up to 100 rows; a tap on an album's heading ticks all its tracks, or unticks them. All in the bar under the list ticks every row, however long the list is; up to 100 of them can then be unticked, and None clears them. The bar then removes the ticked tracks from the playlist (in the Queue tab), or plays the ticked rows now, plays them next, adds them to the queue or adds them to another playlist, in the order of the list (in the Library tab and a playlist; the playlist itself stays as it is). Play now fills the Default playlist, so a selection made in the Default playlist itself offers only Play next and Add to queue. Cancel or Escape ends it, and so does another list, view or tab.
+- **Stars and heart:** The sheet a tap on a track opens - in the queue, a playlist or the tracks of the library's list - shows the track's rating and heart and changes them as on the Playing tab. The heart is the album's, as in Aulumic: on, it gives the track five stars, and the album's tracks without a rating too. The sheet of an album's heading does the same for every track of the album in the library; while the tracks have different ratings it says Mixed, and setting stars then asks first. An album whose tracks all have a rating of 1 to 4 stars can't take the heart without one of them changing, so the heart stays off there.
+- **Find:** The magnifier at the top of the Queue tab and of a playlist opens a line for a text. The list goes to the first track whose title, artist or album holds it and marks it, with the number of matches beside the text; the arrows go to the next and the previous match (Enter and Shift+Enter with a keyboard). The list itself stays complete. The cross or Escape closes the line.
 - **Playlists:** The playlists, then the auto-playlists. A tap shows the tracks of one, under album headings as in the queue; Play plays it from the start, a tap on a track plays it from there, a tap on an album's heading plays it from that album, and Aulumic shows that playlist.
 - **Settings:** The Tone Control and its presets, ReplayGain, shuffle, repeat and Stop after current track. Theme and accent colour belong to the phone or tablet alone. The last line names the version of Aulumic that answers.
 - **Layout:** On a phone held upright the tabs are at the bottom. On its side, and on a tablet or a computer, they are at the left; on a wide screen Playing stays in view beside the other tabs.
-- **Keys:** In the browser of a computer, Space plays and pauses, the left and right arrow keys move 10 seconds and the up and down arrow keys change the volume.
+- **Keys:** In the browser of a computer, Space plays and pauses, N and P go to the next and the previous track, the left and right arrow keys move 10 seconds and the up and down arrow keys change the volume. 1 to 5 show the five tabs, and / goes to the library's search or opens the find line of the queue or the playlist shown.
 
 ## Good to know
 
@@ -376,7 +380,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 
 ![The Cue files card, open](24-prefs-0-cue)
 
-- **Read cue files:** An album stored as one music file with a cue file beside it, or with a cue sheet inside a FLAC file, shows as separate tracks. When it's off, such a file is one long track. Changing it reads the library folders again.
+- **Read cue files:** An album stored as one music file with a cue file beside it, or with a cue sheet inside a FLAC or APE file, shows as separate tracks. When it's off, such a file is one long track. Changing it reads the library folders again.
 - **Code page of cue files:** For cue files that aren't Unicode, as older rips often have. Automatic finds the code page of each file. Choose one when the titles of such cue files show wrong letters; it then applies to all of them. Changing it reads those cue files again.
 
 ## 2. Appearance page
@@ -575,7 +579,7 @@ An auto-playlist has the general settings of every playlist ({1}, {2}, {3} and {
 ### Text tags
 
 - **Title, Artist, Album artist, Album, Genre, Composer, Performer, Comment:** The tags of the track.
-- **Codec:** The file format: FLAC, WAV, AIFF, M4A, AAC, MP3, DSF or DFF.
+- **Codec:** The file format: FLAC, WAV, AIFF, M4A, APE, AAC, MP3, DSF or DFF.
 - **Resolution:** The audio quality as shown in the program, for example "24-bit / 96 kHz".
 - **Date:** The release date as stored in the file, usually YYYY or YYYY-MM-DD.
 - **File name / File path:** The name of the file and the folder where it is stored. Useful to include or exclude certain drives or folders, for example File path `HAS` "\High-Res Audio\".
@@ -765,7 +769,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 - **Bit-perfect:** The audio reaches the DAC exactly as it is stored in the file, without any change.
 - **PCM (pulse code modulation):** The basis of almost all digital audio, including CD, WAV and FLAC. PCM stores the sound wave as a series of measurements (samples). The sample rate is how many samples are taken per second (for example 44.1 kHz); the bit depth is how precise each sample is (for example 16 or 24 bits).
-- **FLAC and Apple Lossless (ALAC):** Both make files smaller without losing any quality; when played, the audio is identical to the original. WAV and AIFF store the same audio uncompressed.
+- **FLAC, Apple Lossless (ALAC) and Monkey's Audio (APE):** All three make files smaller without losing any quality; when played, the audio is identical to the original. WAV and AIFF store the same audio uncompressed.
 - **MP3 and AAC (lossy):** A lossy format makes files much smaller by leaving out sound that is hard to hear; it can't be brought back. Such a file has no bit depth of its own: it's decoded to 24 bit, and what the decoder gives reaches the DAC unchanged. The Signal Path names it as a lossy source.
 - **DSD (Direct Stream Digital):** A 1-bit format, used for SACD (DSF and DFF files). DSD can be sent unchanged to a DAC that supports it; volume control and processing such as ReplayGain are then not applied. If the DAC doesn't support DSD, turn off Play DSD natively; DSD is then converted to PCM during playback.
 - **DoP (DSD over PCM):** DoP packs the unchanged DSD data into 24-bit PCM frames, so connections that only handle PCM can carry it. The DAC unpacks it and plays it as native DSD, without any loss.
@@ -794,7 +798,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 ## What the processing adds
 
-- **Decoding:** FLAC, Apple Lossless, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better.
+- **Decoding:** FLAC, Apple Lossless, Monkey's Audio, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better.
 - **Rounding:** Once, at the end, with dither, and only when a stage changed the samples.
 - **Resampler:** Measured with test tones, images and aliasing stay below -150 dB at 24-bit precision, and below -200 dB at 32-bit precision. The level in the pass band is right to within 0.001 dB.
 - **DSD to PCM:** What the conversion folds back into the audible range lies below -165 dBFS, measured on recordings.
@@ -827,7 +831,7 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 - **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
 - **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
-- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, or a damaged file.
+- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, an APE file that is very old, 32 bit or has more than two channels, or a damaged file.
 - **Black or flickering areas in a window:** Turn off the setting Use the graphics card (Preferences > System), and please report the graphics card and its driver version.
 - **Debug Play Queue (Ctrl+D):** The tracks in the order they will play, also with shuffle on. A triangle marks the playing track and the next sign the track that follows. Useful when reporting a problem.
 - **ShutdownTraceLog.txt:** Only written next to the program when an error occurs while it closes. Please include it and the log when reporting a problem.
@@ -870,7 +874,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 Aulumic is free software: it may be used, shared and changed under the terms of the GNU General Public License, version 3. It comes without any warranty. The source code is on GitHub.
 
-Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
+Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the Monkey's Audio decoder follows the Monkey's Audio SDK, the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
 
 ## Third-party acknowledgements
 

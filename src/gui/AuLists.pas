@@ -509,20 +509,29 @@ begin
   for C := 0 to High(FCols) do Inc(Result, ColWidthPx(C, FW));
 end;
 
+{ Both bars are worked out first; a bar is switched or moved only when that
+  changes something, and never to a negative size. A bar switched off and on
+  again on the way would make the LCL lay the list out anew at every call:
+  in a list whose rows fit only without the bar along the bottom, its
+  auto-sizing would never come to rest. }
 procedure TAuListView.UpdateScrollBars;
 var
-  NeedH, NeedV: Boolean;
-  SB: Integer;
+  NeedH, NeedV, NeedV0: Boolean;
+  SB, AreaH: Integer;
+  R: TRect;
 begin
   SB := S(12);
-  NeedV := FRowCount * FRowH > ClientHeight - HeaderH;
-  FVScroll.Visible := NeedV;
-  NeedH := TotalWidth > ViewW;
-  FHScroll.Visible := NeedH;
-  NeedV := FRowCount * FRowH > ViewH;
-  FVScroll.Visible := NeedV;
-  FVScroll.SetBounds(ClientWidth - SB, HeaderH, SB, ClientHeight - HeaderH - IfThen(NeedH, SB, 0));
-  FHScroll.SetBounds(0, ClientHeight - SB, ClientWidth - IfThen(NeedV, SB, 0), SB);
+  AreaH := ClientHeight - HeaderH;
+  NeedV0 := FRowCount * FRowH > AreaH;
+  NeedH := TotalWidth > ClientWidth - IfThen(NeedV0, SB, 0);
+  NeedV := FRowCount * FRowH > AreaH - IfThen(NeedH, SB, 0);
+  if NeedV and not NeedV0 then NeedH := TotalWidth > ClientWidth - SB;
+  if FVScroll.Visible <> NeedV then FVScroll.Visible := NeedV;
+  if FHScroll.Visible <> NeedH then FHScroll.Visible := NeedH;
+  R := Bounds(Math.Max(0, ClientWidth - SB), HeaderH, SB, Math.Max(0, AreaH - IfThen(NeedH, SB, 0)));
+  if not EqualRect(FVScroll.BoundsRect, R) then FVScroll.BoundsRect := R;
+  R := Bounds(0, Math.Max(0, ClientHeight - SB), Math.Max(0, ClientWidth - IfThen(NeedV, SB, 0)), SB);
+  if not EqualRect(FHScroll.BoundsRect, R) then FHScroll.BoundsRect := R;
   FVScroll.SetParams(FRowCount, VisibleRows);
   FHScroll.SetParams(TotalWidth, ViewW);
   FTop := FVScroll.Position;

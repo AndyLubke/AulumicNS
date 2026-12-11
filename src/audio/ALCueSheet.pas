@@ -20,9 +20,10 @@ unit ALCueSheet;
     - Of several sheets for one file, the one named like the file counts
       ("Album.cue", then "Album.flac.cue"), else the first by name.
     - A sheet whose music file is not there splits nothing.
-    - A FLAC file may carry its sheet itself, as the text of its CUESHEET
-      tag. That sheet counts when no cue file beside the FLAC file splits
-      it, and when it describes one file with two or more tracks.
+    - A FLAC or Monkey's Audio file may carry its sheet itself, as the text
+      of its CUESHEET tag. That sheet counts when no cue file beside the
+      music file splits it, and when it describes one file with two or more
+      tracks.
 
   A track begins at its index 01; the pause in front of it (index 00) belongs
   to the track before, as on a CD player. Times are in CD frames, 75 to the
@@ -49,7 +50,7 @@ type
 var
   // Off: no sheet splits anything; every music file is itself
   CueFilesEnabled: Boolean = True;
-  // Set by the unit that reads tags; asked for a FLAC file that no cue file
+  // Set by the unit that reads tags; asked for a music file that no cue file
   // beside it splits
   CueEmbeddedTextOf: TCueEmbeddedText = nil;
   // A library scan looks once into the tags of the long FLAC files it
@@ -140,6 +141,9 @@ function CueImageOrdinal(const ASheet: TCueSheet; AFileIndex: Integer): Integer;
 // tag): usable when exactly one of its files holds two or more tracks, which
 // then stands for the music file whatever name the sheet gives it
 function EmbeddedCueSheet(const AText: string; out ASheet: TCueSheet; out AFileIndex: Integer): Boolean;
+// True for the kinds of music file whose tags may hold such a sheet (FLAC,
+// Monkey's Audio), by the file's name
+function CueSheetInTags(const AMusicFile: string): Boolean;
 
 // The sheet of one music file, and of one cue track (a path made by
 // AuAudioTypes.CueTrackPath). The sheets of the few folders asked for last
@@ -837,6 +841,14 @@ begin
   Result := AFileIndex >= 0;
 end;
 
+function CueSheetInTags(const AMusicFile: string): Boolean;
+var
+  Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(AMusicFile));
+  Result := (Ext = '.flac') or (Ext = '.ape');
+end;
+
 function CueSheetOf(const AMusicFile: string; out ASheet: TCueSheet; out AFileIndex: Integer;
   const AEmbedded: string): Boolean;
 var
@@ -909,8 +921,8 @@ begin
   end;
   if Result then
     Exit;
-  // no cue file beside it: the sheet a FLAC file carries itself
-  if not SameText(ExtractFileExt(AMusicFile), '.flac') then
+  // no cue file beside it: the sheet the music file carries itself
+  if not CueSheetInTags(AMusicFile) then
     Exit;
   EnterCriticalSection(CacheLock);
   try

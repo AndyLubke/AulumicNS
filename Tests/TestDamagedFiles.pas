@@ -82,17 +82,29 @@ type
     procedure AFlacWithoutItsLengthGetsIt;
     procedure AFlacSeekTableOfAnotherFileIsNotBelieved;
     procedure AFlacOfOnlyDamagedFramesEnds;
+    procedure ADamagedApeFrameIsSilenceOfItsLength;
+    procedure DamagedApeFilesAreReadWithoutAFault;
+    procedure AnApeTagThatDoesNotFitIsNotRewritten;
+    procedure DamagedApeFiles;
+    procedure AnApeHeadIsNotBelievedBeforeItIsChecked;
+    procedure AnApeFileCutShortPlaysWhatItHas;
+    procedure ASeekForgetsTheDamagedApeFramesBeforeIt;
+    procedure AfterTooManyDamagedApeFramesTheTrackStaysEnded;
+    procedure AnApeTagOverTheLimitIsNotReadOrSaved;
+    procedure AnApeTagThatReachesIntoTheSoundIsNotSaved;
+    procedure BytesLikeAnId3v1TagInsideApeSoundAreSound;
   end;
 
 implementation
 
 uses
-  Windows, base64, AuAudioTypes, ALReaderFLAC, ALReaderALAC, ALMp4, ALAudioTypes, ALReaders, ALSourceFactory, ALMetadata, AudioTag, baseTag, tag_id3v2,
-  tag_vorbis, TestHelpers;
+  Windows, base64, AuAudioTypes, ALReaderFLAC, ALReaderALAC, ALReaderAPE, ALMp4, ALAudioTypes, ALReaders, ALSourceFactory, ALMetadata, AudioTag, baseTag, tag_id3v2,
+  tag_vorbis, file_ape, TestApe, TestHelpers;
 
 {$I AlacFixtures.inc}
 {$I Mp3Fixtures.inc}
 {$I AacFixtures.inc}
+{$I ApeFixtures.inc}
 
 const
   ROUNDS = 1000;
@@ -571,6 +583,17 @@ begin
   // and as that encoder wrote it (its description behind the sound, no tags)
   Damage(FromString(DecodeStringBase64(ALAC_FIX24_B64)), '.m4a', ROUNDS);
   Report('M4A');
+end;
+
+procedure TTestDamagedFiles.DamagedApeFiles;
+begin
+  // a file of the official library with a tag (a title, a picture) ...
+  Damage(FromString(DecodeStringBase64(APE_D16_3000_B64) + ApeTagBytes(ApeItem('Title', 0, 'A title') +
+    ApeItem('Cover Art (Front)', 2, 'Cover Art (Front).jpg'#0#$FF#$D8#$FF#$E0 + StringOfChar(#7, 600)), 2)),
+    '.ape', ROUNDS);
+  // ... and one without, in 24 bit
+  Damage(FromString(DecodeStringBase64(APE_L24_3000_B64)), '.ape', ROUNDS);
+  Report('APE');
 end;
 
 procedure TTestDamagedFiles.DamagedMp3Files;
@@ -1657,6 +1680,274 @@ begin
     CompareMem(@Good[Length(Good) - Tail], @Bad[Length(Bad) - Tail], Tail));
 end;
 
+// Everything a Monkey's Audio file in memory gives, and how many of its
+// frames were damaged
+function ApeDecoded(const AFile: string; out ADamaged: Integer): TBytes;
+var
+  R: TApeReader;
+  N, Total: Integer;
+begin
+  Result := nil;
+  Total := 0;
+  R := TApeReader.Create(AFile);
+  try
+    repeat
+      SetLength(Result, Total + 65536);
+      N := R.ReadData(@Result[Total], 65536);
+      Inc(Total, N);
+    until N <= 0;
+    ADamaged := R.DamagedFrames;
+  finally
+    R.Free;
+  end;
+  SetLength(Result, Total);
+end;
+
+{ A frame of a Monkey's Audio file whose bytes were changed is silence of its
+  length, counted; the frames after it play as they are }
+procedure TTestDamagedFiles.ADamagedApeFrameIsSilenceOfItsLength;
+var
+  G, B, Good, Bad: TBytes;
+  S: TBytesStream;
+  Info: TApeInfo;
+  Damaged, I, Tail: Integer;
+begin
+  { five frames: four of silence, then sound }
+  G := FromString(DecodeStringBase64(APE_SILENT16_1000_B64));
+  PutMemFile(MEM + 'good.ape', G);
+  Good := ApeDecoded(MEM + 'good.ape', Damaged);
+  AssertEquals(0, Damaged);
+  AssertEquals(APE_SILENT16_1000_BYTES, Length(Good));
+  S := TBytesStream.Create(Copy(G));
+  try
+    ApeReadInfo(S, Info);
+  finally
+    S.Free;
+  end;
+  AssertEquals(Int64(5), Info.Frames);
+
+  { the second frame: its checksum changed }
+  B := Copy(G);
+  B[Info.Seek[1] + 1] := B[Info.Seek[1] + 1] xor $20;
+  PutMemFile(MEM + 'bad.ape', B);
+  Bad := ApeDecoded(MEM + 'bad.ape', Damaged);
+  AssertEquals('One frame was damaged', 1, Damaged);
+  AssertEquals('As long as the good file', Length(Good), Length(Bad));
+  AssertTrue('... and the same: the frame was silence, the others play', CompareMem(@Good[0], @Bad[0], Length(Good)));
+
+  { the last frame, the one with the sound: silence in its place, the same length }
+  B := Copy(G);
+  I := Integer(Info.Seek[4] + (Info.DataEnd - Info.Seek[4]) div 2);
+  B[I] := B[I] xor $08;
+  PutMemFile(MEM + 'bad.ape', B);
+  Bad := ApeDecoded(MEM + 'bad.ape', Damaged);
+  AssertEquals(1, Damaged);
+  AssertEquals(Length(Good), Length(Bad));
+  Tail := Integer(Info.FinalBlocks) * 4;
+  for I := Length(Bad) - Tail to High(Bad) do
+    if Bad[I] <> 0 then Fail('The damaged frame is not silence');
+
+  { the file cut off inside the last frame }
+  B := Copy(G, 0, Integer(Info.Seek[4]) + 40);
+  PutMemFile(MEM + 'bad.ape', B);
+  Bad := ApeDecoded(MEM + 'bad.ape', Damaged);
+  AssertEquals(1, Damaged);
+  AssertEquals(Length(Good), Length(Bad));
+end;
+
+{ Monkey's Audio files damaged many ways, through the reader: opened, read to
+  the end, read again from two places. No fault of the code, whatever the
+  file says. (Tags and the engine follow when the format is in the program.) }
+procedure TTestDamagedFiles.DamagedApeFilesAreReadWithoutAFault;
+const
+  ROUNDS = 400;
+var
+  Goods: array[0..4] of TBytes;
+  T: TTagReader;
+  G, Bad: TBytes;
+  K, Round, Kind, Pos, N, I, Len, Total: Integer;
+  What: string;
+  R: TApeReader;
+  Buf: TBytes;
+
+  function Where: Integer;
+  begin
+    case Next(4) of
+      0, 1: Result := Next(Min(Length(G), 256));
+      2:    Result := Length(G) - 1 - Next(Min(Length(G), 512));
+    else
+      Result := Next(Length(G));
+    end;
+    if Result < 0 then Result := 0;
+    if Result >= Length(G) then Result := Length(G) - 1;
+  end;
+
+begin
+  Goods[0] := FromString(DecodeStringBase64(APE_D16_3000_B64));
+  Goods[1] := FromString(DecodeStringBase64(APE_SILENT16_1000_B64));
+  Goods[2] := FromString(DecodeStringBase64(APE_L24_3000_B64));
+  Goods[3] := FromString(DecodeStringBase64(APE_A8_2000_B64));
+  Goods[4] := FromString(ApeFileWithTags);
+  Buf := nil;
+  SetLength(Buf, 65536);
+  for K := 0 to High(Goods) do
+  begin
+    G := Goods[K];
+    for Round := 1 to ROUNDS do
+    begin
+      Bad := Copy(G);
+      Kind := Next(5);
+      Pos := Where;
+      case Kind of
+        0: begin
+             Len := Next(Length(G));
+             SetLength(Bad, Len);
+             What := Format('cut to %d bytes', [Len]);
+           end;
+        1: begin
+             N := 1 + Next(8);
+             for I := 1 to N do Bad[Where] := Byte(Next(256));
+             What := Format('%d bytes changed', [N]);
+           end;
+        2: begin
+             for I := 0 to 3 do
+               if Pos + I < Length(Bad) then Bad[Pos + I] := $FF;
+             What := Format('FF FF FF FF at %d', [Pos]);
+           end;
+        3: begin
+             for I := 0 to 3 do
+               if Pos + I < Length(Bad) then Bad[Pos + I] := 0;
+             What := Format('00 00 00 00 at %d', [Pos]);
+           end;
+      else
+        begin
+          N := 1 + Next(64);
+          if Pos + N < Length(Bad) then
+          begin
+            Move(Bad[Pos + N], Bad[Pos], Length(Bad) - Pos - N);
+            SetLength(Bad, Length(Bad) - N);
+          end;
+          What := Format('%d bytes taken out at %d', [N, Pos]);
+        end;
+      end;
+      What := Format('file %d, round %d (%s)', [K, Round, What]);
+      PutMemFile(MEM + 'bad.ape', Bad);
+      try
+        R := TApeReader.Create(MEM + 'bad.ape');
+        try
+          { to the end - but not for ever, whatever length the file claims }
+          Total := 0;
+          repeat
+            N := R.ReadData(@Buf[0], Length(Buf));
+            Inc(Total, N);
+          until (N <= 0) or (Total > 64 * 1024 * 1024);
+          R.Seek(0.37);
+          R.ReadData(@Buf[0], Length(Buf));
+          R.Seek(0.999);
+          R.ReadData(@Buf[0], Length(Buf));
+          R.Seek(0);
+          R.ReadData(@Buf[0], 4096);
+          R.GetProgress;
+        finally
+          R.Free;
+        end;
+      except
+        on E: Exception do
+          if IsFault(E) then
+            FProblems.Add(What + ': ' + E.ClassName + ' ' + E.Message);
+      end;
+      { its tags read, a field set, saved: the tag library never raises }
+      try
+        T := GetFileTagsObject(MEM + 'bad.ape');
+        try
+          if T <> nil then
+          begin
+            T.Tags.GetFrameValue('TITLE');
+            T.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+            T.SaveToFile(MEM + 'saved.ape');
+          end;
+        finally
+          T.Free;
+        end;
+        T := GetFileTagsObject(MEM + 'bad.ape', True);
+        T.Free;
+      except
+        on E: Exception do
+          FProblems.Add(What + ': the tag library raised ' + E.ClassName + ' ' + E.Message);
+      end;
+    end;
+  end;
+  Report('APE');
+end;
+
+{ An APE tag whose numbers do not fit what is there was not read to its end:
+  a save would lose what lay behind, so nothing is written }
+procedure TTestDamagedFiles.AnApeTagThatDoesNotFitIsNotRewritten;
+var
+  Plain, Items, Good, S: AnsiString;
+  N: Integer;
+
+  function Retitle(const AFile: string): Boolean;
+  var
+    R: TTagReader;
+  begin
+    R := GetFileTagsObject(AFile);
+    try
+      Result := (R <> nil) and (not R.LoadFailed);
+      if Result then
+      begin
+        R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+        { (a file in memory is saved beside itself: replacing needs a disk) }
+        Result := R.SaveToFile(MEM + 'saved.ape');
+      end;
+    finally
+      R.Free;
+    end;
+  end;
+
+  procedure NotWritten(const AWhat: string; const AFile: AnsiString);
+  begin
+    PutMemFile(MEM + 'tag.ape', Bytes(AFile));
+    AssertFalse(AWhat + ': not written', Retitle(MEM + 'tag.ape'));
+    AssertTrue(AWhat + ': the file as it was', Str(GetMemFile(MEM + 'tag.ape')) = AFile);
+  end;
+
+begin
+  Good := ApeFileWithTags;
+  Plain := DecodeStringBase64(APE_D16_2000_B64);
+  Items := Copy(Good, Length(Plain) + 33, Length(Good) - Length(Plain) - 64);
+  PutMemFile(MEM + 'good.ape', Bytes(Good));
+  AssertTrue('A file in order is written', Retitle(MEM + 'good.ape'));
+  S := Str(GetMemFile(MEM + 'saved.ape'));
+  AssertTrue('... with its new title, and the sound in front of the tag',
+    (Pos(ApeItem('TITLE', 0, 'Another title'), S) > 0) and (Copy(S, 1, Length(Plain)) = Plain));
+
+  NotWritten('more items counted than there are', Plain + ApeTagBytes(Items, 12));
+  NotWritten('fewer items counted than there are', Plain + ApeTagBytes(Items, 9));
+  NotWritten('no item counted', Plain + ApeTagBytes(Items, 0));
+  { the first item says its value is 16 MB long }
+  S := Items;
+  S[4] := #1;
+  NotWritten('a value larger than the tag', Plain + ApeTagBytes(S, 10));
+  { a name that never ends }
+  NotWritten('a name without its end',
+    Plain + ApeTagBytes(ApeItem(StringOfChar('A', 300), 0, 'x') + Items, 11));
+  NotWritten('a name of one zero byte', Plain + ApeTagBytes(ApeItem('', 0, 'x') + Items, 11));
+  { the foot: a size beyond the file, a size too small for a foot, the mark of a head }
+  S := Plain + ApeTagBytes(Items, 10);
+  N := Length(S) - 32 + 12;                       // the size, in the foot
+  S[N + 1] := #$FF; S[N + 2] := #$FF; S[N + 3] := #$FF; S[N + 4] := #$7F;
+  NotWritten('a tag larger than the file', S);
+  S := Plain + ApeTagBytes(Items, 10);
+  S[N + 1] := #5; S[N + 2] := #0; S[N + 3] := #0; S[N + 4] := #0;
+  NotWritten('a tag smaller than its foot', S);
+  S := Plain + ApeTagBytes(Items, 10);
+  S[Length(S) - 32 + 20 + 4] := #$A0;
+  NotWritten('a foot that says it is a head', S);
+  { two items with one name: a save could keep only one }
+  NotWritten('a name twice', Plain + ApeTagBytes(Items + ApeItem('Private Data', 2, 'again'), 11));
+end;
+
 { A file whose frames are all damaged is not played as silence from end to
   end: after a number of them in a row the track ends there }
 procedure TTestDamagedFiles.AFlacOfOnlyDamagedFramesEnds;
@@ -1761,6 +2052,349 @@ begin
   Check('A point in a later frame', 10 * BLOCK, 20);
   Check('A point outside the file', 10 * BLOCK, BLOCKS + 10);
   Check('A point in an earlier frame', 10 * BLOCK, 2);
+end;
+
+{ ---- Monkey's Audio: numbers of the file that are checked before they are used ---- }
+
+type
+  // counts what is read from it
+  TCountingStream = class(TBytesStream)
+  public
+    BytesRead: Int64;
+    function Read(var Buffer; Count: Longint): Longint; override;
+  end;
+
+function TCountingStream.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := inherited Read(Buffer, Count);
+  if Result > 0 then Inc(BytesRead, Result);
+end;
+
+procedure Put32(var B: TBytes; AAt: Integer; AValue: Cardinal);
+begin
+  B[AAt] := AValue and $FF;
+  B[AAt + 1] := (AValue shr 8) and $FF;
+  B[AAt + 2] := (AValue shr 16) and $FF;
+  B[AAt + 3] := AValue shr 24;
+end;
+
+function Get32(const B: TBytes; AAt: Integer): Cardinal;
+begin
+  Result := Cardinal(B[AAt]) or (Cardinal(B[AAt + 1]) shl 8) or (Cardinal(B[AAt + 2]) shl 16) or (Cardinal(B[AAt + 3]) shl 24);
+end;
+
+function ApeInfoOf(const AData: TBytes): TApeInfo;
+var
+  S: TBytesStream;
+begin
+  S := TBytesStream.Create(Copy(AData));
+  try
+    ApeReadInfo(S, Result);
+  finally
+    S.Free;
+  end;
+end;
+
+// Sets the title and saves beside the file; False when nothing was written
+function ApeRetitle(const AFile: string): Boolean;
+var
+  R: TTagReader;
+begin
+  R := GetFileTagsObject(AFile);
+  try
+    Result := (R <> nil) and (not R.LoadFailed);
+    if Result then
+    begin
+      R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+      Result := R.SaveToFile(MEM + 'saved.ape');
+    end;
+  finally
+    R.Free;
+  end;
+end;
+
+function ApeField(const AFile, AField: string; ATextOnly: Boolean = False): string;
+var
+  R: TTagReader;
+begin
+  R := GetFileTagsObject(AFile, ATextOnly);
+  try
+    Result := R.Tags.GetFrameValue(AField);
+  finally
+    R.Free;
+  end;
+end;
+
+{ A head that counts more frames than the file has room for is refused before
+  the table of their places is read or anything is set aside for it }
+procedure TTestDamagedFiles.AnApeHeadIsNotBelievedBeforeItIsChecked;
+const
+  TABLE = 2400000;
+var
+  G, B: TBytes;
+  S: TCountingStream;
+  Info: TApeInfo;
+  HeadAt: Integer;
+  Refused: Boolean;
+begin
+  G := FromString(DecodeStringBase64(APE_QUIET21_1000_B64));
+  HeadAt := Get32(G, 8);
+  B := nil;
+  SetLength(B, HeadAt + 24 + TABLE + 100);
+  Move(G[0], B[0], HeadAt + 24);
+  Put32(B, 16, TABLE);              // the bytes of the table
+  Put32(B, 20, 0);                  // nothing between the table and the frames
+  Put32(B, 24, 100);                // the bytes of the frames
+  Put32(B, 28, 0);
+  Put32(B, 32, 0);
+  Put32(B, HeadAt + 12, TABLE div 4);   // the frames: one for every place of the table
+  S := TCountingStream.Create(B);
+  try
+    Refused := False;
+    try
+      ApeReadInfo(S, Info);
+    except
+      on E: EApeInvalid do Refused := True;
+    end;
+    AssertTrue('Refused as a damaged file', Refused);
+    AssertTrue(Format('The table was not read (%d bytes were)', [S.BytesRead]), S.BytesRead < TABLE div 2);
+  finally
+    S.Free;
+  end;
+end;
+
+{ A file that ends before its last frames (a download that broke off) plays
+  the frames it has; the one that was cut is silence. A place past the end
+  in a file of its full length is damage and is refused. }
+procedure TTestDamagedFiles.AnApeFileCutShortPlaysWhatItHas;
+var
+  G, B, D: TBytes;
+  Info: TApeInfo;
+  Damaged, Per, At: Integer;
+  T: TTagReader;
+  R: TApeReader;
+  Refused: Boolean;
+begin
+  G := FromString(DecodeStringBase64(APE_QUIET21_1000_B64));
+  Info := ApeInfoOf(G);
+  AssertEquals(Int64(21), Info.Frames);
+  Per := Integer(Info.BlocksPerFrame) * 2;
+
+  { inside the eleventh frame }
+  B := Copy(G, 0, Integer(Info.Seek[10]) + 1);
+  PutMemFile(MEM + 'cut.ape', B);
+  D := ApeDecoded(MEM + 'cut.ape', Damaged);
+  AssertEquals('Ten frames and the cut one', 11 * Per, Length(D));
+  AssertEquals('The cut frame is counted', 1, Damaged);
+  T := GetFileTagsObject(MEM + 'cut.ape');
+  try
+    AssertFalse('Its properties are read', T.LoadFailed);
+  finally
+    T.Free;
+  end;
+
+  { right in front of the eleventh frame }
+  B := Copy(G, 0, Integer(Info.Seek[10]));
+  PutMemFile(MEM + 'cut.ape', B);
+  D := ApeDecoded(MEM + 'cut.ape', Damaged);
+  AssertEquals('Ten whole frames', 10 * Per, Length(D));
+  AssertEquals(0, Damaged);
+
+  { the whole file with a place that lies past its end }
+  B := Copy(G);
+  At := Integer(Get32(G, 8) + Get32(G, 12)) + 5 * 4;
+  Put32(B, At, $7FFFFFF0);
+  PutMemFile(MEM + 'bad.ape', B);
+  Refused := False;
+  try
+    R := TApeReader.Create(MEM + 'bad.ape');
+    R.Free;
+  except
+    on E: Exception do Refused := True;
+  end;
+  AssertTrue('A damaged table in a whole file is refused', Refused);
+end;
+
+// AFrom .. ATo: the frames whose checksum is changed. A frame is read as
+// 32-bit words, highest byte first, counted from the first frame: the lowest
+// byte of its checksum is the fourth byte it is read from.
+function ApeWithDamagedFrames(const AGood: TBytes; AFrom, ATo: Integer): TBytes;
+var
+  Info: TApeInfo;
+  I, Rem, J: Integer;
+  Word0: Int64;
+begin
+  Info := ApeInfoOf(AGood);
+  Result := Copy(AGood);
+  for I := AFrom to ATo do
+  begin
+    Rem := Integer((Info.Seek[I] - Info.Seek[0]) and 3);
+    Word0 := Info.Seek[I] - Rem;
+    J := Rem + 3;
+    Result[Word0 + (J div 4) * 4 + (3 - J mod 4)] := Result[Word0 + (J div 4) * 4 + (3 - J mod 4)] xor $01;
+  end;
+end;
+
+{ Damaged frames passed before a seek do not count towards the limit of
+  damaged frames in a row after it }
+procedure TTestDamagedFiles.ASeekForgetsTheDamagedApeFramesBeforeIt;
+var
+  G, Buf: TBytes;
+  R: TApeReader;
+  Per, Want, N, Total: Integer;
+begin
+  G := FromString(DecodeStringBase64(APE_QUIET21_1000_B64));
+  PutMemFile(MEM + 'bad.ape', ApeWithDamagedFrames(G, 2, 11));
+  R := TApeReader.Create(MEM + 'bad.ape');
+  try
+    Per := Integer(R.Info.BlocksPerFrame) * 2;
+    Buf := nil;
+    SetLength(Buf, Per);
+    { the first twelve frames: ten of them damaged, in a row }
+    Total := 0;
+    while Total < 12 * Per do
+    begin
+      N := R.ReadData(@Buf[0], Per);
+      AssertTrue(N > 0);
+      Inc(Total, N);
+    end;
+    AssertEquals(10, R.DamagedFrames);
+    { back in front of them, and on to the end of the file }
+    R.Seek(2 * R.Info.BlocksPerFrame / R.Info.TotalBlocks);
+    Want := APE_QUIET21_1000_BYTES - 2 * Per;
+    Total := 0;
+    repeat
+      N := R.ReadData(@Buf[0], Per);
+      Inc(Total, N);
+    until N = 0;
+    AssertEquals('From the target to the end of the file', Want, Total);
+  finally
+    R.Free;
+  end;
+end;
+
+{ More damaged frames in a row than are given as silence: the track ends
+  there, and stays ended however often it is read again }
+procedure TTestDamagedFiles.AfterTooManyDamagedApeFramesTheTrackStaysEnded;
+var
+  G, Buf: TBytes;
+  R: TApeReader;
+  Per, N, Total, I: Integer;
+begin
+  G := FromString(DecodeStringBase64(APE_QUIET21_1000_B64));
+  PutMemFile(MEM + 'bad.ape', ApeWithDamagedFrames(G, 1, 18));
+  R := TApeReader.Create(MEM + 'bad.ape');
+  try
+    Per := Integer(R.Info.BlocksPerFrame) * 2;
+    Buf := nil;
+    SetLength(Buf, Per);
+    Total := 0;
+    repeat
+      N := R.ReadData(@Buf[0], Per);
+      Inc(Total, N);
+    until N = 0;
+    AssertEquals('The good frame and sixteen of silence', 17 * Per, Total);
+    for I := 1 to 4 do
+      AssertEquals('Nothing more after the end', 0, R.ReadData(@Buf[0], Per));
+  finally
+    R.Free;
+  end;
+end;
+
+{ A tag above the limit is not read, shown or saved; a reader that wants the
+  text alone passes over a text of a megabyte and more }
+procedure TTestDamagedFiles.AnApeTagOverTheLimitIsNotReadOrSaved;
+var
+  Plain, S: AnsiString;
+  Old: Int64;
+begin
+  Plain := DecodeStringBase64(APE_D16_2000_B64);
+  S := Plain + ApeTagBytes(ApeItem('Comment', 0, StringOfChar('x', 3000)) + ApeItem('Title', 0, 'A title'), 2);
+  PutMemFile(MEM + 'tag.ape', Bytes(S));
+  AssertEquals('Within the limit it is read', 'A title', ApeField(MEM + 'tag.ape', 'TITLE'));
+  Old := ApeTagMaxBytes;
+  ApeTagMaxBytes := 2000;
+  try
+    AssertEquals('Above it nothing is shown', '', ApeField(MEM + 'tag.ape', 'TITLE'));
+    AssertFalse('... and nothing is written', ApeRetitle(MEM + 'tag.ape'));
+  finally
+    ApeTagMaxBytes := Old;
+  end;
+
+  S := Plain + ApeTagBytes(ApeItem('Lyrics', 0, StringOfChar('y', 1100000)) + ApeItem('Title', 0, 'A title'), 2);
+  PutMemFile(MEM + 'tag.ape', Bytes(S));
+  AssertEquals(1100000, Length(ApeField(MEM + 'tag.ape', 'LYRICS')));
+  AssertEquals('The text alone: the long one is passed over', '', ApeField(MEM + 'tag.ape', 'LYRICS', True));
+  AssertEquals('... the others are read', 'A title', ApeField(MEM + 'tag.ape', 'TITLE', True));
+end;
+
+{ A foot that says its tag begins inside the sound: the bytes there would be
+  kept as items and moved by a save, so nothing is shown and nothing saved }
+procedure TTestDamagedFiles.AnApeTagThatReachesIntoTheSoundIsNotSaved;
+var
+  Plain: AnsiString;
+  B, Foot: TBytes;
+  Info: TApeInfo;
+  P, Len: Integer;
+begin
+  Plain := DecodeStringBase64(APE_D16_2000_B64);
+  B := Bytes(Plain);
+  Info := ApeInfoOf(B);
+  Len := Length(B);
+  AssertEquals('The sound goes to the end of the file', Int64(Len), Info.DataEnd);
+  { 100 bytes before the end of the sound: what reads as one item of other
+    data that fills the rest }
+  P := Len - 100;
+  Put32(B, P, Len - P - 8 - 3);
+  Put32(B, P + 4, 2);
+  B[P + 8] := Ord('X'); B[P + 9] := Ord('x'); B[P + 10] := 0;
+  Foot := Bytes('APETAGEX' + StringOfChar(#0, 24));
+  Put32(Foot, 8, 2000);
+  Put32(Foot, 12, Len - P + 32);
+  Put32(Foot, 16, 1);
+  SetLength(B, Len + 32);
+  Move(Foot[0], B[Len], 32);
+  PutMemFile(MEM + 'tag.ape', B);
+  AssertFalse('Not written', ApeRetitle(MEM + 'tag.ape'));
+  AssertTrue('The file as it was', SameData(B, GetMemFile(MEM + 'tag.ape')));
+end;
+
+{ The letters TAG 128 bytes before the end of a file whose sound goes to its
+  end are sound: the new tag follows the whole file. Where the file does not
+  say how long its sound is, an ID3v1 tag alone is shown but nothing is saved. }
+procedure TTestDamagedFiles.BytesLikeAnId3v1TagInsideApeSoundAreSound;
+var
+  Plain, V1: AnsiString;
+  B, Saved: TBytes;
+  Len: Integer;
+begin
+  Plain := DecodeStringBase64(APE_D16_2000_B64);
+  B := Bytes(Plain);
+  Len := Length(B);
+  AssertEquals(Int64(Len), ApeInfoOf(B).DataEnd);
+  B[Len - 128] := Ord('T'); B[Len - 127] := Ord('A'); B[Len - 126] := Ord('G');
+  PutMemFile(MEM + 'tag.ape', B);
+  AssertEquals('No title out of the sound', '', ApeField(MEM + 'tag.ape', 'TITLE'));
+  AssertTrue('Written', ApeRetitle(MEM + 'tag.ape'));
+  Saved := GetMemFile(MEM + 'saved.ape');
+  AssertTrue('Longer by the tag', Length(Saved) > Len);
+  AssertTrue('The whole file in front of the new tag', CompareMem(@Saved[0], @B[0], Len));
+  AssertEquals('Another title', ApeField(MEM + 'saved.ape', 'TITLE'));
+
+  { a head that does not count its frames' bytes, and an ID3v1 tag alone }
+  V1 := 'TAG' + 'Old title' + StringOfChar(#0, 116);
+  B := Bytes(Plain + V1);
+  Put32(B, 24, 0);
+  Put32(B, 28, 0);
+  PutMemFile(MEM + 'tag.ape', B);
+  AssertEquals('Shown', 'Old title', ApeField(MEM + 'tag.ape', 'TITLE'));
+  AssertFalse('Not written: where the sound ends is not known', ApeRetitle(MEM + 'tag.ape'));
+  { the same file with an APE tag in front of the ID3v1 tag: the foot marks the place }
+  B := Bytes(Plain + ApeTagBytes(ApeItem('Title', 0, 'A title'), 1) + V1);
+  Put32(B, 24, 0);
+  Put32(B, 28, 0);
+  PutMemFile(MEM + 'tag.ape', B);
+  AssertTrue('Written', ApeRetitle(MEM + 'tag.ape'));
 end;
 
 initialization
