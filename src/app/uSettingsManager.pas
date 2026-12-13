@@ -334,6 +334,7 @@ const
   KEY_TARGET_48         = 'TargetRate48Family';
 
   KEY_BUFFER_MS         = 'BufferMs';
+  KEY_START_SILENCE_MS  = 'StartSilenceMs';
   KEY_BYPASS_THRESHOLD  = 'BypassThreshold';
 
   KEY_DSD_DISABLE_RESAMPLE = 'DisableResampleForDSD';
@@ -1023,6 +1024,7 @@ begin
   Data.Audio.TargetSampleRate48 := FIniFile.ReadInteger(SEC_AUDIO, KEY_TARGET_48, VAL_DEF_SAMPLERATE48);
 
   Data.Audio.PCMBufferMs            := FIniFile.ReadInteger(SEC_AUDIO, KEY_BUFFER_MS, VAL_DEF_PCMBUFFER);
+  Data.Audio.StartSilenceMs         := FIniFile.ReadInteger(SEC_AUDIO, KEY_START_SILENCE_MS, 0);
   Data.Audio.DisableResampleForDSD  := FIniFile.ReadBool(SEC_AUDIO, KEY_DSD_DISABLE_RESAMPLE, True);
   Data.Audio.DSDBufferMs            := FIniFile.ReadInteger(SEC_AUDIO, KEY_DSD_BUFFER_MS, VAL_DEF_DSDBUFFER);
   Data.Audio.DsdToPcmGain           := FIniFile.ReadInteger(SEC_AUDIO, KEY_DSD_GAIN, VAL_DEF_DSDGAIN);
@@ -1340,6 +1342,9 @@ begin
   if not IsValidIntOption(Data.Audio.PCMBufferMs, BUFFER_SIZE_OPTIONS) then
     Data.Audio.PCMBufferMs := VAL_DEF_PCMBUFFER;
 
+  if not IsValidIntOption(Data.Audio.StartSilenceMs, START_SILENCE_OPTIONS) then
+    Data.Audio.StartSilenceMs := 0;
+
   if not IsValidIntOption(Data.Audio.DSDBufferMs, BUFFER_SIZE_OPTIONS) then
     Data.Audio.DSDBufferMs := VAL_DEF_DSDBUFFER;
 
@@ -1478,6 +1483,7 @@ begin
   AIni.WriteInteger(SEC_AUDIO, KEY_TARGET_44, Data.Audio.TargetSampleRate44);
   AIni.WriteInteger(SEC_AUDIO, KEY_TARGET_48, Data.Audio.TargetSampleRate48);
   AIni.WriteInteger(SEC_AUDIO, KEY_BUFFER_MS, Data.Audio.PCMBufferMs);
+  AIni.WriteInteger(SEC_AUDIO, KEY_START_SILENCE_MS, Data.Audio.StartSilenceMs);
 
   AIni.WriteBool(SEC_AUDIO, KEY_DSD_DISABLE_RESAMPLE, Data.Audio.DisableResampleForDSD);
   AIni.WriteInteger(SEC_AUDIO, KEY_DSD_BUFFER_MS,     Data.Audio.DSDBufferMs);

@@ -36,6 +36,13 @@ type
     // When the last stream closed (Stop: the thread's
     // ClosedTick); Play gives the next one SETTLE_MS when that is recent
     FLastCloseTick      : QWord;
+    // The silence before the music at a new rate (TPlayThreadConfig.
+    // LeadSilenceMs): the setting, what the device played last, on which
+    // device that was and which device the stream of now plays on
+    FLeadSilenceMs      : Integer;
+    FLastOutKey         : Int64;
+    FLastOutDevice      : string;
+    FPlayDevice         : string;
     // Changes on every Play; a source prepared for an earlier play
     // thread (TPreparedNext.StreamId) is never handed to a newer one
     FStreamId           : integer;
@@ -186,6 +193,9 @@ type
     property DsdLowPassFilter: boolean read FDsdLowPassFilter write FDsdLowPassFilter;
     property TargetSampleRate: integer read FTargetSampleRate write FTargetSampleRate;
     property BufferSizeMs: integer read FBufferMs write FBufferMs;
+    // > 0: so much silence before the music whenever the device is opened at
+    // another rate or mode than it played last (see TPlayThreadConfig)
+    property LeadSilenceMs: Integer read FLeadSilenceMs write FLeadSilenceMs;
     property UseHighResTimer: boolean read FUseHighResTimer write FUseHighResTimer;
     property OptimizeAffinity: boolean read FOptimizeAffinity write FOptimizeAffinity;
     property EnableMMCSS: boolean read FEnableMMCSS write FEnableMMCSS;
@@ -564,6 +574,11 @@ begin
   Config.TargetSampleRate   := FTargetSampleRate;
   Config.ResampleQuality    := FResampleQuality;
   Config.BufferMs           := FBufferMs;
+  // (another device has played nothing yet)
+  FPlayDevice               := IntToStr(Ord(FOutputApi)) + '|' + DeviceId;
+  Config.LeadSilenceMs      := FLeadSilenceMs;
+  if FLastOutDevice = FPlayDevice then
+    Config.LastOutKey       := FLastOutKey;
   Config.RateMaps           := FRateMaps;
   Config.ReplayGainMode     := FReplayGainMode;
   Config.RGTrackTags        := FRGTrackTags;
@@ -636,11 +651,15 @@ begin
     begin
       if OldThread.ClosedTick <> 0 then
         FLastCloseTick := OldThread.ClosedTick;
+      // what the device played last, for the next stream
+      FLastOutKey    := OldThread.LastOutKey;
+      FLastOutDevice := FPlayDevice;
       OldThread.Free;
     end
     else
     begin
       FLastCloseTick := GetTickCount64;   // still closing: the device is busy
+      FLastOutKey    := 0;                // and what it plays is not known
       if not Assigned(RetiredThreads) then
         RetiredThreads := TList.Create;
       RetiredThreads.Add(OldThread);

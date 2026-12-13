@@ -12,8 +12,8 @@ program ACCli;
   to check its results with other programs.
 
     ACCli <source> <target> [options]
-    ACCli --album=<folder> --ext=<.wav|.aiff|.flac|.dsf> <source> ... [options]
-  Options: --rate=<Hz> --bits=16|24|32 --stereo --exists=leave|replace|number --level=0..8
+    ACCli --album=<folder> --ext=<.wav|.aiff|.flac|.dsf|.ape> <source> ... [options]
+  Options: --rate=<Hz> --bits=16|24|32 --stereo --exists=leave|replace|number --level=0..8 --apelevel=1000|2000|3000|4000
            --dsd=64|128|256|512 --dsdgain=<dB> --notags --clip (clipping is not prevented)
   With --album the sources are converted as an album, each into the folder under its own name.
     ACCli --job=<folder> --ext=<...> [--threads=<n>] <file or folder> ... [options]
@@ -79,6 +79,7 @@ begin
     if Pos('--rate=', P) = 1 then Opt.SampleRate := StrToIntDef(V, 0)
     else if Pos('--bits=', P) = 1 then Opt.Bits := StrToIntDef(V, 0)
     else if Pos('--level=', P) = 1 then Opt.FlacLevel := StrToIntDef(V, 5)
+    else if Pos('--apelevel=', P) = 1 then Opt.ApeLevel := StrToIntDef(V, 2000)
     else if Pos('--dsd=', P) = 1 then Opt.DsdRate := StrToIntDef(V, 0)
     else if Pos('--dsdgain=', P) = 1 then Opt.DsdGainDB := StrToIntDef(V, 0)
     else if Pos('--album=', P) = 1 then Folder := IncludeTrailingPathDelimiter(ExpandFileName(V))
@@ -97,6 +98,7 @@ begin
     if SameText(Ext, '.aiff') then Opt.Target := ctAiff;
     if SameText(Ext, '.flac') then Opt.Target := ctFlac;
     if SameText(Ext, '.dsf') then Opt.Target := ctDsf;
+    if SameText(Ext, '.ape') then Opt.Target := ctApe;
     List := TConvertList.Create;
     Lines := TStringList.Create;
     try
@@ -148,7 +150,7 @@ begin
   end;
   if (N = 0) or (Ext = '') then
   begin
-    WriteLn('ACCli <source> <target> [options]   or   ACCli --album=<folder> --ext=<.wav|.aiff|.flac|.dsf> <source> ... [options]');
+    WriteLn('ACCli <source> <target> [options]   or   ACCli --album=<folder> --ext=<.wav|.aiff|.flac|.dsf|.ape> <source> ... [options]');
     ExitCode := 2;
   end
   else
@@ -157,6 +159,7 @@ begin
     if SameText(Ext, '.aiff') then Opt.Target := ctAiff;
     if SameText(Ext, '.flac') then Opt.Target := ctFlac;
     if SameText(Ext, '.dsf') then Opt.Target := ctDsf;
+    if SameText(Ext, '.ape') then Opt.Target := ctApe;
     Made := ConvertAlbum(Sources, Targets, Opt, nil, Results);
     for I := 0 to N - 1 do Tell(Results[I]);
     if Made < N then ExitCode := 1;

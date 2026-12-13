@@ -51,13 +51,13 @@ Both skip the Windows mixer, so neither changes the audio.
 
 - **Bit-perfect output:** WASAPI exclusive mode and ASIO skip the Windows mixer, so Windows doesn't resample or change anything. Over ASIO, DSD can go to the DAC as native DSD.
 - **Sample rate switching:** The DAC is switched to the sample rate of each track (from 44.1 kHz to 192 kHz, for example), so Windows never has to convert it.
-- **File formats:** FLAC, WAV, AIFF, Apple Lossless, Monkey's Audio, DSD (DSF and DFF), MP3 and AAC, and albums split by a cue file. The details are in Supported files.
+- **File formats:** FLAC, WAV, AIFF, Apple Lossless, Monkey's Audio, DSD (DSF and DFF), MP3, AAC, Ogg Vorbis and Opus, and albums split by a cue file. The details are in Supported files.
 - **Gapless playback:** No pauses or clicks between tracks that run into each other, as on live albums, concept albums or classical works.
 - **Volume:** Leave the volume to the DAC for bit-perfect playback, or use the built-in volume control.
 - **Library:** Browse by folder, artist, album, genre or composer, in a tree or as album tiles. Search, edit tags and covers, and combine folders with Virtual Folders. New and changed files show up by themselves.
 - **Classical music:** The movements of a work are grouped under the name of the work, and the library can be browsed by composer.
 - **Tools:** A ReplayGain scanner (EBU R128), a check of the tags for things that don't agree, a booklet viewer, a cover viewer, artist biographies and pictures, and a five-band tone control.
-- **Converter:** Aulumic Converter, a separate program that comes with Aulumic, turns music files into FLAC, WAV, AIFF or DSF.
+- **Converter:** Aulumic Converter, a separate program that comes with Aulumic, converts music files into FLAC, WAV, AIFF, DSF or APE.
 - **Resampling:** Optional, with linear, intermediate or minimum phase filters. With Headroom set to Automatic, an album whose peaks wouldn't fit after resampling is lowered just far enough.
 - **PCM to DSD:** Optional. PCM files, and DSD files converted to PCM, can go to the DAC as DSD64 to DSD512.
 - **Playback priority:** Windows is asked to give the audio priority, so dropouts are less likely when the PC is busy.
@@ -74,12 +74,14 @@ While Aulumic plays, it has the device to itself: the browser and the sounds of 
 
 Aulumic plays music files from local and network drives; there's no internet radio or streaming.
 
-- **Lossless:** FLAC, WAV, AIFF and Apple Lossless (ALAC, in M4A files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind). WAV files of more than 4 GB (RF64) play too; their tags can't be edited.
-- **Monkey's Audio:** APE files made with Monkey's Audio 3.99 or later: 8, 16 and 24 bit, mono and stereo.
-- **DSD:** DSF and DFF files.
-- **MP3:** Mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do). The banner and the Signal Path show the bit rate where other files show a bit depth; for a variable bit rate it is the average.
-- **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files and in raw .aac files. An M4A file plays without gaps when it says how much silence the encoder added. The bit rate is shown as for MP3, and Properties edits the tags of both kinds of file. HE-AAC files and other lossy formats won't play; such a file is refused with a message.
-- **Cue files:** An album stored as one music file with a cue file beside it shows and plays as separate tracks, with no gaps between them.
+- **Lossless:** FLAC (.flac), WAV (.wav), AIFF (.aiff, .aif, .aifc) and Apple Lossless (ALAC, in .m4a files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind). WAV files of more than 4 GB (RF64) play too; their tags can't be edited.
+- **Monkey's Audio:** APE files (.ape) made with Monkey's Audio 3.99 or later: 8, 16 and 24 bit, mono and stereo.
+- **DSD:** DSF (.dsf) and DFF (.dff) files.
+- **MP3:** .mp3 files, mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do). The banner and the Signal Path show the bit rate where other files show a bit depth; for a variable bit rate it is the average.
+- **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files (.m4a) and in raw AAC files (.aac). An M4A file plays without gaps when it says how much silence the encoder added. The bit rate is shown as for MP3, and Properties edits the tags of both kinds of file. HE-AAC files won't play; such a file is refused with a message.
+- **Ogg Vorbis:** .ogg and .oga files, from mono up to eight channels, at every sample rate. An album plays without gaps. The bit rate is shown as for MP3, and Properties edits the tags.
+- **Opus:** .opus files, and Opus inside .ogg and .oga files, from mono up to eight channels. Opus always plays at 48 kHz, whatever rate the original recording had. The gain stored in the file is applied, and its loudness values (R128) count as ReplayGain values. An album plays without gaps; bit rate and tags as for Vorbis.
+- **Cue files:** An album stored as one music file with a cue file (.cue) beside it shows and plays as separate tracks, with no gaps between them.
   - **Inside the music file:** A cue sheet stored in the tag CUESHEET of a FLAC file, or in the tag Cuesheet of an APE file, works the same way. A cue file beside the music file comes first.
   - **Never twice:** Each music file appears once, as itself or as its tracks. A cue file that names one file per track is ignored.
   - **Tags:** Title, artist and track number come from the cue sheet; Properties can't edit them.
@@ -87,8 +89,8 @@ Aulumic plays music files from local and network drives; there's no internet rad
   - **ReplayGain:** Values in the cue sheet are used; the scanner leaves these tracks out.
   - **DSD:** DSD files aren't split.
 - **M4A files:** Hold Apple Lossless or AAC; both play.
-- **More than two channels:** FLAC, WAV, AIFF and Apple Lossless files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
-- **Low sample rates:** A file below 44.1 kHz (some MP3 and AAC files) that the DAC doesn't take is resampled to 44.1 or 48 kHz; the Signal path badge is then amber.
+- **More than two channels:** FLAC, WAV, AIFF, Apple Lossless, Ogg Vorbis and Opus files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
+- **Low sample rates:** A file below 44.1 kHz (some MP3, AAC and Vorbis files) that the DAC doesn't take is resampled to 44.1 or 48 kHz; the Signal path badge is then amber.
 
 # The main interface
 
@@ -302,7 +304,7 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **Rescan library:** `Ctrl + F5`
 - **Show log:** `Ctrl + L`
 - **Show Debug Play Queue:** `Ctrl + D`
-- **Help:** `F1` (in a dialog: the help of that dialog)
+- **Help:** `F1` (in a dialog: the help of that dialog, as the question mark in its title bar)
 - **Quit:** `Ctrl + Q` / `Alt + F4`
 
 ## Shortcuts in dialogs
@@ -422,6 +424,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 - **Output interface:** WASAPI exclusive (every DAC with a Windows driver) or ASIO (the DAC's own ASIO driver).
 - **Output device:** The DAC or sound card to play to. If this device is switched off or unplugged, it stays selected: playback stops with a message and never jumps to another device on its own. If the DAC drops out briefly while playing, Aulumic waits up to 20 seconds and then carries on.
 - **PCM buffer size:** How much PCM audio is buffered ahead, in milliseconds, over WASAPI and ASIO alike; DSD converted to PCM uses it too. Make it larger against stutters or dropouts. The price: volume and tone control changes are heard a little later.
+- **Silence at a new sample rate:** Some DACs need a moment to switch to another sample rate and miss the first note of the next track. With 0.25 s, 0.5 s or 1 s chosen, Aulumic plays that much silence first whenever the sample rate changes, also for the first track after the start. Tracks of the same sample rate still follow each other without a gap. Off is the default.
 - **Related settings:** The DSD button opens the DSD page, and Audio thread opens that card on the System page (priority, timer and CPU core of the audio thread, which matter when there are dropouts).
 
 ## 5. DSD page
@@ -579,7 +582,7 @@ An auto-playlist has the general settings of every playlist ({1}, {2}, {3} and {
 ### Text tags
 
 - **Title, Artist, Album artist, Album, Genre, Composer, Performer, Comment:** The tags of the track.
-- **Codec:** The file format: FLAC, WAV, AIFF, M4A, APE, AAC, MP3, DSF or DFF.
+- **Codec:** The file format: FLAC, WAV, AIFF, M4A, APE, AAC, MP3, OGG, OPUS, DSF or DFF.
 - **Resolution:** The audio quality as shown in the program, for example "24-bit / 96 kHz".
 - **Date:** The release date as stored in the file, usually YYYY or YYYY-MM-DD.
 - **File name / File path:** The name of the file and the folder where it is stored. Useful to include or exclude certain drives or folders, for example File path `HAS` "\High-Res Audio\".
@@ -769,8 +772,8 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 - **Bit-perfect:** The audio reaches the DAC exactly as it is stored in the file, without any change.
 - **PCM (pulse code modulation):** The basis of almost all digital audio, including CD, WAV and FLAC. PCM stores the sound wave as a series of measurements (samples). The sample rate is how many samples are taken per second (for example 44.1 kHz); the bit depth is how precise each sample is (for example 16 or 24 bits).
-- **FLAC, Apple Lossless (ALAC) and Monkey's Audio (APE):** All three make files smaller without losing any quality; when played, the audio is identical to the original. WAV and AIFF store the same audio uncompressed.
-- **MP3 and AAC (lossy):** A lossy format makes files much smaller by leaving out sound that is hard to hear; it can't be brought back. Such a file has no bit depth of its own: it's decoded to 24 bit, and what the decoder gives reaches the DAC unchanged. The Signal Path names it as a lossy source.
+- **FLAC, Apple Lossless (ALAC) and Monkey's Audio (APE):** All three make files smaller without losing anything: when played, every sample is exactly the original, bit for bit, whatever compression level the file was made with. WAV and AIFF store the same audio uncompressed.
+- **MP3, AAC, Ogg Vorbis and Opus (lossy):** A lossy format makes files much smaller by leaving out sound that is hard to hear; it can't be brought back. Such a file has no bit depth of its own: it's decoded to 24 bit, and what the decoder gives reaches the DAC unchanged. The Signal Path names it as a lossy source.
 - **DSD (Direct Stream Digital):** A 1-bit format, used for SACD (DSF and DFF files). DSD can be sent unchanged to a DAC that supports it; volume control and processing such as ReplayGain are then not applied. If the DAC doesn't support DSD, turn off Play DSD natively; DSD is then converted to PCM during playback.
 - **DoP (DSD over PCM):** DoP packs the unchanged DSD data into 24-bit PCM frames, so connections that only handle PCM can carry it. The DAC unpacks it and plays it as native DSD, without any loss.
 - **Native DSD (ASIO):** Over ASIO, a driver that supports DSD receives the DSD data directly, without DoP packing.
@@ -798,7 +801,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 ## What the processing adds
 
-- **Decoding:** FLAC, Apple Lossless, Monkey's Audio, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better.
+- **Decoding:** FLAC, Apple Lossless, Monkey's Audio, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better. The Vorbis decoder gives the samples of the reference decoder to within the last of 24 bits, and the Opus decoder passes the official test files of the format.
 - **Rounding:** Once, at the end, with dither, and only when a stage changed the samples.
 - **Resampler:** Measured with test tones, images and aliasing stay below -150 dB at 24-bit precision, and below -200 dB at 32-bit precision. The level in the pass band is right to within 0.001 dB.
 - **DSD to PCM:** What the conversion folds back into the audible range lies below -165 dBFS, measured on recordings.
@@ -831,7 +834,7 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 - **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
 - **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
-- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, an APE file that is very old, 32 bit or has more than two channels, or a damaged file.
+- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, an APE file that is very old, 32 bit or has more than two channels, an Ogg file with FLAC or Speex inside, or a damaged file.
 - **Black or flickering areas in a window:** Turn off the setting Use the graphics card (Preferences > System), and please report the graphics card and its driver version.
 - **Debug Play Queue (Ctrl+D):** The tracks in the order they will play, also with shuffle on. A triangle marks the playing track and the next sign the track that follows. Useful when reporting a problem.
 - **ShutdownTraceLog.txt:** Only written next to the program when an error occurs while it closes. Please include it and the log when reporting a problem.
@@ -874,7 +877,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 Aulumic is free software: it may be used, shared and changed under the terms of the GNU General Public License, version 3. It comes without any warranty. The source code is on GitHub.
 
-Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the Monkey's Audio decoder follows the Monkey's Audio SDK, the MP3 decoder follows minimp3 (public domain) and the AAC decoder FAAD2 (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
+Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the Monkey's Audio decoder follows the Monkey's Audio SDK, the MP3 decoder minimp3 (public domain), the AAC decoder FAAD2, the Vorbis decoder the Vorbis specification with stb_vorbis and libvorbis, and the Opus decoder libopus (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
 
 ## Third-party acknowledgements
 

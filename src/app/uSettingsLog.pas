@@ -108,6 +108,7 @@ begin
     AddItem(Result, LBL_SET_OUTPUT_API, LBL_SET_API_WASAPI);
   AddItem(Result, LBL_SET_DEVICE,     '"' + ADeviceName + '"');
   AddItem(Result, LBL_SET_PCM_BUFFER, OptionName(BUFFER_SIZE_OPTIONS, A.PCMBufferMs));
+  AddItem(Result, LBL_SET_START_SILENCE, OptionName(START_SILENCE_OPTIONS, A.StartSilenceMs));
   AddItem(Result, LBL_SET_DSD_BUFFER, OptionName(BUFFER_SIZE_OPTIONS, A.DSDBufferMs));
   AddBool(Result, LBL_SET_DOP,        A.UseDoP);
   AddItem(Result, LBL_SET_DSD_GAIN,   OptionName(DSD_GAIN_OPTIONS, A.DsdToPcmGain));

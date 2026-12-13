@@ -119,7 +119,7 @@ implementation
 
 uses
   AuAudioTypes, Windows, SysUtils, Math, uAppConsts, ALMetadata, ALReaderFLAC,
-  ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaders,
+  ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderMP3, ALReaderAAC, ALReaderOpus, ALReaders,
   uAudioUtils, uOSUtils, AuLog, uAppStrings,  // AuLog: AddLog
   uMetadataPayloads;                          // GetScanStamp
 
@@ -558,6 +558,21 @@ begin
         Channels      := Mp3Reader.Channels;
         SampleRate    := Mp3Reader.SampleRate;
         BitsPerSample := Mp3Reader.BitsPerSample;
+      end
+      else if IsOggFile(FilePath) then
+      begin
+        // read through the engine's own source, as it is played; more than
+        // two channels as the stereo mix
+        FileType      := 3;
+        if OggHoldsOpus(FilePath) then
+          ChainSource := TOpusSource.Create(FilePath)
+        else
+          ChainSource := TVorbisSource.Create(FilePath);
+        if ChainSource.GetChannels > 2 then
+          ChainSource := TDownmixSource.Create(ChainSource);
+        Channels      := ChainSource.GetChannels;
+        SampleRate    := ChainSource.GetSampleRate;
+        BitsPerSample := ChainSource.GetBitsPerSample;
       end
       else if IsApeFile(FilePath) then
       begin

@@ -40,6 +40,8 @@ type
     procedure OneLookupPerTrackWhenTheHeaderShowsTheDate;
     procedure TheDateAddedIsShownInAFlatList;
     procedure TheSelectionFollowsTheTrackThatStarts;
+    procedure TheStatusLineSaysWhatThePlaylistHolds;
+    procedure TheStatusLineNotesOneThingAtATime;
     procedure TheHeaderStaysPinnedWhileItsTracksScroll;
     procedure DiscsGetAHeadingAndGuestsTheirName;
     procedure WorksGetAHeadingAndShortTitles;
@@ -60,7 +62,7 @@ type
 implementation
 
 uses
-  DateUtils, uAppConsts;
+  DateUtils, uAppConsts, uSignalText;
 
 const
   ADDED_UNIX = 1500000000;   // 14 Jul 2017
@@ -550,6 +552,65 @@ begin
 
   FPane.FollowEntry(-1);       // no such entry: nothing happens
   AssertEquals('Unchanged', R, FPane.List.FocusedRow);
+
+  { a selection of several tracks is someone's work: it stays when the next
+    track starts }
+  R := FPane.RowOfEntry(20);
+  R2 := FPane.RowOfEntry(21);
+  FPane.List.SelectOnly(R);
+  FPane.List.Selected[R2] := True;
+  AssertEquals('Two tracks are selected', 2, FPane.List.SelCount);
+  FPane.FollowEntry(30);
+  AssertTrue('Both still', FPane.List.Selected[R] and FPane.List.Selected[R2]);
+  AssertEquals('And no third', 2, FPane.List.SelCount);
+  AssertFalse('The track that starts is not selected', FPane.List.Selected[FPane.RowOfEntry(30)]);
+  { with one track selected the selection follows again }
+  FPane.List.SelectOnly(R);
+  FPane.FollowEntry(30);
+  AssertEquals('One selected track: follows', FPane.RowOfEntry(30), FPane.List.FocusedRow);
+  AssertEquals('One track is selected', 1, FPane.List.SelCount);
+end;
+
+{ the left end of the status line: the playlist's totals, or those of a
+  selection of two or more tracks }
+procedure TTestPlaylistPane.TheStatusLineSaysWhatThePlaylistHolds;
+const
+  DOT = '•';
+begin
+  AssertEquals('an empty playlist says nothing', '', PlaylistStatusText(0, 0, 0, 0));
+  AssertEquals('one track', '1 track  ' + DOT + '  3:05', PlaylistStatusText(0, 0, 1, 185));
+  AssertEquals('one selected track is no selection to add up', '1 track  ' + DOT + '  3:05',
+    PlaylistStatusText(1, 185, 1, 185));
+  AssertEquals('some tracks', '12 tracks  ' + DOT + '  47:10', PlaylistStatusText(0, 0, 12, 2830));
+  AssertEquals('from an hour on', '12 tracks  ' + DOT + '  1 h 22 min', PlaylistStatusText(1, 200, 12, 4920));
+  AssertEquals('many tracks, counted with the separator of the region',
+    FormatCount(45000) + ' tracks  ' + DOT + '  ' + FormatLongDuration(11000000),
+    PlaylistStatusText(0, 0, 45000, 11000000));
+  AssertTrue('days for a library', Pos(' days ', PlaylistStatusText(0, 0, 45000, 11000000)) > 0);
+  AssertEquals('a selection', '2 selected  ' + DOT + '  7:00', PlaylistStatusText(2, 420, 12, 2830));
+  AssertEquals('a large selection', FormatCount(1500) + ' selected  ' + DOT + '  ' + FormatLongDuration(360000),
+    PlaylistStatusText(1500, 360000, 45000, 11000000));
+end;
+
+{ the right end: a failed save before an interruption before a refused DSD
+  rate, each only while it is fresh }
+procedure TTestPlaylistPane.TheStatusLineNotesOneThingAtATime;
+begin
+  AssertEquals('nothing to say', '', StatusWarnText('', 0, False, 0, False));
+  AssertEquals('one interruption', 'Sound interrupted', StatusWarnText('', 1, True, 0, False));
+  AssertEquals('several', 'Sound interrupted (3 times)', StatusWarnText('', 3, True, 0, False));
+  AssertEquals('an old interruption is no longer said', '', StatusWarnText('', 3, False, 0, False));
+  AssertEquals('none counted', '', StatusWarnText('', 0, True, 0, False));
+  AssertEquals('a lower DSD rate', 'The device refused the DSD rate: playing DSD128',
+    StatusWarnText('', 0, False, 129, True));
+  AssertEquals('no DSD at all', 'The device refused DSD: playing PCM', StatusWarnText('', 0, False, 1, True));
+  AssertEquals('said for a while only', '', StatusWarnText('', 0, False, 129, False));
+  AssertEquals('nothing refused', '', StatusWarnText('', 0, False, 0, True));
+  AssertEquals('an interruption before the DSD rate', 'Sound interrupted', StatusWarnText('', 1, True, 129, True));
+  AssertEquals('an old interruption lets the DSD rate through', 'The device refused the DSD rate: playing DSD64',
+    StatusWarnText('', 2, False, 65, True));
+  AssertEquals('a failed save before everything', 'Not saved: the library',
+    StatusWarnText('Not saved: the library', 2, True, 129, True));
 end;
 
 { A group's header stays at the top while its tracks scroll under it, takes

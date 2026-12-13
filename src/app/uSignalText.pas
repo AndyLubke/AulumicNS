@@ -12,6 +12,7 @@ unit uSignalText;
     SignalDsdAsDsd  - a DSD file goes to the device as DSD (DoP or native): the
                       volume is fixed at 100 % then and the Tone Control does
                       not apply
+    StatusWarnText  - the note at the right end of the status line
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -38,6 +39,13 @@ function SignalDsdAsDsd(const AInfo: TSignalInfo): Boolean;
 function SignalOutText(const AInfo: TSignalInfo): string;
 { '' while there is nothing to say (no stream, the device not open yet) }
 function SignalRateLine(const AInfo: TSignalInfo): string;
+{ The note of the status line while music plays. One thing at a time: a save
+  that failed (ASaveNote) before an interruption of the sound (ADrops of them
+  in this stream; ADropsFresh: the last one a moment ago) before a DSD rate
+  the device refused (ADsdCap: 0 nothing refused, 1 DSD as a whole, else the
+  DSD rate that plays + 1; ADsdCapFresh: a moment ago). '' : nothing. }
+function StatusWarnText(const ASaveNote: string; ADrops: Integer; ADropsFresh: Boolean; ADsdCap: Integer;
+  ADsdCapFresh: Boolean): string;
 
 implementation
 
@@ -49,6 +57,24 @@ begin
   { PCM converted to DSD reaches the device as DSD too, but it is PCM where
     volume and tone control act }
   Result := (AInfo.DoP or AInfo.NativeDsd) and not AInfo.PcmToDsd;
+end;
+
+function StatusWarnText(const ASaveNote: string; ADrops: Integer; ADropsFresh: Boolean; ADsdCap: Integer;
+  ADsdCapFresh: Boolean): string;
+begin
+  if ASaveNote <> '' then
+    Result := ASaveNote
+  else if (ADrops > 0) and ADropsFresh then
+  begin
+    if ADrops = 1 then Result := 'Sound interrupted'
+    else Result := Format('Sound interrupted (%d times)', [ADrops]);
+  end
+  else if (ADsdCap > 1) and ADsdCapFresh then
+    Result := Format('The device refused the DSD rate: playing DSD%d', [ADsdCap - 1])
+  else if (ADsdCap = 1) and ADsdCapFresh then
+    Result := 'The device refused DSD: playing PCM'
+  else
+    Result := '';
 end;
 
 function SignalOutText(const AInfo: TSignalInfo): string;

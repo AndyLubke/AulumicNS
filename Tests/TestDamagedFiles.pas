@@ -93,18 +93,24 @@ type
     procedure AnApeTagOverTheLimitIsNotReadOrSaved;
     procedure AnApeTagThatReachesIntoTheSoundIsNotSaved;
     procedure BytesLikeAnId3v1TagInsideApeSoundAreSound;
+    procedure DamagedOggFilesAreReadAndSavedWithoutAFault;
+    procedure DamagedVorbisFiles;
+    procedure DamagedOpusFiles;
+    procedure ALostVorbisPageIsSilenceCountedByTheSource;
   end;
 
 implementation
 
 uses
   Windows, base64, AuAudioTypes, ALReaderFLAC, ALReaderALAC, ALReaderAPE, ALMp4, ALAudioTypes, ALReaders, ALSourceFactory, ALMetadata, AudioTag, baseTag, tag_id3v2,
-  tag_vorbis, file_ape, TestApe, TestHelpers;
+  tag_vorbis, file_ape, file_ogg, TestApe, TestOggTags, TestHelpers;
 
 {$I AlacFixtures.inc}
 {$I Mp3Fixtures.inc}
 {$I AacFixtures.inc}
 {$I ApeFixtures.inc}
+{$I VorbisFixtures.inc}
+{$I OpusFixtures.inc}
 
 const
   ROUNDS = 1000;
@@ -594,6 +600,189 @@ begin
   // ... and one without, in 24 bit
   Damage(FromString(DecodeStringBase64(APE_L24_3000_B64)), '.ape', ROUNDS);
   Report('APE');
+end;
+
+// The tags of Ogg files with Vorbis and Opus: the good file is read and saved
+// in memory, then damaged files go through the tag library, which answers
+// and never raises
+procedure TTestDamagedFiles.DamagedOggFilesAreReadAndSavedWithoutAFault;
+var
+  Kind, Round, I, N, At: Integer;
+  Good, Bad: TBytes;
+  Ext, F: string;
+  R: TTagReader;
+  Pic: AnsiString;
+begin
+  Pic := #0#0#0#3#0#0#0#10'image/jpeg'#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#2#88#$FF#$D8#$FF#$E0 +
+    StringOfChar(#7, 596);
+  for Kind := 0 to 1 do
+  begin
+    if Kind = 0 then
+    begin
+      Ext := '.ogg';
+      Good := OggVorbisFile(OggCommentPacket(False, 'An encoder', ['TITLE=A title', 'ARTIST=An artist',
+        'METADATA_BLOCK_PICTURE=' + EncodeStringBase64(Pic)], #1), 40);
+    end
+    else
+    begin
+      Ext := '.opus';
+      Good := OggOpusFile(OggCommentPacket(True, 'An encoder', ['TITLE=A title', 'R128_TRACK_GAIN=-512',
+        'METADATA_BLOCK_PICTURE=' + EncodeStringBase64(Pic)], #0#0#0#0));
+    end;
+    F := MEM + 'good' + Ext;
+    PutMemFile(F, Good);
+    R := GetFileTagsObject(F);
+    try
+      AssertTrue(Ext + ': its own reader', R is TOggTagReader);
+      AssertFalse(Ext + ': the tags are read from memory', R.LoadFailed);
+      AssertEquals('A title', R.Tags.GetFrameValue('TITLE'));
+      AssertEquals(Ext + ': the picture', 1, R.Tags.ImageCount);
+      R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+      AssertTrue(Ext + ': saved into memory', R.SaveToFile(MEM + 'goodsaved' + Ext));
+    finally
+      R.Free;
+    end;
+    R := GetFileTagsObject(MEM + 'goodsaved' + Ext);
+    try
+      AssertEquals('Another title', R.Tags.GetFrameValue('TITLE'));
+      AssertEquals(1, R.Tags.ImageCount);
+    finally
+      R.Free;
+    end;
+
+    F := MEM + 'bad' + Ext;
+    for Round := 1 to ROUNDS do
+    begin
+      Bad := Copy(Good, 0, Length(Good));
+      case Next(4) of
+        0: SetLength(Bad, Next(Length(Good)));
+        1: begin
+             // bytes changed, most of them where the header packets are
+             N := 1 + Next(6);
+             for I := 1 to N do
+             begin
+               if Next(3) = 0 then At := Next(Length(Bad)) else At := Next(Min(Length(Bad), 6000));
+               Bad[At] := Byte(Next(256));
+             end;
+           end;
+        2: begin
+             // a size that says "everything"
+             At := Next(Min(Length(Bad) - 4, 6000));
+             for I := 0 to 3 do
+               Bad[At + I] := $FF;
+           end;
+      else
+        begin
+          // a piece taken out
+          At := Next(Length(Bad) - 1);
+          N := 1 + Next(Min(Length(Bad) - At - 1, 3000));
+          Move(Bad[At + N], Bad[At], Length(Bad) - At - N);
+          SetLength(Bad, Length(Bad) - N);
+        end;
+      end;
+      PutMemFile(F, Bad);
+      try
+        R := GetFileTagsObject(F);
+        try
+          if Assigned(R) and (not R.LoadFailed) and Assigned(R.Tags) then
+          begin
+            for I := 0 to R.Tags.Count - 1 do
+              if Assigned(R.Tags.Frames[I]) then
+                R.Tags.Frames[I].AsString;
+            R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+            if Next(3) = 0 then
+              R.Tags.ClearImages;
+            R.SaveToFile(MEM + 'saved' + Ext);
+          end;
+        finally
+          R.Free;
+        end;
+      except
+        on E: Exception do
+          if FProblems.Count < 12 then
+            FProblems.Add(Format('%s round %d: %s "%s" at %s', [Ext, Round, E.ClassName, E.Message,
+              Trim(BackTraceStrFunc(ExceptAddr))]));
+      end;
+    end;
+  end;
+  Report('Ogg tags');
+end;
+
+procedure TTestDamagedFiles.DamagedVorbisFiles;
+var
+  Pic: AnsiString;
+begin
+  Pic := #0#0#0#3#0#0#0#10'image/jpeg'#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#2#88#$FF#$D8#$FF#$E0 +
+    StringOfChar(#7, 596);
+  // stereo with tags and a picture, in small pages
+  Damage(OggVorbisFile(OggCommentPacket(False, 'An encoder', ['TITLE=A title', 'ARTIST=An artist',
+    'METADATA_BLOCK_PICTURE=' + EncodeStringBase64(Pic)], #1), 40), '.ogg', ROUNDS);
+  // six channels, which go through the mix
+  Damage(FromString(DecodeStringBase64(VORBIS_C_B64)), '.oga', ROUNDS);
+  Report('Ogg Vorbis');
+end;
+
+procedure TTestDamagedFiles.DamagedOpusFiles;
+begin
+  // the music codec in stereo
+  Damage(FromString(DecodeStringBase64(OPUS_A_B64)), '.opus', ROUNDS);
+  // the speech codec, and both codecs with changes between them, under the
+  // name of an Ogg file
+  Damage(FromString(DecodeStringBase64(OPUS_G_B64)), '.ogg', ROUNDS div 2);
+  Damage(FromString(DecodeStringBase64(OPUS_K_B64)), '.opus', ROUNDS div 2);
+  // six channels in several streams, which go through the mix
+  Damage(FromString(DecodeStringBase64(OPUS_M_B64)), '.opus', ROUNDS);
+  Report('Ogg Opus');
+end;
+
+{ A page of a Vorbis file whose bytes were changed is lost: the file plays to
+  its full length with silence there, and the source counts the place }
+procedure TTestDamagedFiles.ALostVorbisPageIsSilenceCountedByTheSource;
+var
+  G, Bad, Buf: TBytes;
+  S: TAudioSource;
+  At, Page, I, Body, Got: Integer;
+  Total: Int64;
+begin
+  G := FromString(DecodeStringBase64(VORBIS_L_B64));
+  // the first page that begins behind the middle of the file
+  At := 0;
+  Page := 0;
+  while At < Length(G) div 2 do
+  begin
+    AssertTrue('a page begins here', (At + 27 < Length(G)) and (G[At] = Ord('O')) and (G[At + 1] = Ord('g')));
+    Body := 0;
+    for I := 0 to G[At + 26] - 1 do Inc(Body, G[At + 27 + I]);
+    Inc(At, 27 + G[At + 26] + Body);
+    Inc(Page);
+  end;
+  AssertTrue('pages of sound lie in front of it', Page > 4);
+  AssertTrue('inside the file', At + 200 < Length(G));
+  Bad := Copy(G, 0, Length(G));
+  Bad[At + 27 + Bad[At + 26] + 5] := Bad[At + 27 + Bad[At + 26] + 5] xor $FF;
+  PutMemFile(MEM + 'good.ogg', G);
+  PutMemFile(MEM + 'bad.ogg', Bad);
+  Buf := nil;
+  SetLength(Buf, 6000);
+  for I := 0 to 1 do
+  begin
+    if I = 0 then S := CreatePcmFileSource(MEM + 'good.ogg') else S := CreatePcmFileSource(MEM + 'bad.ogg');
+    try
+      AssertTrue('A Vorbis source', S is TVorbisSource);
+      Total := 0;
+      repeat
+        Got := S.ReadData(@Buf[0], Length(Buf));
+        if Got > 0 then Inc(Total, Got);
+      until Got <= 0;
+      AssertEquals('The whole length is handed out', Int64(VORBIS_L_FRAMES) * 6, Total);
+      if I = 0 then
+        AssertEquals('Nothing is lost in the good file', 0, DamagedFramesOf(S))
+      else
+        AssertTrue('The lost page is counted', DamagedFramesOf(S) > 0);
+    finally
+      S.Free;
+    end;
+  end;
 end;
 
 procedure TTestDamagedFiles.DamagedMp3Files;

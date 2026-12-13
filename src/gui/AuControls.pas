@@ -358,6 +358,8 @@ type
       when nothing glides) }
     procedure GlideTo(APos: Integer);
     function GlideTarget: Integer;
+    { a glide on its way ends where the position is now }
+    procedure EndGlide;
     { for a list whose position counts rows of ARowPx pixels: the position
       moves ARows at once, GlideOffset tells the owner's paint how many
       pixels the picture still has to go (it shifts its rows by that) }
@@ -2475,6 +2477,16 @@ begin
   GlideTo(GlideTarget + ADelta);
 end;
 
+procedure TAuScrollBar.EndGlide;
+begin
+  if FGlideA.Running then AnimSet(FGlideA, FPos);
+  if FOffsA.Value <> 0 then
+  begin
+    AnimSet(FOffsA, 0);
+    Invalidate;
+  end;
+end;
+
 procedure TAuScrollBar.WheelRows(ARows, ARowPx: Integer);
 var
   Old: Integer;
@@ -3631,6 +3643,9 @@ var
   L, LTop, H: Integer;
 begin
   Layout;
+  { the caret moved (typing, keys, a click): a wheel glide still on its way
+    would carry the text away from it }
+  if FBar <> nil then FBar.EndGlide;
   L := LineOf(FCaret);
   LTop := L * LineH;
   H := Height - 2 * PadY;

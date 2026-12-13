@@ -378,7 +378,7 @@ const
   // General open / save dialog filters
   // ===========================================================================
   DIALOG_FILTER_PLAYLISTS     = 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8';
-  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.dsf;*.dff;*.cue';
+  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.dsf;*.dff;*.cue';
 
   // ===========================================================================
   // ARTIST INFO & COVER ART POPUP HINTS (AuArtistInfo / AuCoverViewer)
@@ -676,6 +676,7 @@ const
   LBL_SET_API_WASAPI          = 'WASAPI exclusive';
   LBL_SET_API_ASIO            = 'ASIO';
   LBL_SET_PCM_BUFFER          = 'PCM buffer size';
+  LBL_SET_START_SILENCE       = 'Silence at a new sample rate';
   LBL_SET_DSD_BUFFER          = 'DSD buffer size';
   LBL_SET_DOP                 = 'Play DSD natively (DoP)';
   LBL_SET_DSD_GAIN            = 'DSD gain';
@@ -714,6 +715,15 @@ const
   FMT_LOG_KEEPALIVE_START_FAILED = '[Keep-Alive] Could not start: %s. Playback continues without it.';
   // Sample rate fallback dialog
   FMT_LOG_FALLBACK_REFUSED    = '[Playback] The DAC did not accept %s.';
+  FMT_LOG_DEVICE_TAKES        = '[Playback] In exclusive mode the device takes: %s.';
+  LOG_DEVICE_TAKES_NOTHING    = '[Playback] In exclusive mode the device takes no sample rate at all.';
+  MSG_DEVICE_NO_EXCLUSIVE     = 'This device accepts no exclusive mode output, which Aulumic needs.' + LineEnding + LineEnding +
+                                'Bluetooth speakers and some virtual devices do not accept it. ' +
+                                'Check "Allow applications to take exclusive control of this device" ' +
+                                'in the Windows sound settings, or choose another output device.';
+  FMT_MSG_DEVICE_OTHER_RATES  = 'The DAC does not support %s. It only takes %s.' + LineEnding + LineEnding +
+                                'Resampling stays within a rate family (44.1 kHz or 48 kHz and their ' +
+                                'multiples), so this track cannot be played on this device.';
   FMT_LOG_LOW_RATE_RAISED     = '[Playback] The DAC does not take %s: files at this rate are played resampled to %s.';
   FMT_LOG_FALLBACK_RESAMPLE   = '[Playback] Sample rate fallback: resampling to %s.';
   LOG_FALLBACK_CANCELLED      = '[Playback] Sample rate fallback cancelled; the track was not played.';
@@ -867,6 +877,14 @@ const
     (DisplayName: 'DSD128'; DataStr: '5644800'),
     (DisplayName: 'DSD256'; DataStr: '11289600'),
     (DisplayName: 'DSD512'; DataStr: '22579200')
+  );
+
+  { silence before the music when the device is opened at another rate }
+  START_SILENCE_OPTIONS: array[0..3] of TFormatDef = (
+    (DisplayName: 'Off'     ; DataStr: '0'),
+    (DisplayName: '0.25 s'  ; DataStr: '250'),
+    (DisplayName: '0.5 s'   ; DataStr: '500'),
+    (DisplayName: '1 s'     ; DataStr: '1000')
   );
 
   BUFFER_SIZE_OPTIONS: array[0..7] of TFormatDef = (

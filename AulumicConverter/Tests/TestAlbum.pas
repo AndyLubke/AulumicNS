@@ -48,6 +48,7 @@ type
     procedure TheTracksPutTogetherAreTheAlbumAsOneFile;
     procedure TracksConvertedAloneAreNotTheAlbum;
     procedure TheTracksOfACueSheetAreOneStream;
+    procedure AnAlbumBecomesApeFilesAsOneStream;
     procedure EveryLengthIsTheLengthOfTheMusic;
     procedure TheEndOfTheMusicIsThere;
     procedure WhatIsNotResampledIsNotJoined;
@@ -370,6 +371,36 @@ begin
   AssertTrue('the samples of the file as a whole', CompareMem(@One[0], @Parts[0], Length(One)));
 end;
 
+procedure TTestAlbum.AnAlbumBecomesApeFilesAsOneStream;
+var
+  M: TSamples;
+  One, Parts: TBytes;
+  Cue: string;
+  F: TFileStream;
+begin
+  M := Music(132300);
+  WriteWav('Album.wav', M, 0, 132300);
+  Cue := 'FILE "Album.wav" WAVE'#13#10'  TRACK 01 AUDIO'#13#10'    INDEX 01 00:00:00'#13#10 +
+    '  TRACK 02 AUDIO'#13#10'    INDEX 01 00:01:10'#13#10'  TRACK 03 AUDIO'#13#10'    INDEX 01 00:02:33'#13#10;
+  F := TFileStream.Create(FDir + 'Album.cue', fmCreate);
+  try
+    F.WriteBuffer(Cue[1], Length(Cue));
+  finally
+    F.Free;
+  end;
+  ForgetCueSheets;
+  FOpt.SampleRate := 48000;
+  FOpt.Target := ctApe;
+  One := Whole(M, '.ape');
+  AssertEquals('three files', 3, Album([CueTrackPath(FDir + 'Album.wav', 1), CueTrackPath(FDir + 'Album.wav', 2),
+    CueTrackPath(FDir + 'Album.wav', 3)], '.ape'));
+  AssertTrue('one stream', FRes[0].Joined and FRes[2].Joined);
+  AssertEquals('the first track', CeilDiv(Int64(49980) * 48000, 44100), FRes[0].Frames);
+  Parts := Joined(['o1.ape', 'o2.ape', 'o3.ape']);
+  AssertEquals('the length of all', Length(One), Length(Parts));
+  AssertTrue('the samples of the file as a whole', CompareMem(@One[0], @Parts[0], Length(One)));
+  AssertFalse('no temporary file is left', FileExists(FDir + 'o1.~.tmp.ape'));
+end;
 procedure TTestAlbum.EveryLengthIsTheLengthOfTheMusic;
 const
   RATES: array[0..8] of Integer = (22050, 32000, 48000, 88200, 96000, 176400, 192000, 352800, 384000);

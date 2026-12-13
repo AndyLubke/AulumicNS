@@ -113,6 +113,21 @@ function GetCheckedJSON(const AJson: string): TJSONData;
 // only: an http address in its https form, any other scheme ''
 function SecurePictureUrl(const AUrl: string): string;
 
+// An artist for whom a lookup found no text is not asked again for a while
+// (EmptyLookupMemoryMs; never across a restart, and not with another key).
+// True for a text that says "nothing found" - not for one that says the
+// lookup itself failed (no connection, a refused key):
+function IsEmptyLookupText(const AText: string): Boolean;
+procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string);
+// True with the text of that lookup while it is remembered
+function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string): Boolean;
+procedure ForgetEmptyArtistLookups;
+
+var
+  EmptyLookupMemoryMs: QWord = 60 * 60 * 1000;
+  // the clock of that memory (a test sets its own)
+  EmptyLookupClock: function: QWord = nil;
+
 implementation
 
 uses
@@ -122,6 +137,92 @@ var
   // The key for which Last.fm asked for a Pro subscription; used by the
   // worker thread only (Artist Info has one window, so one worker at a time)
   LastFmProRefusedKey: string = '';
+
+type
+  TEmptyLookup = record
+    Key, Text: string;
+    At: QWord;
+  end;
+
+var
+  EmptyLookups: array of TEmptyLookup;
+  EmptyLock: TRTLCriticalSection;
+
+function EmptyNow: QWord;
+begin
+  if Assigned(EmptyLookupClock) then Result := EmptyLookupClock() else Result := GetTickCount64;
+end;
+
+function EmptyKey(const AArtist, AApiKey: string): string;
+begin
+  Result := UTF8Encode(WideLowerCase(UTF8Decode(Trim(AArtist)))) + #1 + AApiKey;
+end;
+
+function IsEmptyLookupText(const AText: string): Boolean;
+var
+  T: string;
+begin
+  T := Trim(AText);
+  Result := (T = ERR_BIO_NOT_FOUND) or (T = LBL_BIO_UNAVAILABLE) or (T = ERR_LASTFM_MISSING_API_KEY);
+end;
+
+procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string);
+var
+  K: string;
+  I, N: Integer;
+begin
+  if (Trim(AArtist) = '') or not IsEmptyLookupText(AText) then Exit;
+  K := EmptyKey(AArtist, AApiKey);
+  EnterCriticalSection(EmptyLock);
+  try
+    N := Length(EmptyLookups);
+    for I := 0 to N - 1 do
+      if EmptyLookups[I].Key = K then
+      begin
+        EmptyLookups[I].Text := AText;
+        EmptyLookups[I].At := EmptyNow;
+        Exit;
+      end;
+    SetLength(EmptyLookups, N + 1);
+    EmptyLookups[N].Key := K;
+    EmptyLookups[N].Text := AText;
+    EmptyLookups[N].At := EmptyNow;
+  finally
+    LeaveCriticalSection(EmptyLock);
+  end;
+end;
+
+function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string): Boolean;
+var
+  K: string;
+  I: Integer;
+begin
+  Result := False;
+  AText := '';
+  K := EmptyKey(AArtist, AApiKey);
+  EnterCriticalSection(EmptyLock);
+  try
+    for I := 0 to High(EmptyLookups) do
+      if EmptyLookups[I].Key = K then
+      begin
+        Result := EmptyNow - EmptyLookups[I].At < EmptyLookupMemoryMs;
+        if Result then AText := EmptyLookups[I].Text;
+        Exit;
+      end;
+  finally
+    LeaveCriticalSection(EmptyLock);
+  end;
+end;
+
+procedure ForgetEmptyArtistLookups;
+begin
+  EnterCriticalSection(EmptyLock);
+  try
+    EmptyLookups := nil;
+  finally
+    LeaveCriticalSection(EmptyLock);
+  end;
+end;
 
 // =============================================================================
 // Minimal WinHTTP declarations (winhttp.dll is a standard
@@ -1085,6 +1186,8 @@ var
   NeedImageFetch: boolean;
   ProgressImage: string;
   KeepUserBio, UserImage: boolean;
+  Remembered: boolean;
+  RememberedText: string;
 
   function Cancelled: boolean;
   begin
@@ -1660,6 +1763,8 @@ var
 
 begin
   ResultText          := LBL_BIO_UNAVAILABLE;
+  Remembered          := False;
+  RememberedText      := '';
   ResultImagePath     := '';
   ArtistDir           := '';
   JsonFile            := '';
@@ -1694,6 +1799,15 @@ begin
   begin
     // Loaded directly from MusicInfo disk cache (zero network calls)
   end
+  else if (not AForceRefresh) and ArtistLookupWasEmpty(AArtistName, AApiKey, RememberedText) then
+  begin
+    // asked a while ago and nothing was found: the same answer, no network
+    Remembered      := True;
+    ResultText      := RememberedText;
+    ActiveArtist    := PrimaryArtist;
+    ArtistDir       := AppMusicInfoDir + SanitizeFolderName(PrimaryArtist) + DirectorySeparator;
+    ResultImagePath := ArtistDir + FILE_ARTIST_IMAGE;
+  end
   else
   begin
     if not TryFetchAndSaveArtistBio(PrimaryArtist) then
@@ -1721,7 +1835,7 @@ begin
   UserImage := (ResultImagePath <> '') and FileExists(ResultImagePath) and
                FileExists(ExtractFilePath(ResultImagePath) + FILE_ARTIST_IMAGE_USER);
 
-  NeedImageFetch := (not UserImage) and
+  NeedImageFetch := (not UserImage) and (not Remembered) and
                     ((not FileExists(ResultImagePath)) or AForceRefresh) and
                     ((not BioWasAlreadyCached) or AForceRefresh);
 
@@ -1756,6 +1870,16 @@ begin
 
   if (not Cancelled) and ((not NeedImageFetch) or ImageFound) then
     PostResult(AGeneration, AArtistName, ResultText, ResultImagePath);
+
+  // nothing found: not asked again at the next opening
+  if (not Cancelled) and (not Remembered) then
+    NoteArtistLookupEmpty(AArtistName, AApiKey, ResultText);
 end;
+
+initialization
+  InitCriticalSection(EmptyLock);
+
+finalization
+  DoneCriticalSection(EmptyLock);
 
 end.

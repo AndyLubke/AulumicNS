@@ -24,6 +24,9 @@ const
   EXT_APE     = '.ape';   // Monkey's Audio
   EXT_MP3     = '.mp3';
   EXT_AAC     = '.aac';   // raw AAC; AAC also comes in .m4a files
+  EXT_OGG     = '.ogg';   // Ogg Vorbis, or Ogg Opus under this name
+  EXT_OGA     = '.oga';
+  EXT_OPUS    = '.opus';  // Ogg Opus
   EXT_FLAC    = '.flac';
   EXT_DSF     = '.dsf';
   EXT_DFF     = '.dff';   // DSDIFF
@@ -130,6 +133,8 @@ function IsApeFile(const FileName: string): boolean; inline;
 function IsMp3File(const FileName: string): boolean; inline;
 // A raw AAC file (.aac). An .m4a file can hold AAC too: the name does not say
 function IsAacFile(const FileName: string): boolean; inline;
+// An Ogg file with Vorbis or Opus (.ogg, .oga, .opus)
+function IsOggFile(const FileName: string): boolean; inline;
 // A format that leaves out part of the sound to make the file smaller
 function IsLossyFile(const FileName: string): boolean; inline;
 // The format of a file as it is shown and asked for (%codec%): its
@@ -171,6 +176,26 @@ function SampleRateFamily(ARate: Integer): Integer;
 function TargetRateChoices(AFamily: Integer): TRateArray;
 // The same without the DSD rates (for a place that offers PCM only)
 function PcmTargetChoices(AFamily: Integer): TRateArray;
+
+type
+  // What to do about a sample rate the device refused
+  TRateRefusal = (
+    rrAskResample,    // offer the rates of AOffer to resample to
+    rrNothingTaken,   // the device takes no rate at all this way
+    rrOtherRatesOnly  // it takes rates, but none this track can be resampled to
+  );
+
+// Every PCM rate a device is asked about: the PCM targets of both families,
+// ascending
+function DeviceRateCandidates: TRateArray;
+// Decides what follows a refused rate. ATaken: the rates the device said it
+// takes; AKnown False: the device could not be asked, and the answer is the
+// rates of the refused rate's family (AOffer) to try. AOffer never holds the
+// refused rate, and only rates of its family: resampling stays inside one.
+function JudgeRefusedRate(ARefused: Integer; const ATaken: TRateArray; AKnown: Boolean;
+  out AOffer: TRateArray): TRateRefusal;
+// Rates as a text: "44.1 kHz, 48 kHz" (ASkip is left out)
+function RateListText(const ARates: TRateArray; ASkip: Integer = 0): string;
 // A target rate that means "convert to DSD": DSD64 (2822400) or a multiple
 function IsDsdTargetRate(ARate: Integer): Boolean;
 // Its multiple of 44.1 kHz (64, 128, ...; 0 for a PCM rate)
@@ -203,6 +228,9 @@ begin
             EndsText(EXT_M4A, FileName) or
             EndsText(EXT_APE, FileName) or
             EndsText(EXT_MP3, FileName) or
+            EndsText(EXT_OGG, FileName) or
+            EndsText(EXT_OGA, FileName) or
+            EndsText(EXT_OPUS, FileName) or
             EndsText(EXT_AAC, FileName);
 end;
 
@@ -277,9 +305,14 @@ begin
   Result := EndsText(EXT_AAC, FileName);
 end;
 
+function IsOggFile(const FileName: string): boolean; inline;
+begin
+  Result := EndsText(EXT_OGG, FileName) or EndsText(EXT_OGA, FileName) or EndsText(EXT_OPUS, FileName);
+end;
+
 function IsLossyFile(const FileName: string): boolean; inline;
 begin
-  Result := IsMp3File(FileName) or IsAacFile(FileName);
+  Result := IsMp3File(FileName) or IsAacFile(FileName) or IsOggFile(FileName);
 end;
 
 function IsAulLinkFile(const FileName: string): boolean; inline;
@@ -291,6 +324,10 @@ function FormatNameOf(const FileName: string): string;
 begin
   if IsAiffFile(FileName) then
     Result := 'AIFF'
+  else if EndsText(EXT_OPUS, FileName) then
+    Result := 'OPUS'
+  else if IsOggFile(FileName) then
+    Result := 'OGG'
   else
     Result := UpperCase(Copy(ExtractFileExt(FileName), 2, 10));
 end;
@@ -463,6 +500,73 @@ begin
     begin
       SetLength(Result, Length(Result) + 1);
       Result[High(Result)] := All[I];
+    end;
+end;
+
+function DeviceRateCandidates: TRateArray;
+var
+  A, B: TRateArray;
+  IA, IB, N: Integer;
+begin
+  A := PcmTargetChoices(44100);
+  B := PcmTargetChoices(48000);
+  Result := nil;
+  SetLength(Result, Length(A) + Length(B));
+  IA := 0; IB := 0; N := 0;
+  while (IA < Length(A)) or (IB < Length(B)) do
+  begin
+    if (IB >= Length(B)) or ((IA < Length(A)) and (A[IA] < B[IB])) then
+    begin
+      Result[N] := A[IA]; Inc(IA);
+    end
+    else
+    begin
+      Result[N] := B[IB]; Inc(IB);
+    end;
+    Inc(N);
+  end;
+end;
+
+function JudgeRefusedRate(ARefused: Integer; const ATaken: TRateArray; AKnown: Boolean;
+  out AOffer: TRateArray): TRateRefusal;
+var
+  Family: TRateArray;
+  I, J: Integer;
+  Take: Boolean;
+begin
+  AOffer := nil;
+  Family := PcmTargetChoices(ARefused);
+  for I := 0 to High(Family) do
+  begin
+    if Family[I] = ARefused then Continue;
+    Take := not AKnown;
+    if AKnown then
+      for J := 0 to High(ATaken) do
+        if ATaken[J] = Family[I] then Take := True;
+    if Take then
+    begin
+      SetLength(AOffer, Length(AOffer) + 1);
+      AOffer[High(AOffer)] := Family[I];
+    end;
+  end;
+  if AKnown and (Length(ATaken) = 0) then
+    Result := rrNothingTaken
+  else if Length(AOffer) = 0 then
+    Result := rrOtherRatesOnly
+  else
+    Result := rrAskResample;
+end;
+
+function RateListText(const ARates: TRateArray; ASkip: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(ARates) do
+    if ARates[I] <> ASkip then
+    begin
+      if Result <> '' then Result := Result + ', ';
+      Result := Result + FormatRateKHz(ARates[I]);
     end;
 end;
 

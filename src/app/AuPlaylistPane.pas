@@ -30,7 +30,8 @@ unit AuPlaylistPane;
   when OnChange says the content changed. Tracks of the library come from
   its records (AddTracks; OnLookup for added files), never from the files.
   FollowEntry moves the selection to the track that starts playing ("Cursor
-  follows playback") and brings it into view.
+  follows playback") and brings it into view; a selection of several tracks
+  is left alone.
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -326,6 +327,9 @@ function FormatDuration(Sec: Integer): string;
 function FormatLongDuration(Sec: Int64): string;
 { a count with the thousands separator of the regional settings }
 function FormatCount(N: Integer): string;
+{ What the status line says about a playlist: of the selection when two or
+  more tracks are selected, else of the whole playlist ('' for an empty one) }
+function PlaylistStatusText(ASelCount: Integer; ASelSeconds: Int64; ACount: Integer; ASeconds: Int64): string;
 { the track's artist is the album artist with further names behind it
   ("A, B & C", "A feat. B"): the album's header names the artist already }
 function ArtistOnlyAddsNames(const AArtist, AAlbumArtist: string): Boolean;
@@ -386,6 +390,20 @@ end;
 function FormatCount(N: Integer): string;
 begin
   Result := Format('%.0n', [N * 1.0]);
+end;
+
+function PlaylistStatusText(ASelCount: Integer; ASelSeconds: Int64; ACount: Integer; ASeconds: Int64): string;
+const
+  STATUS_DOT = '•';
+begin
+  if ASelCount >= 2 then
+    Result := Format('%s selected  %s  %s', [FormatCount(ASelCount), STATUS_DOT, FormatLongDuration(ASelSeconds)])
+  else if ACount = 1 then
+    Result := Format('1 track  %s  %s', [STATUS_DOT, FormatLongDuration(ASeconds)])
+  else if ACount > 1 then
+    Result := Format('%s tracks  %s  %s', [FormatCount(ACount), STATUS_DOT, FormatLongDuration(ASeconds)])
+  else
+    Result := '';
 end;
 
 function ArtistOnlyAddsNames(const AArtist, AAlbumArtist: string): Boolean;
@@ -3123,6 +3141,9 @@ var
 begin
   R := RowOfEntry(E);
   if R < 0 then Exit;
+  { several selected tracks are a selection someone made, for something that
+    is still to be done with them: it stays, and the list stays where it is }
+  if List.SelCount > 1 then Exit;
   if not List.IsVisibleRow(R) then
     for I := R downto 0 do
       if List.Kind[I] = rkHeader then

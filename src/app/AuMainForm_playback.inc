@@ -408,52 +408,32 @@ begin
     FDsdCapSeen := Si.PcmToDsdCap;
     if FDsdCapSeen > 0 then FDsdCapTick := GetTickCount64;
   end;
-  if SaveNote <> '' then
-    FStatus.WarnText := SaveNote
-  else if (Drops > 0) and (FDropTick <> 0) and (GetTickCount64 - FDropTick < DROPOUT_NOTE_MS) then
-  begin
-    if Drops = 1 then FStatus.WarnText := 'Sound interrupted'
-    else FStatus.WarnText := Format('Sound interrupted (%d times)', [Drops]);
-  end
-  else if (FDsdCapSeen > 1) and (GetTickCount64 - FDsdCapTick < DROPOUT_NOTE_MS) then
-    FStatus.WarnText := Format('The device refused the DSD rate: playing DSD%d', [FDsdCapSeen - 1])
-  else if (FDsdCapSeen = 1) and (GetTickCount64 - FDsdCapTick < DROPOUT_NOTE_MS) then
-    FStatus.WarnText := 'The device refused DSD: playing PCM'
-  else
-    FStatus.WarnText := '';
+  FStatus.WarnText := StatusWarnText(SaveNote, Drops,
+    (FDropTick <> 0) and (GetTickCount64 - FDropTick < DROPOUT_NOTE_MS),
+    FDsdCapSeen, GetTickCount64 - FDsdCapTick < DROPOUT_NOTE_MS);
 end;
 
 { the left end of the status line while nothing else is said there: what
   the playlist holds, or what is selected in it }
 procedure TMainForm.UpdatePlaylistStatus;
-const
-  STATUS_DOT = '•';
 var
   Sel: TIntArray;
   I, N: Integer;
-  Sec: Int64;
-  T: string;
+  Sec, SelSec: Int64;
 begin
   FPlStatusDirty := False;
   if (FPl = nil) or (FStatus = nil) then Exit;
   FPlStatusCount := FPl.EntryCount;
   FPlStatusSel := FPl.List.SelCount;
-  T := '';
   Sel := FPl.SelectedEntries;
   Sec := 0;
+  SelSec := 0;
+  N := FPl.EntryCount;
   if Length(Sel) >= 2 then
-  begin
-    for I := 0 to High(Sel) do Inc(Sec, FPl.Entry(Sel[I]).Seconds);
-    T := Format('%s selected  %s  %s', [FormatCount(Length(Sel)), STATUS_DOT, FormatLongDuration(Sec)]);
-  end
+    for I := 0 to High(Sel) do Inc(SelSec, FPl.Entry(Sel[I]).Seconds)
   else
-  begin
-    N := FPl.EntryCount;
     for I := 0 to N - 1 do Inc(Sec, FPl.Entry(I).Seconds);
-    if N = 1 then T := Format('1 track  %s  %s', [STATUS_DOT, FormatLongDuration(Sec)])
-    else if N > 1 then T := Format('%s tracks  %s  %s', [FormatCount(N), STATUS_DOT, FormatLongDuration(Sec)]);
-  end;
-  FStatus.IdleText := T;
+  FStatus.IdleText := PlaylistStatusText(Length(Sel), SelSec, N, Sec);
 end;
 
 procedure TMainForm.PlSelChange(Sender: TObject);
@@ -1289,13 +1269,31 @@ var
   L: TAuLabel;
   Cb: TAuCombo;
   B1, B2: TAuButton;
-  Rates: TRateArray;
-  Pick: array of Integer;
+  Taken, Pick: TRateArray;
+  Known: Boolean;
+  Verdict: TRateRefusal;
+  Others: string;
   I, Chosen: Integer;
   IsDoP, IsDsdToPcm: Boolean;
 begin
   EndOpeningUI(False);
   AddLog(SafeFormat(FMT_LOG_FALLBACK_REFUSED, [FormatRateKHz(AttemptedRate)]));
+  { what the device says it takes (WASAPI; an ASIO driver is not asked) }
+  Taken := nil;
+  Known := False;
+  if AppSettings.Data.OutputApi = 0 then
+    Taken := WasapiExclusiveRates(AppSettings.Data.Audio.DeviceID, DeviceRateCandidates, Known);
+  if Known then
+  begin
+    if Length(Taken) = 0 then AddLog(LOG_DEVICE_TAKES_NOTHING)
+    else AddLog(SafeFormat(FMT_LOG_DEVICE_TAKES, [RateListText(Taken)]));
+  end;
+  Verdict := JudgeRefusedRate(AttemptedRate, Taken, Known, Pick);
+  if Verdict = rrNothingTaken then
+  begin
+    ALMessageDlg(TITLE_PLAYBACK_ERROR, MSG_DEVICE_NO_EXCLUSIVE, mkError);
+    Exit;
+  end;
   IsDoP := AIsDSD and AppSettings.Data.Audio.UseDoP;
   IsDsdToPcm := AIsDSD and not AppSettings.Data.Audio.UseDoP;
   if IsDoP or (IsDsdToPcm and AppSettings.Data.Audio.DisableResampleForDSD) then
@@ -1308,15 +1306,17 @@ begin
       ALMessageDlg(TITLE_PLAYBACK_ERROR, SafeFormat('The DAC does not support %s.', [FormatRateKHz(AttemptedRate)]), mkError);
     Exit;
   end;
-  Rates := PcmTargetChoices(SampleRateFamily(AttemptedRate));
-  Pick := nil;
-  for I := 0 to High(Rates) do
-    if Rates[I] <> AttemptedRate then
-    begin
-      SetLength(Pick, Length(Pick) + 1);
-      Pick[High(Pick)] := Rates[I];
-    end;
-  if Length(Pick) = 0 then Exit;
+  if Verdict = rrOtherRatesOnly then
+  begin
+    { rates it takes, none of them one this track can be resampled to }
+    Others := RateListText(Taken, AttemptedRate);
+    if Others = '' then
+      ALMessageDlg(TITLE_PLAYBACK_ERROR, SafeFormat('The DAC does not support %s.', [FormatRateKHz(AttemptedRate)]), mkError)
+    else
+      ALMessageDlg(TITLE_PLAYBACK_ERROR, SafeFormat(FMT_MSG_DEVICE_OTHER_RATES,
+        [FormatRateKHz(AttemptedRate), Others]), mkError);
+    Exit;
+  end;
   F := TAuForm.CreateAu(Self, 'Sample rate not supported', 480, 210);
   try
     L := F.AddLabel(F, SafeFormat('The DAC does not support %s.' + LineEnding +

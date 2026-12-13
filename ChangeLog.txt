@@ -6,12 +6,58 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.31 (13 December 2026)
+-------------------------------------------------------------------------------
+
+General
+  - Every window with help now has a question mark in its title bar that
+    opens the help, as F1 does.
+  - With Cursor follows playback on, a selection of several tracks in the
+    playlist now stays when the next track starts.
+  - Artist Info no longer looks an artist up again at every opening when
+    nothing was found.
+  - Fixed: a text box kept scrolling after the mouse wheel while typing.
+
+Output
+  - A device that accepts no exclusive mode output, as many Bluetooth
+    speakers, now gets a message that says so, instead of the question about
+    resampling.
+  - When a device refuses a sample rate, the question about resampling now
+    offers only the rates that device takes.
+  - New setting in Preferences > Output: Silence at a new sample rate (Off,
+    0.25 s, 0.5 s or 1 s), for a DAC that misses the first note after the
+    sample rate changes. Tracks of the same sample rate stay gapless.
+
+File formats
+  - Ogg Vorbis files (.ogg, .oga) and Opus files (.opus) are now played,
+    with decoders built into the program. They appear in the library with
+    their tags and covers, which Properties can edit, and the ReplayGain
+    scanner measures them. A Rescan (Ctrl+F5) adds the files that are
+    already in the library folders.
+  - Both play without gaps between the tracks of an album. Files with more
+    than two channels (up to 7.1) are mixed to stereo.
+  - An Opus file always plays at 48 kHz, the rate of the format. The gain
+    stored in an Opus file is applied, and its loudness values (R128) count
+    as its ReplayGain values.
+  - An .ogg file with Opus inside plays too: what is in the file decides,
+    not its name.
+
+Aulumic Converter
+  - Now reads Ogg Vorbis and Opus files too.
+  - Now converts to APE (Monkey's Audio) too, at the levels Fast, Normal,
+    High and Extra high, in 16 or 24 bit, with tags and cover.
+  - Clearer names for the settings: Same as original file for the sample
+    rate and bit depth, FLAC compression, the three places to save the new
+    files, a label for the name of the sub folder, and the choices for a
+    file that already exists.
+
+
 Version 1.1.0.30 (11 December 2026)
 -------------------------------------------------------------------------------
 
 Aulumic Converter
   - New: Aulumic Converter (AulumicConverter.exe), a second program in the
-    same download. It turns music files into FLAC, WAV, AIFF or DSF. The
+    same download. It converts music files into FLAC, WAV, AIFF or DSF. The
     original files are never touched; the new files go next to them, into one
     folder, or into a sub folder beside each file.
   - It reads FLAC, WAV, AIFF, Apple Lossless, AAC, MP3, Monkey's Audio and

@@ -71,6 +71,7 @@ type
     procedure AValueOfALaterBuildIsKeptAsItWasRead;
     procedure AFileOfAnEarlierVersionGetsItsBuildKeyFirst;
     procedure AChangeIsSavedOnceItHasSettled;
+    procedure TheSilenceAtANewRateIsStoredAndChecked;
   end;
 
   { Scan now in Preferences > Library applies the folder list at once: a
@@ -156,6 +157,7 @@ begin
   AssertEquals('The plain album', '%album%', D.DefaultHeaderFormat);
   AssertEquals('The plain title', '%title%', D.DefaultTrackFormat);
   AssertEquals('PCM buffer', 250, D.Audio.PCMBufferMs);
+  AssertEquals('No silence at a new sample rate', 0, D.Audio.StartSilenceMs);
   AssertEquals('DSD buffer', 500, D.Audio.DSDBufferMs);
   AssertTrue('Automatic headroom', D.Audio.AutoHeadroom);
   AssertFalse('Volume not locked', D.Audio.VolumeLocked);
@@ -184,6 +186,7 @@ begin
   D.Audio.ResamplePCM := not Def.Audio.ResamplePCM;
   D.Audio.ResampleQuality := Def.Audio.ResampleQuality + 1;
   D.Audio.PCMBufferMs := 1000;
+  D.Audio.StartSilenceMs := 500;
   D.Audio.DSDBufferMs := 1000;
   D.CheckUpdatesAtStart := True;
   D.RemoteEnabled := True;
@@ -194,12 +197,14 @@ begin
   AssertEquals('The resampler is back', Def.Audio.ResamplePCM, D.Audio.ResamplePCM);
   AssertEquals(Def.Audio.ResampleQuality, D.Audio.ResampleQuality);
   AssertEquals('The Output page is untouched', 1000, D.Audio.PCMBufferMs);
+  AssertEquals('Its silence too', 500, D.Audio.StartSilenceMs);
   AssertEquals('The DSD page', 1000, D.Audio.DSDBufferMs);
   AssertTrue('The Network page', D.CheckUpdatesAtStart);
   AssertTrue('The Appearance page', D.ShowLibComposer);
   AssertEquals('The Playlists page', '[%year% • ]%album%', D.DefaultHeaderFormat);
   CopyPageDefaults(PREFS_OUTPUT, Def, D);
   AssertEquals('Now the PCM buffer', Def.Audio.PCMBufferMs, D.Audio.PCMBufferMs);
+  AssertEquals('And the silence at a new sample rate', 0, D.Audio.StartSilenceMs);
   AssertEquals('Not the DSD buffer', 1000, D.Audio.DSDBufferMs);
   CopyPageDefaults(PREFS_DSD, Def, D);
   AssertEquals(Def.Audio.DSDBufferMs, D.Audio.DSDBufferMs);
@@ -703,6 +708,50 @@ end;
 { A later build wrote the file, with a choice this build does not have: the
   value is read as a default and goes back into the file as it was - unless
   it is changed here. A file of this build's own gets no such care. }
+procedure TTestSettingsStore.TheSilenceAtANewRateIsStoredAndChecked;
+var
+  S: TAppSettings;
+  Ini: TMemIniFile;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  { no file: off }
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('Off without a file', 0, S.Data.Audio.StartSilenceMs);
+    S.Data.Audio.StartSilenceMs := 500;
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  Ini := TMemIniFile.Create(F);
+  try
+    AssertEquals('Written', 500, Ini.ReadInteger('Audio', 'StartSilenceMs', -1));
+    { a value that is none of the choices }
+    Ini.WriteInteger('Audio', 'StartSilenceMs', 300);
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('No such choice: off', 0, S.Data.Audio.StartSilenceMs);
+    S.Data.Audio.StartSilenceMs := 1000;
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('Read back after a restart', 1000, S.Data.Audio.StartSilenceMs);
+  finally
+    S.Free;
+  end;
+end;
+
 procedure TTestSettingsStore.AValueOfALaterBuildIsKeptAsItWasRead;
 
   procedure PutIntoFile(const AFile, ABuild: string);

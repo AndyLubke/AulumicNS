@@ -38,6 +38,7 @@ type
     procedure TheOwnTextHasNoSource;
     procedure OnlyAnArticleAddressIsOpened;
     procedure APictureIsOnlyFetchedOverHttps;
+    procedure AnEmptyLookupIsRememberedForAWhile;
     procedure ADeeplyNestedAnswerGivesNothing;
     procedure NestingBehindASingleQuotedTextIsRefused;
   end;
@@ -282,6 +283,61 @@ begin
   AssertEquals('', Url);
   WriteText(FILE_ARTIST_BIO_SOURCE, 'https://en.wikipedia.org/wiki/');
   AssertTrue('No article', ArtistBioSource(FDir, Url) = bsLastFm);
+end;
+
+var
+  TestTime: QWord = 0;
+
+function TestClock: QWord;
+begin
+  Result := TestTime;
+end;
+
+procedure TTestArtistSource.AnEmptyLookupIsRememberedForAWhile;
+var
+  T: string;
+begin
+  EmptyLookupClock := @TestClock;
+  try
+    ForgetEmptyArtistLookups;
+    TestTime := 1000000;
+    AssertFalse('nothing is known yet', ArtistLookupWasEmpty('Some Band', '', T));
+
+    { texts that say the lookup found nothing; not those of a lookup that failed }
+    AssertTrue(IsEmptyLookupText(ERR_BIO_NOT_FOUND));
+    AssertTrue(IsEmptyLookupText(LBL_BIO_UNAVAILABLE));
+    AssertTrue(IsEmptyLookupText(ERR_LASTFM_MISSING_API_KEY));
+    AssertFalse('no connection', IsEmptyLookupText(ERR_LASTFM_NETWORK_PREFIX + 'timeout'));
+    AssertFalse('a refused key', IsEmptyLookupText(ERR_LASTFM_KEY_REJECTED));
+    AssertFalse('a real text', IsEmptyLookupText('A band from somewhere.'));
+    AssertFalse('no text at all', IsEmptyLookupText(''));
+
+    NoteArtistLookupEmpty('Some Band', '', ERR_BIO_NOT_FOUND);
+    AssertTrue('remembered', ArtistLookupWasEmpty('Some Band', '', T));
+    AssertEquals('with its text', ERR_BIO_NOT_FOUND, T);
+    AssertTrue('whatever the case of the name', ArtistLookupWasEmpty('SOME BAND', '', T));
+    AssertFalse('another artist is not', ArtistLookupWasEmpty('Some Other Band', '', T));
+    AssertFalse('nor the same artist with another key', ArtistLookupWasEmpty('Some Band', 'a-key', T));
+
+    { a lookup that failed is not remembered }
+    NoteArtistLookupEmpty('Offline Band', '', ERR_LASTFM_NETWORK_PREFIX + 'timeout');
+    AssertFalse('a failed lookup', ArtistLookupWasEmpty('Offline Band', '', T));
+
+    { after the time it is asked again }
+    TestTime := TestTime + EmptyLookupMemoryMs - 1;
+    AssertTrue('just before the end', ArtistLookupWasEmpty('Some Band', '', T));
+    TestTime := TestTime + 1;
+    AssertFalse('at the end', ArtistLookupWasEmpty('Some Band', '', T));
+
+    NoteArtistLookupEmpty('Some Band', '', LBL_BIO_UNAVAILABLE);
+    AssertTrue('noted again', ArtistLookupWasEmpty('Some Band', '', T));
+    AssertEquals('with the later text', LBL_BIO_UNAVAILABLE, T);
+    ForgetEmptyArtistLookups;
+    AssertFalse('forgotten', ArtistLookupWasEmpty('Some Band', '', T));
+  finally
+    EmptyLookupClock := nil;
+    ForgetEmptyArtistLookups;
+  end;
 end;
 
 initialization

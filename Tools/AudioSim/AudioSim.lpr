@@ -47,6 +47,8 @@ program AudioSim;
     tonecheck <rate>         how clean the tone control is: its own error on
                              sines, silence after music, the time of five bands
     waitdevice               shows when a WASAPI endpoint is listed (device=)
+    devrates                 the PCM rates a WASAPI endpoint takes in exclusive
+                             mode (device=<part of its name>)
     dsdmod <64|128|256|512>  PCM to DSD at that DSD rate, measured (DsdMeasure.inc):
                              the noise in and above the audio band, distortion,
                              idle tones on silence, the highest level that stays
@@ -98,7 +100,7 @@ program AudioSim;
 
 uses
   Interfaces, Forms, Classes, SysUtils, Windows, Math, uAppLifetime,
-  ALAudioTypes, ALSourceFactory, ALReaders, ALAudioThread, ALAudioEngine, ALOutputRing, ALOutputAsio,
+  ALAudioTypes, ALSourceFactory, ALReaders, ALAudioThread, ALAudioEngine, ALOutputRing, ALOutputAsio, ALOutputWasapi,
   AuDemoLibrary, AuLog, SimOutputs, AuResample, uAppConsts, AuLoudness, ALReaderFLAC, ALReaderWAV,
   uAudioUtils, ALMetadata, uMetaUtils, RegExpr, uToneControl, uReplayGainScan, uReplayGainThread,
   AuDsdModulator;
@@ -1248,6 +1250,29 @@ begin
   until Last - T0 >= QWord(Round(OptFloat('secs', 30) * 1000));
 end;
 
+{ devrates [--device=NAME]: asks a WASAPI endpoint (the default one without
+  --device) which PCM rates it takes in exclusive mode; no stream is opened }
+procedure DevRates;
+var
+  Id, Name: string;
+  Taken: TRateArray;
+  Known: Boolean;
+begin
+  Id := '';
+  Name := '(default device)';
+  if Opt('device', '') <> '' then
+  begin
+    Id := FindWasapiDevice(Opt('device', ''), Name);
+    if Id = '' then
+    begin
+      WriteLn('DEVRATES device not found');
+      Exit;
+    end;
+  end;
+  Taken := WasapiExclusiveRates(Id, DeviceRateCandidates, Known);
+  WriteLn(Format('DEVRATES %s known=%d takes=%s', [Name, Ord(Known), RateListText(Taken)]));
+end;
+
 { rt: one phase, or with --switchafter=S --switchto=OUT two, as the program
   switches the output during a track (TPlaybackManager.RestartCurrent: the
   old stream closes, the new one opens at once) }
@@ -2340,6 +2365,7 @@ begin
       else if Mode = 'rgscreen' then RgScreen(F)
       else if Mode = 'spectrum' then Spectrum(F)
       else if Mode = 'waitdevice' then WaitDevice
+      else if Mode = 'devrates' then DevRates
       else if Mode = 'tonebench' then ToneBench(StrToIntDef(F, 705600))
   else if Mode = 'tonecheck' then ToneCheck(StrToIntDef(F, 705600))
       else if Mode = 'rgbench' then RgBench(F)

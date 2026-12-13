@@ -34,6 +34,8 @@ type
     FThemeShot: TGfxBitmap;     // how the window looked before the theme changed
     FCreateExtra96: Integer;    // the height Windows added at CreateWnd (96 DPI)
     FCreateExtraKnown: Boolean;
+    FHelpButton: Boolean;       // the "?" button is in the title bar
+    procedure HelpButtonClick(Sender: TObject);
     procedure ThemeFade(Data: PtrInt);
     function GetBody: TWinControl;
     function ParentFor(AParent: TWinControl): TWinControl;
@@ -50,6 +52,10 @@ type
     procedure AboutToShow; virtual;
     procedure AboutToPaint; virtual;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    { the help topic that F1 and the "?" button open (HelpKeyword; a window
+      whose topic follows what it shows overrides it) and the button's hint }
+    function HelpTopic: string; virtual;
+    function HelpHint: string; virtual;
     procedure ThemeUpdated; virtual;
     procedure DpiUpdated; virtual;
   public
@@ -61,6 +67,11 @@ type
     { replaces the Windows title bar with TAuTitleBar (call before the other
       controls are created, so that it is the topmost one) }
     procedure EnableCustomFrame;
+    { puts the "?" button into the title bar of a window with a HelpKeyword,
+      once; called when the window is about to be shown and before a picture
+      of it is taken, so the keyword may be set at any time before }
+    procedure AddHelpButton;
+    function HasHelpButton: Boolean;
     property TitleBar: TAuTitleBar read FTitleBar;
     { the area below the title bar: a dialog (CreateAu) places its controls on
       this panel; the Add* methods take Self for it. Self without a body. }
@@ -340,6 +351,7 @@ var
   C: TControl;
   St: UINT;
 begin
+  AddHelpButton;
   CurDpi := PixelsPerInch;
   B := nil;
   X := TGfx.CreateBitmap(ClientWidth, ClientHeight);
@@ -462,6 +474,7 @@ begin
   begin
     SetWindowCloak(Handle, True);
     FCloakPending := True;
+    AddHelpButton;
     AboutToShow;
     PostMessage(Handle, AUM_UNCLOAK, 0, 0);
   end;
@@ -470,6 +483,33 @@ end;
 
 procedure TAuForm.NowOnScreen;
 begin
+end;
+
+function TAuForm.HelpTopic: string;
+begin
+  Result := HelpKeyword;
+end;
+
+function TAuForm.HelpHint: string;
+begin
+  Result := 'Help (F1)';
+end;
+
+procedure TAuForm.AddHelpButton;
+begin
+  if FHelpButton or (FTitleBar = nil) or (HelpTopic = '') then Exit;
+  { the last of the window's own buttons, so it sits next to minimize }
+  FHelpButton := FTitleBar.AddButton(icHelp, HelpHint, @HelpButtonClick) >= 0;
+end;
+
+function TAuForm.HasHelpButton: Boolean;
+begin
+  Result := FHelpButton;
+end;
+
+procedure TAuForm.HelpButtonClick(Sender: TObject);
+begin
+  if (HelpTopic <> '') and Assigned(AuShowHelp) then AuShowHelp(HelpTopic);
 end;
 
 procedure TAuForm.AboutToShow;
@@ -597,11 +637,11 @@ begin
     ModalResult := mrCancel;
     if not (fsModal in FormState) then Close;
   end
-  else if (Key = VK_F1) and (Shift = []) and (HelpKeyword <> '') and Assigned(AuShowHelp) then
+  else if (Key = VK_F1) and (Shift = []) and (HelpTopic <> '') and Assigned(AuShowHelp) then
   begin
     { the help at this window's topic }
     Key := 0;
-    AuShowHelp(HelpKeyword);
+    AuShowHelp(HelpTopic);
   end
   else if (Key = VK_RETURN) and (FDefaultButton <> nil) and FDefaultButton.Enabled then
   begin

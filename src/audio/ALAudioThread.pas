@@ -59,6 +59,10 @@ type
     // GetTickCount64 when the output was closed last (0 =
     // never); TAudioEngine.Stop reads it after the thread ended
     FClosedTick       : QWord;
+    // The silence before the music (FConfig.LeadSilenceMs): the rate and
+    // mode the device played last, and the buffers of silence still to send
+    FLastOutKey       : Int64;
+    FLeadLeft         : Integer;
     FFileName         : string;
 
     FSource           : TAudioSource;
@@ -238,6 +242,7 @@ type
     procedure FillDsdSilence(Buffer: Pointer; ByteCount, BitDepth: integer; var ADoPMarker: byte);
     // One buffer's work in one place each (independent of the device)
     procedure FillTail(PTail: PByte; ACount: Integer; AIsDoP: Boolean);
+    procedure StartLeadSilence(const AFormat: TAudioOutputFormat; ABufferBytes: Integer);
     procedure CountOutputFrames(ABytes, ABlockAlign: Integer; AUpdateProgress: Boolean);
     function  FillBlock(PData: PByte; ABytes, ABlockAlign: Integer;
                         AUpdateProgress: Boolean): Integer;
@@ -279,6 +284,10 @@ type
     property HasError: boolean read GetHasError;
     property NotifyHandle: THandle read FNotifyHandle write FNotifyHandle;
     property ClosedTick: QWord read FClosedTick;
+    // The rate and mode the device played last in this thread (OutputKey;
+    // what the config handed in until the device is opened); read by
+    // TAudioEngine.Stop after the thread ended
+    property LastOutKey: Int64 read FLastOutKey;
     class var FLastHardwareRate: integer;
 
     property DsdGainDB: Integer read FConfig.DsdGainDB write FConfig.DsdGainDB;
@@ -457,6 +466,7 @@ begin
   InitializeCriticalSection(FLock);
 
   FConfig := Config;
+  FLastOutKey := Config.LastOutKey;
 
   // Initialize mutable fields
   FFileName     := Config.FileName;
@@ -1105,6 +1115,31 @@ begin
     FillChar(PTail^, ACount, 0);
 end;
 
+// The device was opened with AFormat and buffers of ABufferBytes. When that
+// is another rate or mode than it played last, and the setting asks for it,
+// the next buffers are silence (FLeadLeft; FillBlock and the buffer loop send
+// them): the DAC locks onto the new rate while nothing is to be heard, and
+// the first note of the music is not lost. Whole buffers, rounded up; the
+// silence of a DSD stream is that of DSD (FillTail), so the DAC stays in its
+// DSD mode. The samples of the music are not touched.
+procedure TPlayThread.StartLeadSilence(const AFormat: TAudioOutputFormat; ABufferBytes: Integer);
+var
+  Key, Frames, PerBuffer: Int64;
+begin
+  Key := OutputKey(AFormat.SampleRate, FSource.IsDoP);
+  FLeadLeft := 0;
+  if (FConfig.LeadSilenceMs > 0) and (Key <> FLastOutKey) and (AFormat.BlockAlign > 0) then
+  begin
+    PerBuffer := ABufferBytes div AFormat.BlockAlign;
+    if PerBuffer > 0 then
+    begin
+      Frames := Int64(AFormat.SampleRate) * FConfig.LeadSilenceMs div 1000;
+      FLeadLeft := Integer((Frames + PerBuffer - 1) div PerBuffer);
+    end;
+  end;
+  FLastOutKey := Key;
+end;
+
 // ABytes more were handed to the device.
 // Resampled output counts frames (the source's position is the input side);
 // otherwise the progress is the source's. AUpdateProgress = False: only the
@@ -1129,6 +1164,13 @@ end;
 function TPlayThread.FillBlock(PData: PByte; ABytes, ABlockAlign: Integer;
   AUpdateProgress: Boolean): Integer;
 begin
+  // the silence before the music: a whole buffer of it, the source untouched
+  if FLeadLeft > 0 then
+  begin
+    FillTail(PData, ABytes, FSource.IsDoP);
+    Dec(FLeadLeft);
+    Exit(ABytes);
+  end;
   Result := FSource.ReadData(PData, ABytes);
   if Result < ABytes then
     FillTail(PData + Result, ABytes - Result, FSource.IsDoP);
@@ -3864,6 +3906,8 @@ begin
           FToneControl.SetSampleRate(GainRateOf(FSource, OutFmt.SampleRate));
 
         BTR := Output.BufferBytes;
+        // another rate or mode than the device played last: silence first
+        StartLeadSilence(OutFmt, BTR);
 
         FTotalFrames := Trunc(FDurationCache * OutFmt.SampleRate);
         if FTotalFrames < 1 then
@@ -4070,6 +4114,13 @@ begin
               LogEvent(ord(alBufferInvalidated), HR);
               NeedsRecovery := True;
               Break;
+            end
+            else if FLeadLeft > 0 then
+            begin
+              // the silence before the music: this buffer too
+              FillTail(PData, BTR, FSource.IsDoP);
+              Output.ReleaseBuffer(True);
+              Dec(FLeadLeft);
             end
             else
             begin

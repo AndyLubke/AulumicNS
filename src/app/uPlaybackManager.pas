@@ -29,6 +29,9 @@ type
     ReplayGainMode          : Integer;
     PCMBufferMs             : Integer;
     DSDBufferMs             : Integer;
+    { ms of silence before the music when the device is opened at another
+      rate or mode than it played last (0 = none) }
+    StartSilenceMs          : Integer;
     UseDoP                  : Boolean;
     DisableResampleForDSD   : Boolean;
     ResamplePCM             : Boolean;
@@ -2283,6 +2286,7 @@ begin
   FAudioEngine.UseHighResTimer  := FConfig.UseHighResTimer;
   FAudioEngine.OptimizeAffinity := FConfig.OptimizeAffinity;
   FAudioEngine.EnableMMCSS      := FConfig.EnableMMCSS;
+  FAudioEngine.LeadSilenceMs    := FConfig.StartSilenceMs;
 
   ToneCfg.DirectMode := FConfig.ToneDirect;
   ToneCfg.BassDB     := FConfig.ToneBassDB;

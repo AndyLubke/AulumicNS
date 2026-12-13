@@ -15,7 +15,7 @@ unit TestMemoScroll;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, fpcunit, testregistry, AuGfx, AuTheme, AuControls;
+  Classes, SysUtils, Forms, Controls, fpcunit, testregistry, AuGfx, AuTheme, AuAnim, AuControls;
 
 type
   TTestMemoScroll = class(TTestCase)
@@ -37,6 +37,7 @@ type
     procedure ThePlainBoxHasItToo;
     procedure TheTextDoesNotBreakAnewWhenTheBarComes;
     procedure ALongTextBreaksAsOneMeasuredByTheLetter;
+    procedure TypingEndsAWheelGlide;
   end;
 
 implementation
@@ -188,6 +189,27 @@ begin
   B := TAuScrollBar.Create(FForm);
   AssertEquals('As wide as any scroll bar', B.Width, FMemo.ScrollBar.Width);
   AssertEquals(TAuScrollBar.ClassName, FMemo.ScrollBar.ClassName);
+end;
+
+{ a wheel glide that is still on its way would carry the text away from the
+  place where someone has begun to type }
+procedure TTestMemoScroll.TypingEndsAWheelGlide;
+var
+  Was: Boolean;
+begin
+  Was := AnimationsOn;
+  AnimationsOn := True;
+  try
+    if not AnimActive then Exit;   // Windows itself shows no animations here
+    FMemo.Text := Lines(200);
+    FMemo.ScrollBar.WheelBy(90);
+    AssertTrue('A glide is on its way', FMemo.ScrollBar.GlideTarget <> FMemo.ScrollBar.Position);
+    FMemo.PasteText('x');
+    AssertEquals('Typing ends it where the text is', FMemo.ScrollBar.Position, FMemo.ScrollBar.GlideTarget);
+    AssertEquals('And the text stays at the caret', 0, FMemo.ScrollOffset);
+  finally
+    AnimationsOn := Was;
+  end;
 end;
 
 procedure TTestMemoScroll.TheBarMovesTheText;

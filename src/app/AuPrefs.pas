@@ -283,7 +283,7 @@ type
     FDevIds: TStringList;
     FWasapiId, FAsioId: string;
     FDoP, FDsdLowPass: TAuSwitch;
-    FDsdGain, FPcmBuffer, FDsdBuffer: TAuCombo;
+    FDsdGain, FPcmBuffer, FDsdBuffer, FStartSilence: TAuCombo;
     { resampler }
     FResample, FNoDsdResample: TAuSwitch;
     FTarget44, FTarget48, FBypass, FQuality, FUpPhase, FDownPhase, FBandwidth, FAntiAlias: TAuCombo;
@@ -376,7 +376,6 @@ type
     procedure NavCell(Sender: TObject; G: TGfx; Row, Col: Integer; X, Y, W, H: Single; var Handled: Boolean);
     procedure NavSel(Sender: TObject);
     function ShownPage: Integer;
-    procedure HelpClick(Sender: TObject);
     procedure NavActivate(Sender: TObject; Row: Integer);
     procedure AnyChange(Sender: TObject);
     procedure ApiChange(Sender: TObject);
@@ -410,7 +409,8 @@ type
     destructor Destroy; override;
   protected
     procedure DpiUpdated; override;
-    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    function HelpTopic: string; override;
+    function HelpHint: string; override;
   public
     procedure ScanStatus(const AText: string);
     function CurrentPage: Integer;
@@ -605,7 +605,10 @@ begin
         D.StickyHeaders := ADef.StickyHeaders;
       end;
     PREFS_OUTPUT:
-      D.Audio.PCMBufferMs := ADef.Audio.PCMBufferMs;
+      begin
+        D.Audio.PCMBufferMs := ADef.Audio.PCMBufferMs;
+        D.Audio.StartSilenceMs := ADef.Audio.StartSilenceMs;
+      end;
     PREFS_DSD:
       begin
         D.Audio.UseDoP := ADef.Audio.UseDoP;
@@ -712,7 +715,6 @@ begin
     on a small screen at a large scaling the window gets lower }
   FitToWorkArea;
   HelpKeyword := 'Preferences';
-  TitleBar.AddButton(icHelp, 'Help for this page (F1)', @HelpClick);
   FData := AppSettings.Data;
   FFolders := TStringList.Create;
   if AFolders <> nil then FFolders.Assign(AFolders);
@@ -830,16 +832,15 @@ begin
   Result := CurrentPage;
 end;
 
-procedure TPrefsForm.HelpClick(Sender: TObject);
+function TPrefsForm.HelpTopic: string;
 begin
-  if Assigned(AuShowHelp) then AuShowHelp(PrefsPageTopic(ShownPage));
+  { F1 and the "?" button open the help at the page shown }
+  Result := PrefsPageTopic(ShownPage);
 end;
 
-procedure TPrefsForm.KeyDown(var Key: Word; Shift: TShiftState);
+function TPrefsForm.HelpHint: string;
 begin
-  { F1 (TAuForm) opens the help at the page shown }
-  if (Key = VK_F1) and (Shift = []) then HelpKeyword := PrefsPageTopic(ShownPage);
-  inherited KeyDown(Key, Shift);
+  Result := 'Help for this page (F1)';
 end;
 
 function TPrefsForm.CurrentPage: Integer;
@@ -1586,6 +1587,8 @@ begin
   StackRow('Output device', 'The DAC or sound card Aulumic plays to.', FDevice, 440, 32);
   FPcmBuffer := ComboRow('PCM buffer size',
     'Stutters or dropouts? Make it larger. Default: 250 ms.', BUFFER_SIZE_OPTIONS);
+  FStartSilence := ComboRow(LBL_SET_START_SILENCE,
+    'For a DAC that misses the first note after a change.', START_SILENCE_OPTIONS);
   LinkRow(['DSD', 'Audio thread'], [PREFS_DSD, PREFS_SYSTEM], ['', CARD_THREAD]);
   EndPage;
 end;
@@ -2013,6 +2016,7 @@ begin
   FDsdLowPass.Checked := D.Audio.DsdLowPassFilter;
   SelectOption(FDsdGain, DSD_GAIN_OPTIONS, IntToStr(D.Audio.DsdToPcmGain));
   SelectOption(FPcmBuffer, BUFFER_SIZE_OPTIONS, IntToStr(D.Audio.PCMBufferMs));
+  SelectOption(FStartSilence, START_SILENCE_OPTIONS, IntToStr(D.Audio.StartSilenceMs));
   SelectOption(FDsdBuffer, BUFFER_SIZE_OPTIONS, IntToStr(D.Audio.DSDBufferMs));
   { resampler }
   FResample.Checked := D.Audio.ResamplePCM;
@@ -2089,6 +2093,7 @@ begin
   D.Audio.DsdLowPassFilter := FDsdLowPass.Checked;
   D.Audio.DsdToPcmGain := OptionInt(FDsdGain, DSD_GAIN_OPTIONS, 6);
   D.Audio.PCMBufferMs := OptionInt(FPcmBuffer, BUFFER_SIZE_OPTIONS, 250);
+  D.Audio.StartSilenceMs := OptionInt(FStartSilence, START_SILENCE_OPTIONS, 0);
   D.Audio.DSDBufferMs := OptionInt(FDsdBuffer, BUFFER_SIZE_OPTIONS, 500);
   { resampler }
   D.Audio.ResamplePCM := FResample.Checked;

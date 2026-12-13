@@ -416,12 +416,12 @@ begin
   SL := TStringList.Create;
   try
     SL.Add('not audio');
-    SL.SaveToFile(FDir + 'Song.ogg');
+    SL.SaveToFile(FDir + 'Song.xyz');
   finally
     SL.Free;
   end;
 
-  AssertTrue('Unsupported type: no error', Prepare('Song.ogg', 0, 0, Prep));
+  AssertTrue('Unsupported type: no error', Prepare('Song.xyz', 0, 0, Prep));
   AssertTrue('...and nothing to queue', Prep.Source = nil);
 
   AssertFalse('Missing file: an error', Prepare('Gone.wav', 0, 0, Prep));

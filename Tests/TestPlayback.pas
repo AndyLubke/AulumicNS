@@ -71,6 +71,8 @@ type
     FHeadroom : Boolean;    // TPlayThreadConfig.AutoHeadroom of Play
     FTrackGain: Boolean;    // Play applies the ReplayGain track gain of the file
     FTrebleDB : Integer;    // the tone control's treble of Play, in 0.1 dB (0 = off)
+    FLeadMs   : Integer;    // TPlayThreadConfig.LeadSilenceMs of Play (0 = none)
+    FLastOutKey: Int64;     // TPlayThreadConfig.LastOutKey of Play (0 = the device played nothing yet)
     procedure SetUp; override;
     procedure TearDown; override;
     // Starts a play thread on AFile that plays into FRecorder's output
@@ -104,6 +106,8 @@ type
     procedure Plays24BitFilesBitPerfect;
     procedure GaplessNextTrackHasNoGap;
     procedure NextTrackAtAnotherRateReopens;
+    procedure SilenceComesBeforeTheMusicAtANewRate;
+    procedure NoSilenceWhereTheDeviceGoesOn;
     procedure SeekContinuesAtTheTarget;
     procedure PauseHoldsTheBuffersAndResumes;
     procedure RefusedRateIsReported;
@@ -112,6 +116,7 @@ type
     procedure DeviceInUseIsTriedThreeMoreTimes;
     procedure AFailedOpenIsNotASampleRateQuestion;
     procedure OnlyKnownErrorsAreNotAboutTheFormat;
+    procedure ARefusedRateIsJudgedByWhatTheDeviceTakes;
     procedure LostBufferRecoversWithoutLoss;
     procedure StopEndsThePlayback;
     procedure FullVolumeOn24In32StaysBitPerfect;
@@ -177,6 +182,7 @@ type
     function  LastSoundFrame(const AData: TBytes): Integer;
   published
     procedure DopIsBitPerfectWithTheMarkers;
+    procedure DsdSilenceComesBeforeDsdMusic;
     procedure DopIsRefusedBelow24Bits;
     procedure DopGaplessKeepsTheMarkerSequence;
     procedure DopSeekStartsAtABlock;
@@ -224,7 +230,7 @@ type
 implementation
 
 uses
-  Math, uAppConsts, TestHelpers,
+  Math, uAppConsts, TestHelpers, uAudioUtils,
   ALWasapiApi,                   // TTestNativeLayouts
   ALOutputWasapi,                // WasapiOpenFailure
   ALAudioEngine;                 // TTestDeviceNames
@@ -251,6 +257,8 @@ begin
   FHeadroom  := False;
   FTrackGain := False;
   FTrebleDB  := 0;
+  FLeadMs    := 0;
+  FLastOutKey := 0;
 end;
 
 procedure TPlaybackTestBase.TearDown;
@@ -277,6 +285,8 @@ begin
   C.ToneMidHz    := 1000;
   C.ToneTrebleHz := 10000;
   C.SettleMs     := FSettleMs;
+  C.LeadSilenceMs := FLeadMs;
+  C.LastOutKey   := FLastOutKey;
   C.AutoHeadroom := FHeadroom;
   C.ToneTrebleDB := FTrebleDB;
   if FTrackGain then
@@ -575,8 +585,95 @@ begin
   AssertEquals('Every output freed', 0, FRecorder.OutputsAlive);
 end;
 
-procedure TTestPlayback.SeekContinuesAtTheTarget;
+procedure TTestPlayback.SilenceComesBeforeTheMusicAtANewRate;
 const
+  FRAMES_A = 20000;
+  FRAMES_B = 24000;
+  FIRST_B  = 100000;
+  LEAD_A   = 2 * FRAMES_44;   // 100 ms in buffers of 50 ms
+  LEAD_B   = 2 * 2400;        // the same at 48 kHz
+var
+  D: TBytes;
+  StartB: Int64;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES_A, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES_B, 48000, FIRST_B);
+
+  FLeadMs := 100;
+  FRecorder.HoldAfterBuffers(2);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held after two buffers', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+  AssertTrue('Ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('Reopened once', 2, FRecorder.OpenCount);
+
+  D      := FRecorder.Data;
+  StartB := FRecorder.Opens(1).DataStart;
+  { the device opens for the first time: silence, then the track from its
+    first frame, every sample as it is }
+  CheckSilence('Silence before the first track', D, 0, LEAD_A * 8);
+  CheckPattern('The first track behind it', D, 32, 16, LEAD_A, 0, FRAMES_A);
+  CheckSilence('Rest of the first track''s last buffer', D, Int64(LEAD_A + FRAMES_A) * 8, StartB);
+  { the device opens at another rate: silence again }
+  CheckSilence('Silence before the second track', D, StartB, StartB + LEAD_B * 8);
+  CheckPattern('The second track behind it', D, 32, 16, StartB div 8 + LEAD_B, FIRST_B, FRAMES_B);
+  CheckSilence('After the second track', D, StartB + Int64(LEAD_B + FRAMES_B) * 8, Length(D));
+  AssertTrue('Still bit-perfect', FThread.IsBitPerfect);
+  AssertEquals('Progress at the end', 1.0, FThread.Progress, 0.0001);
+  AssertTrue('The thread knows what the device played last', FThread.LastOutKey <> 0);
+end;
+
+procedure TTestPlayback.NoSilenceWhereTheDeviceGoesOn;
+const
+  FRAMES_A = 20000;
+  FRAMES_B = 24000;
+  FIRST_B  = 100000;
+var
+  D: TBytes;
+  Key: Int64;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES_A, 44100, 0);
+  WritePatternWav(FDir + 'b.wav', FRAMES_B, 44100, FIRST_B);
+
+  { a track that follows at the same rate: one stream, nothing between them }
+  FLeadMs := 100;
+  FRecorder.HoldAfterBuffers(3);
+  Play(FDir + 'a.wav');
+  AssertTrue('Held', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('Next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('Not reopened', 1, FRecorder.OpenCount);
+  D := FRecorder.Data;
+  CheckSilence('Silence at the very start', D, 0, 2 * FRAMES_44 * 8);
+  CheckPattern('The first track', D, 32, 16, 2 * FRAMES_44, 0, FRAMES_A);
+  CheckPattern('The second right behind it', D, 32, 16, 2 * FRAMES_44 + FRAMES_A, FIRST_B, FRAMES_B);
+  Key := FThread.LastOutKey;
+
+  { the device is opened again at the rate it played last: no silence }
+  Restart;
+  FLastOutKey := Key;
+  Play(FDir + 'a.wav');
+  AssertTrue('Second play ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  CheckPattern('The track from the first frame of the stream', D, 32, 16, 0, 0, FRAMES_A);
+
+  { and without the setting nothing is added anywhere }
+  Restart;
+  FLeadMs := 0;
+  FLastOutKey := 0;
+  Play(FDir + 'a.wav');
+  AssertTrue('Third play ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  CheckPattern('Switched off: the track from the first frame', D, 32, 16, 0, 0, FRAMES_A);
+end;
+
+procedure TTestPlayback.SeekContinuesAtTheTarget;const
   FRAMES = 88200;          // 2 s
   TARGET = FRAMES div 2;   // Seek(0.5)
 var
@@ -743,6 +840,62 @@ begin
   AssertTrue('an error of the driver''s own: taken for the format', WasapiOpenFailure(HRESULT($80004005)) = oorFormatUnsupported);
   AssertTrue('in use', WasapiOpenFailure(HRESULT($8889000A)) = oorInUse);
   AssertTrue('device gone', WasapiOpenFailure(HRESULT($88890004)) = oorLostWhileStarting);
+end;
+
+{ what follows a rate the device refused, from the rates it says it takes }
+procedure TTestPlayback.ARefusedRateIsJudgedByWhatTheDeviceTakes;
+var
+  Offer, All: TRateArray;
+  Known: Boolean;
+
+  function Rates(const A: array of Integer): TRateArray;
+  var
+    I: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, Length(A));
+    for I := 0 to High(A) do Result[I] := A[I];
+  end;
+
+begin
+  { every PCM rate of both families is asked for, ascending }
+  All := DeviceRateCandidates;
+  AssertEquals('ten rates', 10, Length(All));
+  AssertEquals('the first', 44100, All[0]);
+  AssertEquals('the second', 48000, All[1]);
+  AssertEquals('the last', 768000, All[9]);
+
+  { a device that takes nothing: no resample question }
+  AssertTrue('nothing taken', JudgeRefusedRate(48000, nil, True, Offer) = rrNothingTaken);
+
+  { a device that could not be asked: the family's other rates, as before }
+  AssertTrue('not asked: the question', JudgeRefusedRate(48000, nil, False, Offer) = rrAskResample);
+  AssertEquals('not asked: four rates', 4, Length(Offer));
+  AssertEquals('not asked: the first', 96000, Offer[0]);
+
+  { only the rates of the family that the device takes are offered }
+  AssertTrue('some taken: the question',
+    JudgeRefusedRate(192000, Rates([44100, 48000, 96000]), True, Offer) = rrAskResample);
+  AssertEquals('some taken: two rates', 2, Length(Offer));
+  AssertEquals('some taken: 48 kHz', 48000, Offer[0]);
+  AssertEquals('some taken: 96 kHz', 96000, Offer[1]);
+
+  { rates of the other family only: nothing to resample to }
+  AssertTrue('other family', JudgeRefusedRate(48000, Rates([44100]), True, Offer) = rrOtherRatesOnly);
+  AssertEquals('other family: no offer', 0, Length(Offer));
+
+  { the refused rate is never offered, also when the device names it }
+  AssertTrue('names the refused rate', JudgeRefusedRate(48000, Rates([48000]), True, Offer) = rrOtherRatesOnly);
+  AssertEquals('names the refused rate: no offer', 0, Length(Offer));
+
+  AssertEquals('44.1 kHz, 48 kHz', RateListText(Rates([44100, 48000])));
+  AssertEquals('44.1 kHz', RateListText(Rates([44100, 48000]), 48000));
+  AssertEquals('', RateListText(Rates([48000]), 48000));
+
+  { a device that is not there cannot be asked }
+  Offer := WasapiExclusiveRates('{no-such-device}', All, Known);
+  AssertFalse('no device: not known', Known);
+  AssertEquals('no device: no rates', 0, Length(Offer));
 end;
 
 procedure TTestPlayback.DeviceInUseIsTriedThreeMoreTimes;
@@ -1553,8 +1706,32 @@ begin
       Exit(K);
 end;
 
-procedure TTestPlaybackDsd.DopIsBitPerfectWithTheMarkers;
+procedure TTestPlaybackDsd.DsdSilenceComesBeforeDsdMusic;
 const
+  BYTES  = 40000;
+  FRAMES = BYTES div 2;
+  LEAD   = 2 * 8820;      // 100 ms in buffers of 50 ms at the DoP rate of DSD64
+var
+  D, Head: TBytes;
+begin
+  WriteTestDsf(FDir + 'a.dsf', BYTES);
+  FLeadMs := 100;
+  Play(FDir + 'a.dsf', True);
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertTrue('Opened as DoP', FRecorder.Opens(0).IsDoP);
+  D := FRecorder.Data;
+  AssertTrue('Silence and the track were played', Length(D) >= (LEAD + FRAMES) * 8);
+  { what comes first is the silence of DSD with its markers, not zeros: the
+    DAC stays in its DSD mode }
+  Head := Copy(D, 0, LEAD * 8);
+  CheckDopSilence('DSD silence before the music', Head, 32, 0);
+  { the music behind it, the markers going on in their turn }
+  CheckDop('The track behind the silence', D, 32, LEAD, 0, FRAMES);
+  AssertTrue('Bit-perfect', FThread.IsBitPerfect);
+end;
+
+procedure TTestPlaybackDsd.DopIsBitPerfectWithTheMarkers;const
   BYTES  = 40000;          // 9 DSF blocks and part of a 10th, per channel
   FRAMES = BYTES div 2;    // two DSD bytes per channel and DoP frame
 var

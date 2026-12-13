@@ -16,7 +16,7 @@ unit ALReaders;
 interface
 
 uses
-  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderAPE, ALReaderMP3, ALReaderAAC, ALReaderFLAC, ALReaderDSF,
+  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderAPE, ALReaderMP3, ALReaderAAC, ALReaderVorbis, ALReaderOpus, ALReaderFLAC, ALReaderDSF,
   AuResample,      // the built-in resampler
   ALAudioTypes;
 
@@ -163,6 +163,44 @@ type
     function GetDuration: double; override;
     function ReadData(B: Pointer; len: integer): integer; override;
     procedure Seek(Percent: double); override;
+  end;
+
+  // Ogg Opus (.opus, and .ogg / .oga that hold Opus); always 48 kHz
+  TOpusSource = class(TAudioSource)
+  private
+    FReader: TOpusReader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
+    function ChannelRoles: TChannelRoles; override;
+    function DamagedFrames: Integer;
+  end;
+
+  // Ogg Vorbis (.ogg, .oga)
+  TVorbisSource = class(TAudioSource)
+  private
+    FReader: TVorbisReader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
+    function ChannelRoles: TChannelRoles; override;
+    function DamagedFrames: Integer;
   end;
 
   TFlacSource = class(TAudioSource)
@@ -486,6 +524,10 @@ function DsdFileChannels(const AFileName: string): integer;
 // The frames or packets of ASource's file that were damaged and given as
 // silence so far (FLAC, Apple Lossless; 0 for every other source)
 function DamagedFramesOf(ASource: TAudioSource): Integer;
+{ What the channels of a Vorbis stream are, in the order the format stores
+  them (the centre between left and right); nil for one and two channels
+  and for a count the format gives no order for }
+function VorbisChannelRoles(AChannels: integer): TChannelRoles;
 // The mix a source chain makes of a file with more than two channels: its
 // channel count (0 = none), the bit depth of the file (1 for DSD) and what
 // the sum was scaled down by
@@ -777,8 +819,8 @@ begin
 end;
 
 { The frames or packets of ASource's file that were damaged and given as
-  silence so far (FLAC, Apple Lossless, Monkey's Audio; 0 for every other
-  source) }
+  silence so far (FLAC, Apple Lossless, Monkey's Audio, Ogg Vorbis and Opus; 0 for
+  every other source) }
 function DamagedFramesOf(ASource: TAudioSource): Integer;
 var
   L: TAudioSource;
@@ -790,7 +832,11 @@ begin
   L := ASource.FindLayer(TAlacSource);
   if L <> nil then Exit(TAlacSource(L).DamagedFrames);
   L := ASource.FindLayer(TApeSource);
-  if L <> nil then Result := TApeSource(L).DamagedFrames;
+  if L <> nil then Exit(TApeSource(L).DamagedFrames);
+  L := ASource.FindLayer(TVorbisSource);
+  if L <> nil then Exit(TVorbisSource(L).DamagedFrames);
+  L := ASource.FindLayer(TOpusSource);
+  if L <> nil then Result := TOpusSource(L).DamagedFrames;
 end;
 
 { TApeSource }
@@ -966,6 +1012,166 @@ end;
 procedure TMp3Source.Seek(Percent: double);
 begin
   FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+function VorbisChannelRoles(AChannels: integer): TChannelRoles;
+const
+  L3: array[0..2] of TChannelRole = (chLeft, chCentre, chRight);
+  L4: array[0..3] of TChannelRole = (chLeft, chRight, chSurroundLeft, chSurroundRight);
+  L5: array[0..4] of TChannelRole = (chLeft, chCentre, chRight, chSurroundLeft, chSurroundRight);
+  L6: array[0..5] of TChannelRole = (chLeft, chCentre, chRight, chSurroundLeft, chSurroundRight, chLfe);
+  L7: array[0..6] of TChannelRole = (chLeft, chCentre, chRight, chSurroundLeft, chSurroundRight, chRear, chLfe);
+  // 7.1: the sides, then the rears
+  L8: array[0..7] of TChannelRole = (chLeft, chCentre, chRight, chSurroundLeft, chSurroundRight,
+                                    chSurroundLeft, chSurroundRight, chLfe);
+
+  function Copied(const A: array of TChannelRole): TChannelRoles;
+  var
+    I: integer;
+  begin
+    Result := nil;
+    SetLength(Result, Length(A));
+    for I := 0 to High(A) do
+      Result[I] := A[I];
+  end;
+
+begin
+  case AChannels of
+    3: Result := Copied(L3);
+    4: Result := Copied(L4);
+    5: Result := Copied(L5);
+    6: Result := Copied(L6);
+    7: Result := Copied(L7);
+    8: Result := Copied(L8);
+  else
+    Result := nil;
+  end;
+end;
+
+{ TVorbisSource }
+
+constructor TVorbisSource.Create(const f: string);
+begin
+  inherited Create;
+  FReader  := TVorbisReader.Create(f);
+  FClipped := False;
+  if FReader.SampleRate > 0 then
+    FDuration := FReader.TotalFrames / FReader.SampleRate
+  else
+    FDuration := 0.0;
+end;
+
+destructor TVorbisSource.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TVorbisSource.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TVorbisSource.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TVorbisSource.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TVorbisSource.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TVorbisSource.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TVorbisSource.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TVorbisSource.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+function TVorbisSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
+end;
+
+function TVorbisSource.ChannelRoles: TChannelRoles;
+begin
+  Result := VorbisChannelRoles(FReader.Channels);
+end;
+
+{ TOpusSource }
+
+constructor TOpusSource.Create(const f: string);
+begin
+  inherited Create;
+  FReader  := TOpusReader.Create(f);
+  FClipped := False;
+  FDuration := FReader.TotalFrames / OPUS_RATE;
+end;
+
+destructor TOpusSource.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TOpusSource.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TOpusSource.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TOpusSource.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TOpusSource.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TOpusSource.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TOpusSource.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TOpusSource.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+function TOpusSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
+end;
+
+// the channels of an Opus file are in the order of Ogg Vorbis
+function TOpusSource.ChannelRoles: TChannelRoles;
+begin
+  Result := VorbisChannelRoles(FReader.Channels);
 end;
 
 { TAiffSource }

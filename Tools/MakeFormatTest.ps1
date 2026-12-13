@@ -17,8 +17,9 @@
 #  (AudioSim dsdtest: stereo at DSD64 .. DSD512, the layouts with more channels
 #  at DSD64). A new format: one more entry in $Formats.
 #
-#  Lossy formats (MP3, AAC) are made by ffmpeg too, from $Lossy: mono and
-#  stereo in every sample rate the format has, at two or three bit rates.
+#  Lossy formats (MP3, AAC, Ogg Vorbis, Opus) are made by ffmpeg too, from
+#  $Lossy: mono and stereo in every sample rate the format has, at two or three
+#  bit rates; Ogg Vorbis and Opus also in the layouts with more channels.
 #
 #  The folder Layouts holds WAV and AIFF files in the channel layouts beside
 #  the usual ones ($OddLayouts): there the file itself says what its channels
@@ -139,6 +140,31 @@ $Lossy = @(
      Groups = @(
        @{ Rates = 22050, 44100, 48000
           Variants = @( @{ Name = '128k'; Args = @('-b:a', '128k') } ) }
+     ) },
+  # Ogg Vorbis: every layout up to 7.1 at the two usual rates (MaxCh), mono
+  # and stereo at the others
+  @{ Name = 'Ogg Vorbis'; Ext = 'ogg'; Codec = @('-c:a', 'libvorbis')
+     Groups = @(
+       @{ Rates = 44100, 48000; MaxCh = 8
+          Variants = @( @{ Name = 'q0'; Args = @('-q:a', '0') }, @{ Name = 'q5'; Args = @('-q:a', '5') },
+                        @{ Name = 'q10'; Args = @('-q:a', '10') } ) },
+       @{ Rates = 8000, 11025, 16000, 22050, 32000, 96000, 192000
+          Variants = @( @{ Name = 'q5'; Args = @('-q:a', '5') } ) }
+     ) },
+  # Opus: the encoder takes five rates and every file plays at 48 kHz. Every
+  # layout up to 7.1 with the music codec; mono and stereo also at speech
+  # settings, which bring in the speech codec and the two together
+  @{ Name = 'Opus'; Ext = 'opus'; Codec = @('-c:a', 'libopus')
+     Groups = @(
+       @{ Rates = @(48000); MaxCh = 8
+          Variants = @( @{ Name = '64k'; Args = @('-b:a', '64k') }, @{ Name = '160k'; Args = @('-b:a', '160k') },
+                        @{ Name = '256k'; Args = @('-b:a', '256k') } ) },
+       @{ Rates = @(48000)
+          Variants = @( @{ Name = 'speech 12k'; Args = @('-application', 'voip', '-b:a', '12k') },
+                        @{ Name = 'speech 32k'; Args = @('-application', 'voip', '-b:a', '32k') } ) },
+       @{ Rates = 8000, 12000, 16000, 24000
+          Variants = @( @{ Name = '48k'; Args = @('-b:a', '48k') },
+                        @{ Name = 'speech 16k'; Args = @('-application', 'voip', '-b:a', '16k') } ) }
      ) }
 )
 
@@ -198,11 +224,17 @@ foreach ($fmt in $Formats) {
 
 foreach ($fmt in $Lossy) {
   if (($Only -ne '') -and ($fmt.Name -ne $Only)) { continue }
-  foreach ($lay in ($Layouts | Where-Object { $_.Freq.Count -le 2 })) {
+  $fmtMax = 2
+  foreach ($grp in $fmt.Groups) { if ($grp.MaxCh -gt $fmtMax) { $fmtMax = $grp.MaxCh } }
+  foreach ($lay in ($Layouts | Where-Object { $_.Freq.Count -le $fmtMax })) {
     $dir = Join-Path $Out (Join-Path $fmt.Name $lay.Name)
     New-Item -ItemType Directory -Force $dir | Out-Null
     $track = 0
     foreach ($grp in $fmt.Groups) {
+      # a group without MaxCh is made for mono and stereo only
+      $grpMax = 2
+      if ($grp.MaxCh -gt 2) { $grpMax = $grp.MaxCh }
+      if ($lay.Freq.Count -gt $grpMax) { continue }
       foreach ($rate in ($grp.Rates | Sort-Object)) {
         foreach ($var in $grp.Variants) {
           $track++

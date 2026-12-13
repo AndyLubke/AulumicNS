@@ -70,12 +70,17 @@ type
     procedure MoreThanAnAiffHoldsIsRefused;
     procedure TheRateOfAnAiffHeader;
     procedure ATrackOfACueSheetIsItsPartOfTheFile;
+    procedure AVorbisFileBecomesALosslessFileOfItsSamples;
+    procedure AnOpusFileBecomesALosslessFileOfItsSamples;
   end;
 
 implementation
 
 uses
-  AuAudioTypes, ALReaders, ALSourceFactory, ALCueSheet;
+  base64, AuAudioTypes, ALReaders, ALSourceFactory, ALCueSheet;
+
+{$I ..\..\Tests\VorbisFixtures.inc}
+{$I ..\..\Tests\OpusFixtures.inc}
 
 {$push}{$R-}{$Q-}
 function NextSeed(ASeed: Cardinal): Cardinal;
@@ -744,6 +749,76 @@ begin
     Decode('out.aiff', R, C, B);
     AssertEquals(RATES[I], R);
   end;
+end;
+
+{ An Ogg Vorbis file is a source as every other: the new file holds the
+  samples its decoder hands out, at 24 bit }
+procedure TTestConvert.AVorbisFileBecomesALosslessFileOfItsSamples;
+var
+  S: RawByteString;
+  F: TFileStream;
+  A, B: TByteArray;
+  Rate, Channels, Bits: Integer;
+begin
+  S := DecodeStringBase64(VORBIS_A_B64);
+  F := TFileStream.Create(FDir + 'in.ogg', fmCreate);
+  try
+    F.WriteBuffer(S[1], Length(S));
+  finally
+    F.Free;
+  end;
+  A := Decode('in.ogg', Rate, Channels, Bits);
+  AssertEquals(VORBIS_A_FRAMES * 6, Length(A));
+  AssertEquals(24, Bits);
+
+  FOpt.Target := ctWav;
+  AssertTrue(FRes.Message, Convert('in.ogg', 'out.wav'));
+  B := Decode('out.wav', Rate, Channels, Bits);
+  AssertEquals(44100, Rate);
+  AssertEquals(2, Channels);
+  AssertEquals(24, Bits);
+  AssertSame('WAV', A, B);
+
+  FOpt.Target := ctFlac;
+  AssertTrue(FRes.Message, Convert('in.ogg', 'out.flac'));
+  B := Decode('out.flac', Rate, Channels, Bits);
+  AssertEquals(24, Bits);
+  AssertSame('FLAC', A, B);
+  AssertEquals('Nothing else is left', 0, Leftovers);
+end;
+
+procedure TTestConvert.AnOpusFileBecomesALosslessFileOfItsSamples;
+var
+  S: RawByteString;
+  F: TFileStream;
+  A, B: TByteArray;
+  Rate, Channels, Bits: Integer;
+begin
+  S := DecodeStringBase64(OPUS_A_B64);
+  F := TFileStream.Create(FDir + 'in.opus', fmCreate);
+  try
+    F.WriteBuffer(S[1], Length(S));
+  finally
+    F.Free;
+  end;
+  A := Decode('in.opus', Rate, Channels, Bits);
+  AssertEquals('0.3 s at 48 kHz', 14400 * 6, Length(A));
+  AssertEquals(24, Bits);
+
+  FOpt.Target := ctWav;
+  AssertTrue(FRes.Message, Convert('in.opus', 'out.wav'));
+  B := Decode('out.wav', Rate, Channels, Bits);
+  AssertEquals(48000, Rate);
+  AssertEquals(2, Channels);
+  AssertEquals(24, Bits);
+  AssertSame('WAV', A, B);
+
+  FOpt.Target := ctFlac;
+  AssertTrue(FRes.Message, Convert('in.opus', 'out.flac'));
+  B := Decode('out.flac', Rate, Channels, Bits);
+  AssertEquals(24, Bits);
+  AssertSame('FLAC', A, B);
+  AssertEquals('Nothing else is left', 0, Leftovers);
 end;
 
 procedure TTestConvert.ATrackOfACueSheetIsItsPartOfTheFile;

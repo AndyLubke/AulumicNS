@@ -5,7 +5,8 @@
 
   The Tab key goes through a window as the window reads. A message box builds
   its buttons from the right edge, the help window builds its bottom line
-  first: both set the order themselves.
+  first: both set the order themselves. A window with a help topic has the
+  "?" button in its title bar.
   =============================================================================}
 unit TestTabOrder;
 
@@ -15,7 +16,8 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, fpcunit, testregistry,
-  AuControls, AuLists, AuForms, AuHelp, AuFolderPicker;
+  AuControls, AuLists, AuForms, AuHelp, AuFolderPicker, AuIcons, AuReplayGainForm,
+  AuArtistInfo, AuFormatBoxes;
 
 type
   TTestTabOrder = class(TTestCase)
@@ -25,6 +27,13 @@ type
     procedure AMessageBoxGoesFromLeftToRight;
     procedure TheHelpEndsAtItsBottomLine;
     procedure TheFolderDialogGoesFromTheTopLeft;
+  end;
+
+  TTestHelpButton = class(TTestCase)
+  published
+    procedure AWindowWithATopicGetsTheButtonOnce;
+    procedure AWindowWithoutATopicGetsNone;
+    procedure TheDialogsWithATopicHaveIt;
   end;
 
 implementation
@@ -133,7 +142,81 @@ begin
   end;
 end;
 
+procedure TTestHelpButton.AWindowWithATopicGetsTheButtonOnce;
+var
+  F: TAuForm;
+begin
+  F := TAuForm.CreateAu(nil, 'Test', 400, 300);
+  try
+    { the keyword is set after the window was made, as the dialogs do }
+    F.HelpKeyword := 'Properties';
+    AssertFalse('not before it is shown', F.HasHelpButton);
+    F.AddHelpButton;
+    F.AddHelpButton;
+    AssertTrue(F.HasHelpButton);
+    { one button only: the next one added is the second }
+    AssertEquals('one own button', 1, F.TitleBar.AddButton(icInfo, 'x', nil));
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TTestHelpButton.AWindowWithoutATopicGetsNone;
+var
+  F: TAuForm;
+begin
+  F := TAuForm.CreateAu(nil, 'Test', 400, 300);
+  try
+    F.AddHelpButton;
+    AssertFalse(F.HasHelpButton);
+    AssertEquals('no own button', 0, F.TitleBar.AddButton(icInfo, 'x', nil));
+  finally
+    F.Free;
+  end;
+  { the help window has no topic of its own }
+  F := CreateHelpForm(nil, '');
+  try
+    F.AddHelpButton;
+    AssertFalse('the help window', F.HasHelpButton);
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TTestHelpButton.TheDialogsWithATopicHaveIt;
+var
+  F: TAuForm;
+  H, T: TFormatBoxes;
+  Png: string;
+begin
+  Png := IncludeTrailingPathDelimiter(GetTempDir) + 'AulumicNS_helpbutton.png';
+  F := CreateReplayGainDemo(nil, False);
+  try
+    { a picture of the window shows it, as a shown window does }
+    F.SaveImage(Png);
+    AssertTrue('ReplayGain scanner', F.HasHelpButton);
+  finally
+    F.Free;
+    DeleteFile(Png);
+  end;
+  F := CreateArtistInfoDemo(nil, 'Artist', 'Text', '', False);
+  try
+    F.AddHelpButton;
+    AssertTrue('Artist Info', F.HasHelpButton);
+  finally
+    F.Free;
+  end;
+  F := CreateFormatsForm(nil, 'List', '', '', '', '', True, True, H, T);
+  try
+    F.AddHelpButton;
+    AssertTrue('Formats', F.HasHelpButton);
+  finally
+    F.Free;
+  end;
+end;
+
 initialization
   RegisterTest(TTestTabOrder);
+  RegisterTest(TTestHelpButton);
 
 end.

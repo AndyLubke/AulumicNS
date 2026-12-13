@@ -86,7 +86,7 @@ const
 implementation
 
 uses
-  uAppConsts, uAppStrings, uSettingsManager, ALReaders, AuAudioTypes, uSignalText, ALPcmToDsdSource;
+  uAppConsts, uAppStrings, uSettingsManager, ALReaders, ALReaderOpus, AuAudioTypes, uSignalText, ALPcmToDsdSource;
 
 type
   { TSignalPathPopup }
@@ -340,6 +340,11 @@ begin
   else if E = '.ape' then Result := 'APE'
   else if E = '.mp3' then Result := 'MP3'
   else if E = '.aac' then Result := 'AAC'
+  else if (E = '.ogg') or (E = '.oga') or (E = '.opus') then
+  begin
+    // the content decides, not the name
+    if OggHoldsOpus(APath) then Result := 'Opus' else Result := 'Vorbis';
+  end
   else if E = '.dsf' then Result := 'DSF'
   else if E = '.dff' then Result := 'DFF'
   else Result := UpperCase(Copy(E, 2, 8));
@@ -420,12 +425,12 @@ begin
     lossless one has a bit depth }
   Codec := CodecOf(AFilePath);
   if (Codec = 'ALAC') and (AMeta.BitDepth = 0) then Codec := 'AAC';
-  Lossy := (Codec = 'MP3') or (Codec = 'AAC');
+  Lossy := (Codec = 'MP3') or (Codec = 'AAC') or (Codec = 'Vorbis') or (Codec = 'Opus');
   { source }
   if AInfo.IsDsd then
     Src := Format('%s  ·  %s  ·  1 bit  ·  %s MHz', [Codec, DsdName(AMeta.SampleRate),
       FormatFloat('0.0###', AMeta.SampleRate / 1000000, DefaultFormatSettings)])
-  else if AInfo.DownmixFrom > 0 then
+  else if (AInfo.DownmixFrom > 0) and not Lossy then
     Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.DownmixBits, RateText(AInfo.InRate)])
   else if Lossy then
   begin

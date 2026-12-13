@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Controls, IniFiles,
-  ALAudioTypes, AuTheme, AuIcons, AuControls, ACConvert, ACJobs, ACFlacWriter;
+  ALAudioTypes, AuTheme, AuIcons, AuControls, ALDecApe, ACConvert, ACJobs, ACFlacWriter;
 
 type
   { TConvertSettingsPane }
@@ -30,8 +30,8 @@ type
     FScroll: TAuScrollBox;
     FFoot: TAuPanel;
     FTabs, FFormat: TAuSegmented;
-    FFormatLabel, FRateLabel, FBitsLabel, FLevelLabel, FDsdLabel, FPlaceLabel, FFolderText: TAuLabel;
-    FRate, FBits, FLevel, FDsd, FPlace: TAuCombo;
+    FFormatLabel, FRateLabel, FBitsLabel, FLevelLabel, FApeLabel, FDsdLabel, FPlaceLabel, FFolderText, FSubLabel: TAuLabel;
+    FRate, FBits, FLevel, FApe, FDsd, FPlace: TAuCombo;
     FSubName: TAuEdit;
     FChoose, FStart: TAuButton;
     FClip, FTags, FStereo: TAuSwitch;
@@ -63,9 +63,9 @@ type
     procedure LoadFrom(AIni: TCustomIniFile);
     procedure SaveTo(AIni: TCustomIniFile);
     { for pictures of the window: a format (0 FLAC .. 3 DSF), the Options tab
-      or the Format tab, and '' or a folder for "In one folder" }
+      or the Format tab, and '' or a folder for "All in one folder" }
     procedure ShowAs(AFormat: Integer; AOptions: Boolean; const AFolder: string);
-    { asks for the folder of "In one folder"; False when none was chosen }
+    { asks for the folder of "All in one folder"; False when none was chosen }
     function ChooseFolder: Boolean;
     { the height the longer tab needs, with the Start button (unscaled) }
     function NeededHeight: Integer;
@@ -79,10 +79,10 @@ type
   end;
 
 const
-  { the rates the boxes offer, after "As the file" }
+  { the rates the boxes offer, after "Same as original file" }
   PANE_RATES: array[0..7] of Integer = (44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000);
   PANE_DSD: array[0..3] of Integer = (64, 128, 256, 512);
-  { the choices of "Save to", as they are stored }
+  { the choices of "Save the new files", as they are stored }
   PLACE_BESIDE = 0;
   PLACE_FOLDER = 1;
   PLACE_SUB = 2;
@@ -105,7 +105,10 @@ const
   SCROLL_ROOM = 12;
   TAB_FORMAT = 0;
   TAB_OPTIONS = 1;
-  FORMATS: array[0..3] of TConvertTarget = (ctFlac, ctWav, ctAiff, ctDsf);
+  { stored by position: a new format goes at the end }
+  FORMATS: array[0..4] of TConvertTarget = (ctFlac, ctWav, ctAiff, ctDsf, ctApe);
+  APE_LEVELS: array[0..3] of Integer = (APE_LEVEL_FAST, APE_LEVEL_NORMAL, APE_LEVEL_HIGH, APE_LEVEL_EXTRA_HIGH);
+  APE_STANDARD = 1;
   DSD_GAINS: array[0..2] of Integer = (0, 3, 6);
 
 function RateText(ARate: Integer): string;
@@ -158,28 +161,32 @@ begin
   FFormatLabel := NewLabel('Convert to');
   FFormat := TAuSegmented.Create(Self);
   FFormat.Parent := FScroll.Content;
-  FFormat.SetItems(['FLAC', 'WAV', 'AIFF', 'DSF']);
+  FFormat.SetItems(['FLAC', 'WAV', 'AIFF', 'DSF', 'APE']);
   FFormat.ItemIndex := 0;
   FFormat.OnChange := @FormatChanged;
 
   Items := nil;
   SetLength(Items, Length(PANE_RATES) + 1);
-  Items[0] := 'As the file';
+  Items[0] := 'Same as original file';
   for I := 0 to High(PANE_RATES) do Items[I + 1] := RateText(PANE_RATES[I]);
   FRateLabel := NewLabel('Sample rate');
   FRate := NewCombo(Items);
   FBitsLabel := NewLabel('Bit depth');
-  FBits := NewCombo(['As the file']);
-  FLevelLabel := NewLabel('Compression');
+  FBits := NewCombo(['Same as original file']);
+  FLevelLabel := NewLabel('FLAC compression');
   FLevel := NewCombo(['0 (fastest)', '1', '2', '3', '4', '5 (standard)', '6', '7', '8 (smallest)']);
   FLevel.ItemIndex := FLAC_LEVEL_DEFAULT;
   FLevel.Hint := 'Only the size and the time change; the sound is the same at every level.';
+  FApeLabel := NewLabel('APE compression');
+  FApe := NewCombo(['Fast', 'Normal (standard)', 'High', 'Extra high (smallest)']);
+  FApe.ItemIndex := APE_STANDARD;
+  FApe.Hint := 'Only the size and the time change; the sound is the same at every level.';
   FDsdLabel := NewLabel('DSD rate');
-  FDsd := NewCombo(['As the file (else DSD64)', 'DSD64', 'DSD128', 'DSD256', 'DSD512']);
+  FDsd := NewCombo(['Same as original file (PCM: DSD64)', 'DSD64', 'DSD128', 'DSD256', 'DSD512']);
 
-  FPlaceLabel := NewLabel('Save to');
+  FPlaceLabel := NewLabel('Save the new files');
   { stored by position: a new choice goes at the end }
-  FPlace := NewCombo(['Beside each file', 'In one folder', 'In a sub folder beside each file']);
+  FPlace := NewCombo(['In the same folder as the original', 'All in one folder', 'In a sub folder next to the original']);
   FPlace.OnChange := @PlaceChanged;
   FFolderText := NewLabel('');
   FFolderText.TextRole := crTextDim;
@@ -190,11 +197,12 @@ begin
   FChoose.Hint := 'Choose the folder for the new files. Sub folders of the files are kept below it.';
   FChoose.ShowHint := True;
   FChoose.OnClick := @ChooseClick;
+  FSubLabel := NewLabel('Name of the sub folder');
   FSubName := TAuEdit.Create(Self);
   FSubName.Parent := FScroll.Content;
   FSubName.Text := DEFAULT_SUB_FOLDER;
   FSubName.Placeholder := DEFAULT_SUB_FOLDER;
-  FSubName.Hint := 'The name of the sub folder that is made in the folder of each file.';
+  FSubName.Hint := 'The sub folder is made in the folder of each original file.';
   FSubName.ShowHint := True;
   FSubName.OnChange := @Changed;
 
@@ -206,9 +214,9 @@ begin
   FStereo.Hint := 'Off: files with more than two channels keep them where nothing is resampled.';
   FDsdGainLabel := NewLabel('Level of DSD files as PCM');
   FDsdGain := NewCombo(['0 dB', '+3 dB', '+6 dB (usual)']);
-  FExistsLabel := NewLabel('When the new file is there');
-  FExists := NewCombo(['Leave it', 'Replace it', 'Give the new one a number']);
-  FExists.Hint := 'A file of the list is never replaced: a new file that would take its name gets a number.';
+  FExistsLabel := NewLabel('If a file with the new name exists');
+  FExists := NewCombo(['Skip this file', 'Replace the existing file', 'Add a number to the new name']);
+  FExists.Hint := 'The original files are never replaced: a new file that would take an original''s name gets a number.';
   FQualityLabel := NewLabel('Resampler quality');
   FQuality := NewCombo(['Ultra high (32-bit precision)', 'Very high (28-bit precision)', 'High (24-bit precision)',
     'Medium (20-bit precision)', 'Standard (16-bit precision)']);
@@ -264,22 +272,25 @@ begin
   Result := FORMATS[EnsureRange(FFormat.ItemIndex, 0, High(FORMATS))];
 end;
 
-{ FLAC holds 16 or 24 bits; WAV and AIFF also 32 }
+{ FLAC and APE hold 16 or 24 bits; WAV and AIFF also 32 }
 procedure TConvertSettingsPane.FillBits;
 var
   Was: Integer;
 begin
   Was := FBits.ItemIndex;
   FBits.Items.Clear;
-  if Target = ctFlac then
+  if Target in [ctFlac, ctApe] then
   begin
-    FBits.Items.Add('As the file (16 or 24)');
+    FBits.Items.Add('Same as original file');
     FBits.Items.Add('16 bit');
     FBits.Items.Add('24 bit');
+    if Target = ctFlac then FBits.Hint := 'FLAC holds 16 or 24 bit: a 32-bit file becomes 24 bit.'
+    else FBits.Hint := 'APE holds 16 or 24 bit here: a 32-bit file becomes 24 bit.';
   end
   else
   begin
-    FBits.Items.Add('As the file');
+    FBits.Hint := '';
+    FBits.Items.Add('Same as original file');
     FBits.Items.Add('16 bit');
     FBits.Items.Add('24 bit');
     FBits.Items.Add('32 bit');
@@ -438,6 +449,7 @@ begin
   Pair(FRateLabel, FRate, Fmt and Pcm);
   Pair(FBitsLabel, FBits, Fmt and Pcm);
   Pair(FLevelLabel, FLevel, Fmt and (Target = ctFlac));
+  Pair(FApeLabel, FApe, Fmt and (Target = ctApe));
   Pair(FDsdLabel, FDsd, Fmt and not Pcm);
 
   FPlaceLabel.Visible := Fmt;
@@ -453,7 +465,9 @@ begin
     FChoose.SetBounds(X + W - BW, Y, BW, S(BOX_H));
     Inc(Y, S(BOX_H) + S(ROW_GAP));
   end;
+  FSubLabel.Visible := InSub;
   FSubName.Visible := InSub;
+  Put(FSubLabel, LABEL_H, 2);
   Put(FSubName, BOX_H, ROW_GAP);
 
   Single(FClip, Opt, GAP + 2);
@@ -505,6 +519,7 @@ begin
     3: O.Bits := 32;
   end;
   O.FlacLevel := EnsureRange(FLevel.ItemIndex, 0, 8);
+  O.ApeLevel := APE_LEVELS[EnsureRange(FApe.ItemIndex, 0, High(APE_LEVELS))];
   O.DsdRate := 0;
   if FDsd.ItemIndex > 0 then O.DsdRate := PANE_DSD[FDsd.ItemIndex - 1];
   O.PreventClipping := FClip.Checked;
@@ -556,6 +571,7 @@ begin
   Pick(FRate, 'Rate', 0);
   Pick(FBits, 'Bits', 0);
   Pick(FLevel, 'FlacLevel', FLAC_LEVEL_DEFAULT);
+  Pick(FApe, 'ApeLevel', APE_STANDARD);
   Pick(FDsd, 'DsdRate', 0);
   Folder := AIni.ReadString(SEC, 'Folder', '');
   Pick(FPlace, 'Place', PLACE_BESIDE);
@@ -580,6 +596,7 @@ begin
   AIni.WriteInteger(SEC, 'Rate', FRate.ItemIndex);
   AIni.WriteInteger(SEC, 'Bits', FBits.ItemIndex);
   AIni.WriteInteger(SEC, 'FlacLevel', FLevel.ItemIndex);
+  AIni.WriteInteger(SEC, 'ApeLevel', FApe.ItemIndex);
   AIni.WriteInteger(SEC, 'DsdRate', FDsd.ItemIndex);
   AIni.WriteInteger(SEC, 'Place', FPlace.ItemIndex);
   AIni.WriteString(SEC, 'Folder', FFolder);

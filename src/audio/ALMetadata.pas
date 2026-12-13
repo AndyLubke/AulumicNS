@@ -607,7 +607,7 @@ begin
       // a lossy file has a bit rate in place of a bit depth
       LowExt := LowerCase(ExtractFileExt(FileName));
       if (MediaProps.BitDepth = 0) and (MediaProps.BitRate > 0) and
-         ((LowExt = '.mp3') or (LowExt = '.aac') or (LowExt = '.m4a')) then
+         ((LowExt = '.mp3') or (LowExt = '.aac') or (LowExt = '.m4a') or (LowExt = '.ogg') or (LowExt = '.oga') or (LowExt = '.opus')) then
         Result.BitrateKbps := MediaProps.BitRate;
       Result.Channels    := MediaProps.Channels;
 

@@ -23,7 +23,7 @@ unit ALOutputWasapi;
 interface
 
 uses
-  Windows, ActiveX, ComObj, ALWasapiApi, ALAudioOutput;
+  Windows, ActiveX, ComObj, ALWasapiApi, ALAudioOutput, uAudioUtils;
 
 type
   { TWasapiOutput }
@@ -77,6 +77,14 @@ function WasapiOpenFailure(AError: HRESULT): TOutputOpenResult;
   nearest unit, once (0 for a rate of 0). }
 function AlignedBufferDuration(AFrames, ARate: Cardinal): Int64;
 
+{ The rates of ACandidates the device takes as an exclusive-mode stereo PCM
+  stream, in any of the sample layouts Open tries. No stream is opened: the
+  device is only asked. AKnown False: the device could not be asked (not
+  there, not active), and the result is empty. ADeviceId '': the default
+  device. }
+function WasapiExclusiveRates(const ADeviceId: string; const ACandidates: TRateArray;
+  out AKnown: Boolean): TRateArray;
+
 implementation
 
 uses
@@ -112,6 +120,75 @@ begin
   if ARate = 0 then
     Exit(0);
   Result := Trunc((10000000.0 * AFrames / ARate) + 0.5);
+end;
+
+function WasapiExclusiveRates(const ADeviceId: string; const ACandidates: TRateArray;
+  out AKnown: Boolean): TRateArray;
+const
+  BITS : array[0..3] of Word = (32, 32, 24, 16);  // container
+  VALID: array[0..3] of Word = (32, 24, 24, 16);
+var
+  EnumObj : IMMDeviceEnumerator;
+  Dev     : IMMDevice;
+  AC      : IAudioClient;
+  WideId  : UnicodeString;
+  Wfx     : WAVEFORMATEXTENSIBLE;
+  Closest : PWAVEFORMATEX;
+  HR      : HRESULT;
+  State   : DWORD;
+  I, D    : Integer;
+begin
+  Result := nil;
+  AKnown := False;
+  EnumObj := nil;
+  Dev := nil;
+  AC := nil;
+  State := 0;
+  HR := CoCreateInstance(CLSID_MMDeviceEnumerator, nil, CLSCTX_ALL, IID_IMMDeviceEnumerator, EnumObj);
+  if Failed(HR) or (not Assigned(EnumObj)) then Exit;
+  if ADeviceId <> '' then
+  begin
+    WideId := UTF8Decode(ADeviceId);
+    HR := EnumObj.GetDevice(PWideChar(WideId), Dev);
+  end
+  else
+    HR := EnumObj.GetDefaultAudioEndpoint(0, 0, Dev);
+  if Failed(HR) or (not Assigned(Dev)) or Failed(Dev.GetState(State)) or
+     (State <> DEVICE_STATE_ACTIVE) then Exit;
+  HR := Dev.Activate(IID_IAudioClient, CLSCTX_ALL, nil, IUnknown(AC));
+  if Failed(HR) or (not Assigned(AC)) then Exit;
+
+  AKnown := True;
+  for I := 0 to High(ACandidates) do
+    for D := 0 to High(BITS) do
+    begin
+      Wfx := Default(WAVEFORMATEXTENSIBLE);
+      Wfx.Format.wFormatTag      := WAVE_FORMAT_EXTENSIBLE;
+      Wfx.Format.nChannels       := 2;
+      Wfx.Format.nSamplesPerSec  := ACandidates[I];
+      Wfx.Format.wBitsPerSample  := BITS[D];
+      Wfx.wValidBitsPerSample    := VALID[D];
+      Wfx.Format.nBlockAlign     := (2 * BITS[D]) div 8;
+      Wfx.Format.nAvgBytesPerSec := Wfx.Format.nSamplesPerSec * Wfx.Format.nBlockAlign;
+      Wfx.Format.cbSize          := 22;
+      Wfx.dwChannelMask          := 3;
+      Wfx.SubFormat              := KSDATAFORMAT_SUBTYPE_PCM;
+      Closest := nil;
+      HR := AC.IsFormatSupported(SHAREMODE_EXCLUSIVE, @Wfx.Format, Closest);
+      if Closest <> nil then CoTaskMemFree(Closest);
+      // the device went away while it was asked: nothing is known of it
+      if (HR = AUDCLNT_E_DEVICE_INVALIDATED) or (HR = AUDCLNT_E_RESOURCES_INVALIDATED) then
+      begin
+        AKnown := False;
+        Exit(nil);
+      end;
+      if HR = S_OK then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := ACandidates[I];
+        Break;
+      end;
+    end;
 end;
 
 function TWasapiOutput.Open(const ADeviceId: string; ARate: Cardinal; AChannels: Word;
@@ -252,6 +329,15 @@ begin
     begin
       AError := HR;
       Exit(oorLostWhileChecking);
+    end;
+
+    // The device allows no exclusive stream at all: said as that, not as a
+    // rate it does not take
+    if (HR = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) or (HR = E_ACCESSDENIED) then
+    begin
+      AError     := HR;
+      AErrorText := GetWasapiErrorString(HR);
+      Exit(WasapiOpenFailure(HR));
     end;
 
     if HR = S_OK then

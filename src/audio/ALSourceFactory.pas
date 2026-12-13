@@ -22,7 +22,7 @@ unit ALSourceFactory;
 interface
 
 uses
-  ALReaders, ALAudioTypes;
+  ALReaders, ALReaderOpus, ALAudioTypes;
 
 const
   // Above every rate a source can have (DSD1024 as DoP is 2.8 MHz)
@@ -88,6 +88,14 @@ type
     // for about 0.7 s after native DSD over ASIO) and for a refused format.
     // 0 = a missing device or a refused format is reported at once.
     SettleMs          : integer;
+    // > 0 = so much silence before the music whenever the device was opened
+    // at another rate or mode than it played last: a DAC that needs a moment
+    // to lock onto a new rate would not play the first note. The silence is
+    // sent in whole device buffers, in the stream's own format.
+    LeadSilenceMs     : integer;
+    // What the device played last on this engine (OutputKey; 0 = nothing
+    // yet, or another device)
+    LastOutKey        : Int64;
 
     FToneState        : TToneState;
 
@@ -138,6 +146,10 @@ type
 
 // The output sample rate of a track: its entry in RateMaps, else
 // TargetSampleRate (0 = the input rate)
+// The rate and mode a device runs at as one number (never 0): what
+// TPlayThreadConfig.LastOutKey holds. ARate: the rate of the stream that is
+// opened; ADsd: it carries DSD.
+function  OutputKey(ARate: Cardinal; ADsd: Boolean): Int64;
 function  CalcTargetRate(const ACfg: TPlayThreadConfig; AInputRate: integer): integer;
 // The DSD rate a PCM file of AInputRate is converted to (a multiple of
 // 44.1 kHz; 0 = it stays PCM): PcmToDsd48 for the multiples of 48 kHz,
@@ -209,6 +221,12 @@ uses
 // playback I/O worker (PrepareNextSource). The TPlayThread methods
 // CalculateRGFactor, CalculateReplayGainForFile and CreateSource call these.
 // =============================================================================
+
+function OutputKey(ARate: Cardinal; ADsd: Boolean): Int64;
+begin
+  Result := Int64(ARate) or (Int64(1) shl 40);
+  if ADsd then Result := Result or (Int64(1) shl 41);
+end;
 
 function CalcTargetRate(const ACfg: TPlayThreadConfig; AInputRate: integer): integer;
 var
@@ -429,6 +447,14 @@ begin
     Result := TApeSource.Create(Filename)
   else if IsMp3File(Filename) then
     Result := TMp3Source.Create(Filename)
+  else if IsOggFile(Filename) then
+  begin
+    // an Ogg file holds Vorbis or Opus, whatever its name ends with
+    if OggHoldsOpus(Filename) then
+      Result := TOpusSource.Create(Filename)
+    else
+      Result := TVorbisSource.Create(Filename);
+  end
   else
     Result := nil;
 end;

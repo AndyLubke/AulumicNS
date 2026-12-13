@@ -51,6 +51,11 @@ type
     procedure ACueFileIsListedAsTheMusicItNames;
     procedure ANameForTheNewFile;
     procedure AFileThatReadsOtherwiseIsNoticed;
+    procedure AVorbisCommentGoesIntoAnApeFile;
+    procedure AnId3TagGoesIntoAnApeFile;
+    procedure TheTagsOfAnApeFileGoIntoOtherFiles;
+    procedure ATrackOfACueSheetBecomesAnApeFile;
+    procedure ManyFieldsGoIntoAnApeFile;
   end;
 
 implementation
@@ -691,7 +696,182 @@ begin
   AssertFalse('no tags at all', TagsAsExpected(FDir + 'plain.wav', Tags, What));
 end;
 
+procedure TTestTags.AVorbisCommentGoesIntoAnApeFile;
+var
+  All: string;
+  R: TTagReader;
+  F: TFileStream;
+  Foot: array[0..31] of Byte;
+begin
+  MakeTaggedFlac('in.flac');
+  AssertTrue(FRes.Message, Convert('in.flac', 'out.ape', ctApe));
+  AssertTrue('tags copied', FRes.TagsCopied);
+  AssertEquals('nothing left out', '', FRes.TagNote);
+  CheckUsualFields('out.ape', 'APE');
+  All := FieldsOf('out.ape');
+  AssertTrue('a field of another program: ' + All, Pos('MUSICBRAINZ_ALBUMID: ' + UpperCase(MB_ID), All) > 0);
+  AssertTrue('the track total behind the number', Pos('TRACKNUMBER: 3/12', All) > 0);
+  AssertTrue('and not as a field of its own', Pos('TRACKTOTAL', All) = 0);
+  AssertTrue('the lyrics', Pos('LYRICS: LA LA LA', All) > 0);
+  AssertTrue('ReplayGain: the level is the same', Pos('REPLAYGAIN_TRACK_GAIN: -6.50 DB', All) > 0);
+  AssertTrue('the old encoder is not named', Pos('SOME ENCODER', All) = 0);
+  R := GetFileTagsObject(FDir + 'out.ape');
+  try
+    AssertFalse('read to its end', R.LoadFailed or (R.Tags as TVorbisTags).ReadIncomplete);
+    AssertEquals('one picture', 1, R.Tags.ImageCount);
+    AssertEquals('its kind', 3, R.Tags.Images[0].PictureType);
+    AssertEquals('its format', 'image/png', R.Tags.Images[0].MIMEType);
+  finally
+    R.Free;
+  end;
+  { the file ends with the foot of an APE tag of the second version }
+  F := TFileStream.Create(FDir + 'out.ape', fmOpenRead or fmShareDenyNone);
+  try
+    F.Position := F.Size - 32;
+    F.ReadBuffer(Foot, 32);
+  finally
+    F.Free;
+  end;
+  AssertTrue('the foot', CompareMem(@Foot[0], @'APETAGEX'[1], 8));
+  AssertEquals('version', 2000, PCardinal(@Foot[8])^);
+  { the level changes on the way into DSD and back: no ReplayGain values then }
+  AssertTrue(FRes.Message, Convert('in.flac', 'between.dsf', ctDsf));
+  AssertTrue(FRes.Message, Convert('between.dsf', 'back.ape', ctApe));
+  All := FieldsOf('back.ape');
+  AssertTrue('no ReplayGain value after a change of level: ' + All, Pos('REPLAYGAIN', All) = 0);
+  AssertTrue('the other fields stay', Pos('MUSICBRAINZ_ALBUMID', All) > 0);
+end;
+
+procedure TTestTags.AnId3TagGoesIntoAnApeFile;
+var
+  All: string;
+begin
+  MakeTaggedWav('in.wav');
+  AssertTrue(FRes.Message, Convert('in.wav', 'out.ape', ctApe));
+  AssertTrue('tags copied', FRes.TagsCopied);
+  CheckUsualFields('out.ape', 'APE from ID3');
+  All := FieldsOf('out.ape');
+  AssertTrue('a field of another program: ' + All, Pos('MUSICBRAINZ_ALBUMID: ' + UpperCase(MB_ID), All) > 0);
+  AssertTrue('the totals', (Pos('TRACKNUMBER: 3/12', All) > 0) and (Pos('DISCNUMBER: 2/4', All) > 0));
+  AssertTrue('a frame with a usual name', Pos('COPYRIGHT: 1999 THE LABEL', All) > 0);
+  AssertTrue('the old encoder is not named', Pos('SOME ENCODER', All) = 0);
+end;
+
+procedure TTestTags.TheTagsOfAnApeFileGoIntoOtherFiles;
+var
+  All: string;
+  R: TTagReader;
+  Y: TVorbisFrame;
+begin
+  MakeTaggedFlac('in.flac');
+  AssertTrue(FRes.Message, Convert('in.flac', 'first.ape', ctApe));
+  { from the APE file into every kind of file, and into another APE file }
+  AssertTrue(FRes.Message, Convert('first.ape', 'back.flac', ctFlac));
+  AssertTrue('FLAC: tags copied', FRes.TagsCopied);
+  CheckUsualFields('back.flac', 'FLAC from APE');
+  All := FieldsOf('back.flac');
+  AssertTrue('FLAC: a field of another program', Pos('MUSICBRAINZ_ALBUMID: ' + UpperCase(MB_ID), All) > 0);
+  AssertTrue(FRes.Message, Convert('first.ape', 'back.wav', ctWav));
+  CheckUsualFields('back.wav', 'WAV from APE');
+  { a YEAR beside the DATE has no item of its own in an APE tag: the date
+    is written, once }
+  R := GetFileTagsObject(FDir + 'in.flac');
+  try
+    Y := TVorbisFrame.Create('YEAR');
+    Y.Tagger := R.Tags;
+    Y.AsString := '1999';
+    R.Tags.Add(Y);
+    AssertTrue(R.UpdateFile);
+  finally
+    R.Free;
+  end;
+  AssertTrue(FRes.Message, Convert('in.flac', 'year.ape', ctApe));
+  AssertEquals('nothing counts as left out', '', FRes.TagNote);
+  All := FieldsOf('year.ape');
+  AssertTrue('the date: ' + All, Pos('DATE: 1999-05-01', All) > 0);
+  AssertEquals('once', 1, Length(All.Split(['DATE:'])) - 1);
+  AssertEquals('with one value', 1, Length(All.Split(['1999'])) - 1);
+  AssertTrue('and no YEAR field', Pos('YEAR:', All) = 0);
+  FOpt.ApeLevel := 1000;
+  AssertTrue(FRes.Message, Convert('first.ape', 'second.ape', ctApe));
+  AssertTrue('APE: tags copied', FRes.TagsCopied);
+  AssertEquals('APE: nothing left out', '', FRes.TagNote);
+  CheckUsualFields('second.ape', 'APE from APE');
+  All := FieldsOf('second.ape');
+  AssertTrue('APE: the track total', Pos('TRACKNUMBER: 3/12', All) > 0);
+  AssertTrue('APE: ReplayGain', Pos('REPLAYGAIN_TRACK_GAIN: -6.50 DB', All) > 0);
+end;
+
+procedure TTestTags.ATrackOfACueSheetBecomesAnApeFile;
+var
+  M: TAudioMetadata;
+  All: string;
+begin
+  MakeTaggedFlac('Album.flac', 88200);
+  WriteText('Album.cue',
+    'REM GENRE Blues'#13#10'REM DATE 2004'#13#10'PERFORMER "The Sheet Band"'#13#10'TITLE "The Sheet Album"'#13#10 +
+    'FILE "Album.flac" WAVE'#13#10 +
+    '  TRACK 01 AUDIO'#13#10'    TITLE "Opening"'#13#10'    INDEX 01 00:00:00'#13#10 +
+    '  TRACK 02 AUDIO'#13#10'    TITLE "Closing"'#13#10'    REM REPLAYGAIN_TRACK_GAIN -3.21 dB'#13#10 +
+    '    INDEX 01 00:01:00'#13#10);
+  ForgetCueSheets;
+  AssertTrue(FRes.Message, Convert(CueTrackPath(FDir + 'Album.flac', 2), 'two.ape', ctApe));
+  AssertTrue('tags copied', FRes.TagsCopied);
+  AssertEquals('a second of sound', 44100, FRes.Frames);
+  M := ReadTrackMetadata(FDir + 'two.ape', True, False, True);
+  AssertEquals('title', 'Closing', M.Title);
+  AssertEquals('album', 'The Sheet Album', M.Album);
+  AssertEquals('artist', 'The Sheet Band', M.Artist);
+  AssertEquals('genre', 'Blues', M.Genre);
+  AssertEquals('year', 2004, M.Year);
+  AssertEquals('track', 2, M.TrackNumber);
+  AssertTrue('the picture of the file', M.HasCover);
+  All := FieldsOf('two.ape');
+  AssertTrue('the sheet''s ReplayGain value: ' + All, Pos('REPLAYGAIN_TRACK_GAIN: -3.21 DB', All) > 0);
+  AssertTrue('not the file''s', Pos('-6.50', All) = 0);
+  AssertTrue('no track total of the file', Pos('3/12', All) = 0);
+  AssertTrue('no lyrics of the file', Pos('LYRICS', All) = 0);
+end;
+
+procedure TTestTags.ManyFieldsGoIntoAnApeFile;
+var
+  R: TTagReader;
+  F: TVorbisFrame;
+  I: Integer;
+  M: TAudioMetadata;
+begin
+  { more fields than the reader of the source takes (4096): what was read
+    goes into the new file, and the note says that the source was not read
+    to its end }
+  MakeTaggedFlac('in.flac');
+  R := GetFileTagsObject(FDir + 'in.flac');
+  try
+    for I := 1 to 5000 do
+    begin
+      F := TVorbisFrame.Create(Format('X%.5d', [I]));
+      F.Tagger := R.Tags;
+      F.AsString := 'v';
+      R.Tags.Add(F);
+    end;
+    AssertTrue('the source of the test is tagged: ' + R.LastUpdateError, R.UpdateFile);
+  finally
+    R.Free;
+  end;
+  AssertTrue('converted: ' + FRes.Message, Convert('in.flac', 'many.ape', ctApe));
+  AssertTrue('tags copied', FRes.TagsCopied);
+  AssertEquals('the note', 'The tag of the source could not be read to its end.', FRes.TagNote);
+  M := ReadTrackMetadata(FDir + 'many.ape', True, False, True);
+  AssertTrue('the new file reads', M.ReadOk and not M.TagDamaged);
+  AssertEquals('album', 'The Album', M.Album);
+  AssertTrue('the picture too', M.HasCover);
+  R := GetFileTagsObject(FDir + 'many.ape');
+  try
+    AssertFalse('the new tag reads to its end', R.LoadFailed or (R.Tags as TVorbisTags).ReadIncomplete);
+    AssertTrue('with the fields that were read', R.Tags.Count > 4000);
+  finally
+    R.Free;
+  end;
+end;
 initialization
   RegisterTest(TTestTags);
-
 end.

@@ -67,14 +67,18 @@ type
     procedure StopWithSeveralThreadsEndsCleanly;
     procedure TracksWithoutAnAlbumTagGetTheirTrackGainOnly;
     procedure AMonkeysAudioFileIsMeasuredAsItsSamples;
+    procedure AVorbisFileIsMeasuredAsItsSamples;
+    procedure AnOpusFileIsMeasuredAsItsSamples;
   end;
 
 implementation
 
 uses
-  Math, base64, uAppConsts, ALReaderAPE, TestHelpers;
+  Math, base64, uAppConsts, ALReaderAPE, ALReaderVorbis, ALReaderOpus, TestHelpers;
 
 {$I ApeFixtures.inc}
+{$I VorbisFixtures.inc}
+{$I OpusFixtures.inc}
 
 const
   GAIN_DELTA = 0.2;   // dB
@@ -291,6 +295,167 @@ begin
   AssertTrue('A gain that says something: ' + FloatToStr(W^.TrackGain), Abs(W^.TrackGain) > 0.5);
   AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
   AssertEquals('The same peak', W^.TrackPeak, A^.TrackPeak, 1e-12);
+end;
+
+{ A Vorbis file gets the values of a WAV file with the samples its reader
+  hands out; one with six channels those of the stereo mix, as a WAV file of
+  the same six channels }
+procedure TTestReplayGainThread.AVorbisFileIsMeasuredAsItsSamples;
+const
+  FROM_VORBIS: array[0..5] of Integer = (0, 2, 1, 5, 3, 4);
+var
+  Groups: TRGAlbumGroups;
+  A, W: PRGScanResult;
+  Pcm, Wav: TBytes;
+  Channels, Rate, Frames, F, Ch: Integer;
+
+  procedure PutFixture(const AName, AB64: string);
+  var
+    S: RawByteString;
+    B: TBytes;
+    R: TVorbisReader;
+    N, Total: Integer;
+  begin
+    S := DecodeStringBase64(AB64);
+    B := nil;
+    SetLength(B, Length(S));
+    Move(S[1], B[0], Length(S));
+    WriteFileBytes(FDir + AName, B);
+    Pcm := nil;
+    R := TVorbisReader.Create(FDir + AName);
+    try
+      Channels := R.Channels;
+      Rate := R.SampleRate;
+      SetLength(Pcm, R.TotalFrames * 3 * Channels);
+      Total := 0;
+      while Total < Length(Pcm) do
+      begin
+        N := R.ReadData(@Pcm[Total], Length(Pcm) - Total);
+        if N <= 0 then Break;
+        Inc(Total, N);
+      end;
+      AssertEquals(Length(Pcm), Total);
+    finally
+      R.Free;
+    end;
+  end;
+
+begin
+  FLooseTracks := True;
+  ForceDirectories(FDir + 'Ogg');
+  PutFixture('Ogg\01 - Two.ogg', VORBIS_A_B64);
+  AssertEquals(2, Channels);
+  WriteWavData(FDir + 'Ogg\02 - Two.wav', Rate, 24, 2, Pcm);
+  PutFixture('Ogg\03 - Six.oga', VORBIS_C_B64);
+  AssertEquals(6, Channels);
+  Frames := Length(Pcm) div 18;
+  Wav := nil;
+  SetLength(Wav, Length(Pcm));
+  for F := 0 to Frames - 1 do
+    for Ch := 0 to 5 do
+      Move(Pcm[(F * 6 + FROM_VORBIS[Ch]) * 3], Wav[(F * 6 + Ch) * 3], 3);
+  WriteWavData(FDir + 'Ogg\04 - Six.wav', Rate, 24, 6, Wav);
+
+  Groups := TRGAlbumGroups.Create;
+  Groups.Add(Group(['Ogg\01 - Two.ogg', 'Ogg\02 - Two.wav', 'Ogg\03 - Six.oga', 'Ogg\04 - Six.wav']));
+  RunScan(Groups);
+  AssertEquals('Four results', 4, FResults.Count);
+  A := FindResult('01 - Two.ogg');
+  W := FindResult('02 - Two.wav');
+  AssertTrue('The WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The Vorbis file is measured', A^.Status = rsTrackOnly);
+  AssertTrue('A gain that says something: ' + FloatToStr(W^.TrackGain), Abs(W^.TrackGain) > 0.5);
+  AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak', W^.TrackPeak, A^.TrackPeak, 1e-12);
+  A := FindResult('03 - Six.oga');
+  W := FindResult('04 - Six.wav');
+  AssertTrue('The six-channel WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The six-channel Vorbis file is measured', A^.Status = rsTrackOnly);
+  AssertEquals('The same gain of the mix', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak of the mix', W^.TrackPeak, A^.TrackPeak, 1e-12);
+end;
+
+{ An Opus file gets the values of a WAV file with the samples its reader
+  hands out - also under the name of an Ogg file; one with six channels those
+  of the stereo mix }
+procedure TTestReplayGainThread.AnOpusFileIsMeasuredAsItsSamples;
+const
+  FROM_OPUS: array[0..5] of Integer = (0, 2, 1, 5, 3, 4);
+var
+  Groups: TRGAlbumGroups;
+  A, W: PRGScanResult;
+  Pcm, Wav: TBytes;
+  Channels, Frames, F, Ch: Integer;
+
+  procedure PutFixture(const AName, AB64: string);
+  var
+    S: RawByteString;
+    B: TBytes;
+    R: TOpusReader;
+    N, Total: Integer;
+  begin
+    S := DecodeStringBase64(AB64);
+    B := nil;
+    SetLength(B, Length(S));
+    Move(S[1], B[0], Length(S));
+    WriteFileBytes(FDir + AName, B);
+    Pcm := nil;
+    R := TOpusReader.Create(FDir + AName);
+    try
+      Channels := R.Channels;
+      SetLength(Pcm, R.TotalFrames * 3 * Channels);
+      Total := 0;
+      while Total < Length(Pcm) do
+      begin
+        N := R.ReadData(@Pcm[Total], Length(Pcm) - Total);
+        if N <= 0 then Break;
+        Inc(Total, N);
+      end;
+      AssertEquals(Length(Pcm), Total);
+    finally
+      R.Free;
+    end;
+  end;
+
+begin
+  FLooseTracks := True;
+  ForceDirectories(FDir + 'Opus');
+  // a second and a half in one channel: long enough for a loudness
+  PutFixture('Opus\01 - One.opus', OPUS_K_B64);
+  AssertEquals(1, Channels);
+  WriteWavData(FDir + 'Opus\02 - One.wav', 48000, 24, 1, Pcm);
+  PutFixture('Opus\03 - One.ogg', OPUS_K_B64);
+  PutFixture('Opus\04 - Six.opus', OPUS_M_B64);
+  AssertEquals(6, Channels);
+  Frames := Length(Pcm) div 18;
+  Wav := nil;
+  SetLength(Wav, Length(Pcm));
+  for F := 0 to Frames - 1 do
+    for Ch := 0 to 5 do
+      Move(Pcm[(F * 6 + FROM_OPUS[Ch]) * 3], Wav[(F * 6 + Ch) * 3], 3);
+  WriteWavData(FDir + 'Opus\05 - Six.wav', 48000, 24, 6, Wav);
+
+  Groups := TRGAlbumGroups.Create;
+  Groups.Add(Group(['Opus\01 - One.opus', 'Opus\02 - One.wav', 'Opus\03 - One.ogg', 'Opus\04 - Six.opus',
+    'Opus\05 - Six.wav']));
+  RunScan(Groups);
+  AssertEquals('Five results', 5, FResults.Count);
+  A := FindResult('01 - One.opus');
+  W := FindResult('02 - One.wav');
+  AssertTrue('The WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The Opus file is measured', A^.Status = rsTrackOnly);
+  AssertTrue('A gain that says something: ' + FloatToStr(W^.TrackGain), Abs(W^.TrackGain) > 0.5);
+  AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak', W^.TrackPeak, A^.TrackPeak, 1e-12);
+  A := FindResult('03 - One.ogg');
+  AssertTrue('Opus under the name of an Ogg file is measured', A^.Status = rsTrackOnly);
+  AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
+  A := FindResult('04 - Six.opus');
+  W := FindResult('05 - Six.wav');
+  AssertTrue('The six-channel WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The six-channel Opus file is measured', A^.Status = rsTrackOnly);
+  AssertEquals('The same gain of the mix', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak of the mix', W^.TrackPeak, A^.TrackPeak, 1e-12);
 end;
 
 function TTestReplayGainThread.FindResult(const AFileName: string): PRGScanResult;

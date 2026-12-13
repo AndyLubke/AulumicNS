@@ -71,7 +71,7 @@ uses
   Classes, SysUtils, ALAudioTypes;
 
 type
-  TConvertTarget = (ctWav, ctAiff, ctFlac, ctDsf);
+  TConvertTarget = (ctWav, ctAiff, ctFlac, ctDsf, ctApe);
   { a target file that is there already }
   TIfExists = (ieLeave, ieReplace, ieNumber);
 
@@ -88,8 +88,9 @@ type
   TConvertOptions = record
     Target: TConvertTarget;
     SampleRate: Integer;     // PCM targets. 0: the source's (a DSD file: its rate / 32, at most 352.8 kHz)
-    Bits: Integer;           // PCM targets. 0: the source's (a DSD file: 24); else 16, 24 or 32 (FLAC: 16 or 24)
+    Bits: Integer;           // PCM targets. 0: the source's (a DSD file: 24); else 16, 24 or 32 (FLAC, APE: 16 or 24)
     FlacLevel: Integer;      // how much the FLAC writer tries: 0 .. 8
+    ApeLevel: Integer;       // the level of a Monkey's Audio file: 1000 (Fast), 2000, 3000, 4000 (Extra High)
     DsdRate: Integer;        // DSF target, as a multiple of 44.1 kHz: 64, 128, 256, 512. 0: a DSD file's own, else 64
     DsdGainDB: Integer;      // a DSD file into PCM: the gain of the conversion (6: full level = full scale)
     DsdLowPass: Boolean;     // a DSD file into PCM: the filter above 30 kHz
@@ -129,7 +130,7 @@ type
   TConvertProgress = function(AStage: TConvertStage; AFraction: Double): Boolean of object;
 
 function DefaultConvertOptions: TConvertOptions;
-{ '.wav', '.aiff', '.flac', '.dsf' }
+{ '.wav', '.aiff', '.flac', '.dsf', '.ape' }
 function TargetExtension(ATarget: TConvertTarget): string;
 { The channel mask a file with this many channels has when nothing says what
   they are (0 for a number without a usual layout, and for one or two) }
@@ -172,7 +173,7 @@ implementation
 
 uses
   Windows, Math, LazUTF8, AuAudioTypes, uAudioUtils, ALReaders, ALSourceFactory, ALCueSheet, ALPcmToDsdSource,
-  ACWriters, ACFlacWriter, ACDsd, ACTags, ACStream;
+  ALDecApe, ACWriters, ACFlacWriter, ACApeWriter, ACDsd, ACTags, ACStream;
 
 const
   BUFFER_FRAMES = 32768;
@@ -196,6 +197,9 @@ const
   MSG_BAD_DSD_RATE = 'DSD%d is not a rate a DSF file is made in.';
   MSG_FLAC_BITS = 'A FLAC file is written with 16 or 24 bits.';
   MSG_FLAC_FORMAT = 'This rate or number of channels cannot be written as FLAC.';
+  MSG_APE_BITS = 'A Monkey''s Audio file is written with 16 or 24 bits.';
+  MSG_APE_LEVEL = 'A Monkey''s Audio file is written at the level Fast, Normal, High or Extra High.';
+  MSG_APE_FORMAT = 'This number of channels cannot be written as Monkey''s Audio.';
   MSG_NO_MUSIC = 'Not a music file this program can read.';
   MSG_BAD_FORMAT = 'The file has a format that cannot be converted.';
   MSG_CUE_GONE = 'The cue sheet of this track was not found.';
@@ -229,6 +233,7 @@ begin
   Result.Target := ctWav;
   Result.IfExists := ieLeave;
   Result.FlacLevel := FLAC_LEVEL_DEFAULT;
+  Result.ApeLevel := APE_LEVEL_NORMAL;
   Result.DsdLowPass := True;
   Result.CopyTags := True;
   Result.PreventClipping := True;
@@ -242,6 +247,7 @@ begin
     ctAiff: Result := '.aiff';
     ctFlac: Result := '.flac';
     ctDsf: Result := '.dsf';
+    ctApe: Result := '.ape';
   else
     Result := '.wav';
   end;
@@ -664,7 +670,8 @@ begin
     begin
       Usual := UsualChannelMask(ARes.InChannels);
       { copied only when the new file can say what the channels are }
-      ARes.Mixed := (AToDsd > 0) or AOpt.Stereo or ARes.Resampled or (Usual = 0) or
+      { (a Monkey's Audio file of this program has one or two channels) }
+      ARes.Mixed := (AToDsd > 0) or AOpt.Stereo or (AOpt.Target = ctApe) or ARes.Resampled or (Usual = 0) or
         ((Roles <> nil) and not SameRoles(Roles, RolesOfChannelMask(Usual, ARes.InChannels)));
       if ARes.Mixed then Src := TDownmixSource.Create(Src)
       else AFormat.Mask := Usual;
@@ -729,8 +736,8 @@ begin
       begin
         if AFormat.FromDsd then ARes.OutBits := DSD_PCM_BITS else ARes.OutBits := ARes.InBits;
       end;
-      { a FLAC file of this program has 16 or 24 bits }
-      if (AOpt.Target = ctFlac) and (ARes.OutBits = 32) then ARes.OutBits := 24;
+      { a FLAC or Monkey's Audio file of this program has 16 or 24 bits }
+      if (AOpt.Target in [ctFlac, ctApe]) and (ARes.OutBits = 32) then ARes.OutBits := 24;
 
       if ARes.Resampled then
       begin
@@ -754,6 +761,8 @@ begin
         raise EConvert.Make(csSourceFailed, MSG_BAD_FORMAT);
       if (AOpt.Target = ctFlac) and ((ARes.OutChannels > FLAC_MAX_CHANNELS) or (ARes.OutRate > 1048575)) then
         raise EConvert.Make(csRefused, MSG_FLAC_FORMAT);
+      if (AOpt.Target = ctApe) and (ARes.OutChannels > 2) then
+        raise EConvert.Make(csRefused, MSG_APE_FORMAT);
     end;
   except
     Src.Free;
@@ -771,7 +780,12 @@ var
 begin
   ATags := Default(TNewTags);
   if not AOpt.CopyTags then Exit;
-  if AOpt.Target = ctFlac then Kind := ttVorbis else Kind := ttId3;
+  case AOpt.Target of
+    ctFlac: Kind := ttVorbis;
+    ctApe: Kind := ttApe;
+  else
+    Kind := ttId3;
+  end;
   try
     BuildTags(ASource, Kind, ALevelKept, FLAC_VENDOR, ATags);
     ARes.TagNote := ATags.Note;
@@ -1004,7 +1018,7 @@ var
   procedure StartTrack(AIndex: Integer);
   var
     Tr: PTrack;
-    Expected: Int64;
+    Expected, ExpectedFrames: Int64;
     LevelKept: Boolean;
   begin
     Tr := @T[AFirst + AIndex];
@@ -1022,16 +1036,21 @@ var
       begin
         Expected := Round(Durations[AIndex] * Common.OutRate) * UnitBytes;
         if Expected <= 0 then Expected := -1;
+        { in frames, for the writers that lay out a table; -1 stays -1 }
+        if Expected > 0 then ExpectedFrames := Expected div UnitBytes else ExpectedFrames := -1;
         case AOpt.Target of
           ctAiff: Writer := TAiffWriter.Create(Stream, Common.OutRate, Common.OutChannels, Common.OutBits, Format.Mask);
           ctFlac: Writer := TFlacWriter.CreateTagged(Stream, Common.OutRate, Common.OutChannels, Common.OutBits,
-            AOpt.FlacLevel, Expected div UnitBytes, Tr^.Tags.Comment, Tr^.Tags.Pictures);
+            AOpt.FlacLevel, ExpectedFrames, Tr^.Tags.Comment, Tr^.Tags.Pictures);
+          ctApe: Writer := TApeWriter.Create(Stream, Common.OutRate, Common.OutChannels, Common.OutBits,
+            AOpt.ApeLevel, ExpectedFrames);
         else
           Writer := TWavWriter.Create(Stream, Common.OutRate, Common.OutChannels, Common.OutBits, Format.Mask,
             Expected);
         end;
       end;
-      if Tr^.Tags.Present and (AOpt.Target <> ctFlac) then Writer.SetId3Tag(Tr^.Tags.Comment);
+      if Tr^.Tags.Present and (AOpt.Target = ctApe) then TApeWriter(Writer).SetApeTag(Tr^.Tags.Comment)
+      else if Tr^.Tags.Present and (AOpt.Target <> ctFlac) then Writer.SetId3Tag(Tr^.Tags.Comment);
     except
       on E: EConvert do raise;
       on E: Exception do raise EConvert.Make(csWriteFailed, E.Message);
@@ -1384,6 +1403,9 @@ begin
   Result := '';
   if not (AOpt.Bits in [0, 16, 24, 32]) then Result := Format(MSG_BAD_BITS, [AOpt.Bits])
   else if (AOpt.Target = ctFlac) and (AOpt.Bits = 32) then Result := MSG_FLAC_BITS
+  else if (AOpt.Target = ctApe) and (AOpt.Bits = 32) then Result := MSG_APE_BITS
+  else if (AOpt.Target = ctApe) and (AOpt.ApeLevel <> APE_LEVEL_FAST) and (AOpt.ApeLevel <> APE_LEVEL_NORMAL) and
+          (AOpt.ApeLevel <> APE_LEVEL_HIGH) and (AOpt.ApeLevel <> APE_LEVEL_EXTRA_HIGH) then Result := MSG_APE_LEVEL
   else if (AOpt.SampleRate < 0) or ((AOpt.SampleRate > 0) and (AOpt.SampleRate < 8000)) or
           (AOpt.SampleRate > 768000) then
     Result := Format(MSG_BAD_RATE, [AOpt.SampleRate])

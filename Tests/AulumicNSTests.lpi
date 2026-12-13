@@ -361,6 +361,36 @@
         <UnitName Value="TestConverterLink"/>
       </Unit>
       <Unit>
+        <Filename Value="TestOgg.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestOgg"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestVorbis.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestVorbis"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestOggTags.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestOggTags"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestVorbisPlayback.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestVorbisPlayback"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestOpus.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestOpus"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestOpusFile.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestOpusFile"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestPlaylistFormat.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestPlaylistFormat"/>

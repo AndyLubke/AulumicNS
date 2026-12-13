@@ -8,7 +8,8 @@ unit ACTags;
   The tags and pictures of a source file, made ready for the new file. The
   source is read with the tag readers of Aulumic and never written to; the
   writers of the converter put the result into the new file (the comment and
-  picture blocks of a FLAC file, the ID3v2 tag of a WAV, AIFF or DSF file).
+  picture blocks of a FLAC file, the ID3v2 tag of a WAV, AIFF or DSF file, the
+  APE tag of a Monkey's Audio file).
 
   Three ways:
   - An ID3 tag for a file that keeps an ID3 tag: the tag as it is, frame for
@@ -36,12 +37,13 @@ uses
   Classes, SysUtils;
 
 type
-  TTagTarget = (ttVorbis, ttId3);
+  TTagTarget = (ttVorbis, ttId3, ttApe);
 
   TNewTags = record
     { there is something to write }
     Present: Boolean;
-    { ttVorbis: the content of a comment block. ttId3: a whole ID3v2 tag. }
+    { ttVorbis: the content of a comment block. ttId3: a whole ID3v2 tag.
+      ttApe: a whole APE tag. }
     Comment: TBytes;
     { ttVorbis: the contents of picture blocks }
     Pictures: array of TBytes;
@@ -79,7 +81,7 @@ procedure PictureSize(const AData: TBytes; out AWidth, AHeight, ADepth: Integer)
 implementation
 
 uses
-  LazUTF8, AuAudioTypes, AudioTag, basetag, tag_id3v2, tag_vorbis, ALMetadata;
+  LazUTF8, AuAudioTypes, AudioTag, basetag, tag_id3v2, tag_vorbis, file_ape, ALMetadata;
 
 const
   ID3_VERSION = 3;
@@ -88,6 +90,21 @@ const
   ID3_COMMENT_CHARS = 30000;
   VORBIS_FIELD_MAX = 1 shl 20;
   NAME_MAX = 120;
+  { an APE tag: head and foot, the most the whole tag may take, the flags }
+  APE_HEAD_BYTES = 32;
+  APE_TAG_MAX = 32 * 1024 * 1024;
+  APE_KEY_MAX = 255;
+  { more items than this and a reader takes the tag for a damaged one }
+  APE_ITEMS_MAX = 65536;
+  APE_FLAG_HAS_HEADER = Cardinal(1) shl 31;
+  APE_FLAG_IS_HEADER = Cardinal(1) shl 29;
+  APE_KIND_BINARY = 2;
+  { the pictures of an APE tag by their kind, in the order of the kinds of
+    an ID3v2 picture }
+  APE_COVER_KINDS: array[0..20] of string = ('Other', 'Icon', 'Other Icon', 'Front', 'Back', 'Leaflet', 'Media',
+    'Lead Artist', 'Artist', 'Conductor', 'Band', 'Composer', 'Lyricist', 'Recording Location',
+    'During Recording', 'During Performance', 'Video Capture', 'Fish', 'Illustration', 'Band Logotype',
+    'Publisher Logotype');
 
   NOTE_UNREAD = 'The tag of the source could not be read to its end.';
   NOTE_LEFT = 'Not everything of the source''s tag fits the new file.';
@@ -522,6 +539,157 @@ begin
   end;
 end;
 
+{ An APE tag (version 2): a head, the items, a foot. A text item holds the
+  values of its field with a zero byte between them; a picture is an item of
+  its kind that holds a file name, a zero byte and the picture. }
+procedure MakeApe(ASet: TFieldSet; var ATags: TNewTags);
+var
+  Items: TMemoryStream;
+  Keys: TStringList;
+  Done: array of Boolean;
+  Count, I, K, P: Integer;
+  Name, Key, Value, Ext: string;
+  Parts: TStringArray;
+  Pic: TPicture;
+  V: TBytes;
+
+  function KeyAllowed(const AKey: string): Boolean;
+  var
+    C: Integer;
+  begin
+    Result := (Length(AKey) >= 2) and (Length(AKey) <= APE_KEY_MAX) and (Keys.IndexOf(AKey) < 0) and
+      not (SameText(AKey, 'ID3') or SameText(AKey, 'TAG') or SameText(AKey, 'OggS') or SameText(AKey, 'MP+'));
+    if Result then
+      for C := 1 to Length(AKey) do
+        if (AKey[C] < #$20) or (AKey[C] > #$7E) then Exit(False);
+  end;
+
+  function AddItem(const AKey: string; AFlags: Cardinal; const AData; ASize: Integer): Boolean;
+  begin
+    Result := KeyAllowed(AKey) and (Count < APE_ITEMS_MAX) and
+      (Items.Size + 9 + Length(AKey) + ASize <= APE_TAG_MAX - 2 * APE_HEAD_BYTES);
+    if not Result then
+    begin
+      ASet.Left := True;
+      Exit;
+    end;
+    Keys.Add(AKey);
+    PutLE32(Items, ASize);
+    PutLE32(Items, AFlags);
+    PutText(Items, AKey);
+    Items.WriteByte(0);
+    if ASize > 0 then Items.WriteBuffer(AData, ASize);
+    Inc(Count);
+  end;
+
+  { every value of the field at AFrom, over all the fields of its name. A
+    field of another name that would be written under the same name (YEAR
+    beside DATE) says the same once more and is left out. }
+  function ValuesOf(const AKey: string; AFrom: Integer): string;
+  var
+    M, Q: Integer;
+  begin
+    Result := '';
+    for M := AFrom to High(ASet.Fields) do
+    begin
+      if Done[M] or not SameText(ApeKeyName(ASet.Fields[M].Name), AKey) then Continue;
+      Done[M] := True;
+      if not SameText(ASet.Fields[M].Name, ASet.Fields[AFrom].Name) then Continue;
+      if Length(ASet.Fields[M].Value) > VORBIS_FIELD_MAX then
+      begin
+        ASet.Left := True;
+        Continue;
+      end;
+      if InList(ASet.Fields[M].Name, MULTI_NAMES) then
+        Parts := ASet.Fields[M].Value.Split([';'])
+      else
+      begin
+        Parts := nil;
+        SetLength(Parts, 1);
+        Parts[0] := ASet.Fields[M].Value;
+      end;
+      for Q := 0 to High(Parts) do
+        if Trim(Parts[Q]) <> '' then
+        begin
+          if Result <> '' then Result := Result + #0;
+          Result := Result + Trim(Parts[Q]);
+        end;
+    end;
+  end;
+
+begin
+  Done := nil;
+  SetLength(Done, Length(ASet.Fields));
+  Count := 0;
+  Items := TMemoryStream.Create;
+  Keys := TStringList.Create;
+  try
+    Keys.CaseSensitive := False;   // the names of items are compared without their case
+    for I := 0 to High(ASet.Fields) do
+    begin
+      if Done[I] then Continue;
+      Name := ASet.Fields[I].Name;
+      { a total is written behind its number }
+      if ((Name = 'TRACKTOTAL') and ASet.Has('TRACKNUMBER')) or ((Name = 'DISCTOTAL') and ASet.Has('DISCNUMBER')) then
+      begin
+        Done[I] := True;
+        Continue;
+      end;
+      Key := ApeKeyName(Name);
+      if (Name = 'TRACKNUMBER') or (Name = 'DISCNUMBER') then
+      begin
+        Done[I] := True;
+        Value := ASet.Fields[I].Value;
+        if Name = 'TRACKNUMBER' then Ext := ASet.ValueOf('TRACKTOTAL') else Ext := ASet.ValueOf('DISCTOTAL');
+        if (Ext <> '') and (Pos('/', Value) = 0) then Value := Value + '/' + Ext;
+      end
+      else
+        Value := ValuesOf(Key, I);
+      if Value <> '' then AddItem(Key, 0, Value[1], Length(Value));
+    end;
+
+    for I := 0 to High(ASet.Pictures) do
+    begin
+      Pic := ASet.Pictures[I];
+      K := Pic.Kind;
+      if (K < 0) or (K > High(APE_COVER_KINDS)) then K := 0;
+      Key := 'Cover Art (' + APE_COVER_KINDS[K] + ')';
+      if SameText(Pic.Mime, 'image/png') then Ext := '.png' else Ext := '.jpg';
+      V := nil;
+      P := Length(Key) + Length(Ext) + 1;
+      SetLength(V, P + Length(Pic.Data));
+      Move(Key[1], V[0], Length(Key));
+      Move(Ext[1], V[Length(Key)], Length(Ext));
+      V[P - 1] := 0;
+      if Length(Pic.Data) > 0 then Move(Pic.Data[0], V[P], Length(Pic.Data));
+      { a second picture of a kind has no name of its own in this tag }
+      if (Length(Pic.Data) = 0) or not AddItem(Key, APE_KIND_BINARY, V[0], Length(V)) then
+        if I = 0 then ATags.CheckCover := False;
+    end;
+
+    ATags.Comment := nil;
+    if Count > 0 then
+    begin
+      SetLength(ATags.Comment, 2 * APE_HEAD_BYTES + Items.Size);
+      FillChar(ATags.Comment[0], Length(ATags.Comment), 0);
+      for I := 0 to 1 do
+      begin
+        P := I * (APE_HEAD_BYTES + Items.Size);
+        Move('APETAGEX'[1], ATags.Comment[P], 8);
+        PCardinal(@ATags.Comment[P + 8])^ := NtoLE(Cardinal(2000));
+        PCardinal(@ATags.Comment[P + 12])^ := NtoLE(Cardinal(Items.Size + APE_HEAD_BYTES));
+        PCardinal(@ATags.Comment[P + 16])^ := NtoLE(Cardinal(Count));
+        if I = 0 then PCardinal(@ATags.Comment[P + 20])^ := NtoLE(APE_FLAG_HAS_HEADER or APE_FLAG_IS_HEADER)
+        else PCardinal(@ATags.Comment[P + 20])^ := NtoLE(APE_FLAG_HAS_HEADER);
+      end;
+      Move(Items.Memory^, ATags.Comment[APE_HEAD_BYTES], Items.Size);
+    end;
+  finally
+    Keys.Free;
+    Items.Free;
+  end;
+end;
+
 function CutChars(const AText: string; AChars: Integer): string;
 begin
   if UTF8Length(AText) <= AChars then Result := AText
@@ -811,8 +979,12 @@ begin
         if ALevelKept then AddLevelLines(Meta.AllTags, Fields);
       end;
 
-      if ATarget = ttVorbis then MakeVorbis(Fields, AVendor, ATags)
-      else MakeId3(Fields, ATags);
+      case ATarget of
+        ttVorbis: MakeVorbis(Fields, AVendor, ATags);
+        ttApe: MakeApe(Fields, ATags);
+      else
+        MakeId3(Fields, ATags);
+      end;
       if ATarget = ttVorbis then Result := (Length(Fields.Fields) > 0) or (Length(ATags.Pictures) > 0)
       else Result := Length(ATags.Comment) > 0;
       ATags.Incomplete := ATags.Incomplete or Fields.Left;

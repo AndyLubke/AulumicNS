@@ -691,7 +691,7 @@ var
 implementation
 
 uses
-  AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
+  AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, ALOutputWasapi, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
   AuAbout, uVersionHelper, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes, AuRemoteServer, AuRemoteAccess, contnrs
   {$IFDEF DEBUG}, AuDemoLibrary{$ENDIF};

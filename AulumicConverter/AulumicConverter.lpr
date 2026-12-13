@@ -21,7 +21,7 @@ program AulumicConverter;
     --make-icon=<file.ico> writes the application icon and exits
   Debug build only:
     --shot=<file.png>      renders the main window into a picture and exits
-    --shot-format=<0..3>   with it: FLAC, WAV, AIFF or DSF chosen
+    --shot-format=<0..4>   with it: FLAC, WAV, AIFF, DSF or APE chosen
     --shot-options         with it: the Options tab
     --shot-select=<row>    with it: that row chosen (the line under the list)
     --shot-about           with it: pictures of the About window (<name>-about.png,
@@ -44,7 +44,7 @@ uses
   AuAnim, AuTheme, AuIcons, AuControls, AuMenus, AuLists, AuForms, AuTitleBar, AuAppIcon,
   AuCrumbBar, AuFolderPicker,
   { the program }
-  uOSUtils, uCrashTracer, ACWriters, ACFlacWriter, ACDsd, ACTags, ACStream, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo, AuHelp, ACAppMark, ACAbout, ACMainForm;
+  uOSUtils, uCrashTracer, ACWriters, ACFlacWriter, ACApeWriter, ACDsd, ACTags, ACStream, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo, AuHelp, ACAppMark, ACAbout, ACMainForm;
 
 {$R *.res}
 { the help text, under the name the help viewer looks for }
