@@ -83,6 +83,9 @@ type
       runs AClick. The index. }
     function AddButton(AIcon: TAuIcon; const AHint: string; AClick: TNotifyEvent;
       ALeft: Boolean = False): Integer;
+    { another icon and hint for an own button (AIndex from AddButton), for a
+      button that shows what it switches to }
+    procedure SetButton(AIndex: Integer; AIcon: TAuIcon; const AHint: string);
     { where the caption may begin and must end (between the buttons) }
     procedure CaptionSpan(out ALeft, ARight: Integer);
     { the screen rectangle of button AIndex (a menu opens below it) }
@@ -407,6 +410,15 @@ begin
   FExtras[Result].Hint := AHint;
   FExtras[Result].OnClick := AClick;
   FExtras[Result].AtLeft := ALeft;
+  Invalidate;
+end;
+
+procedure TAuTitleBar.SetButton(AIndex: Integer; AIcon: TAuIcon; const AHint: string);
+begin
+  if (AIndex < 0) or (AIndex > High(FExtras)) then Exit;
+  FExtras[AIndex].Icon := AIcon;
+  FExtras[AIndex].Hint := AHint;
+  if IsExtra(FHot) and (Ord(FHot) - Ord(tbX0) = AIndex) then Hint := AHint;
   Invalidate;
 end;
 

@@ -37,6 +37,7 @@ type
     procedure OnlyTheNewestErrorFilesStay;
     procedure ASessionWithoutAnErrorWritesNoErrorFile;
     procedure LinesFromAnotherThreadArriveOnTheMainThread;
+    procedure ALineIsKnownByItsLevelWhateverThePcsTimeLooksLike;
   end;
 
 implementation
@@ -295,6 +296,34 @@ begin
   end;
   // the notice the other thread left for the main thread's message loop
   CheckSynchronize(0);
+end;
+
+{ The level of a line is read from its text (the Log window's filter): the
+  time in front is written the same way on every PC, also one whose times
+  look like 12.34.56 }
+procedure TTestLog.ALineIsKnownByItsLevelWhateverThePcsTimeLooksLike;
+var
+  Old: TFormatSettings;
+  L: TAppLog;
+begin
+  Old := DefaultFormatSettings;
+  L := TAppLog.Create;
+  try
+    DefaultFormatSettings.TimeSeparator := '.';
+    DefaultFormatSettings.DecimalSeparator := ',';
+    L.Add('an error', False, True);
+    L.AddWarning('a warning');
+    L.Add('a line', False, False);
+    AssertEquals(3, L.Lines.Count);
+    AssertEquals(':', L.Lines[0][3]);
+    AssertEquals(':', L.Lines[0][6]);
+    AssertEquals('An error', 2, LogLineLevel(L.Lines[0]));
+    AssertEquals('A warning', 1, LogLineLevel(L.Lines[1]));
+    AssertEquals('A line', 0, LogLineLevel(L.Lines[2]));
+  finally
+    DefaultFormatSettings := Old;
+    L.Free;
+  end;
 end;
 
 initialization

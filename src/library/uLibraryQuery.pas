@@ -143,7 +143,9 @@ begin
                 if IsDSD then
                   TrackStrVal := SafeFormat(FMT_RES_DSD, [Track^.SampleRate div DSD_BASE_RATE])
                 else
-                  TrackStrVal := SafeFormat(FMT_RES_PCM, [Track^.BitDepth, Track^.SampleRate / 1000.0]);
+                  { (a rule is stored as text: the value it is compared with
+                    is written the same on every PC) }
+                  TrackStrVal := Format(FMT_RES_PCM, [Track^.BitDepth, Track^.SampleRate / 1000.0], PointSettings);
               end;
           end;
         end;

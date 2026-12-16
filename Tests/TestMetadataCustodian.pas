@@ -33,9 +33,14 @@ type
     FDir: string;
     // the library the custodian of RunJob works with (nil: none)
     FLib: TLibraryManager;
+    // what AuWriteCounter told this test
+    FCounted: Int64;
     procedure WriteTags(const APath: string; const AOrig, ACur: TAudioTagValues);
     // AMayFail: a refused file is no failure of the test; True = written
     function RunJob(Job: PMetadataJob; AMayFail: Boolean = False): Boolean;
+    // the same for several jobs as one batch
+    function RunJobs(const AJobs: array of PMetadataJob; AMayFail: Boolean = False): Boolean;
+    procedure CountWritten(ABytes: Int64);
     function TagsOf(const APath: string): TAudioTagValues;
     function WorkFields(const APath: string): Integer;
   protected
@@ -66,12 +71,15 @@ type
     procedure ADriveThatCannotReplaceNeverDeletesTheOriginal;
     procedure ANewFileThatCannotTakeTheNameLeavesTheOriginal;
     procedure WhenTheOriginalCannotComeBackBothFilesStay;
+    procedure TheBytesOfASaveAreCounted;
+    procedure TheFileBeingSavedIsNamedWithItsShare;
+    procedure AShortSaveShowsNoPercentage;
   end;
 
 implementation
 
 uses
-  Forms, ALMetadata, AuLog, uLibraryTypes, uMetadataCustodian, uAppConsts, AudioTag, baseTag, tag_id3v2, file_dff, TestHelpers;
+  Forms, AuAudioTypes, ALMetadata, AuLog, uLibraryTypes, uMetadataCustodian, uAppConsts, AudioTag, baseTag, tag_id3v2, file_dff, TestHelpers;
 
 { ---- the audio bytes of the test files ---- }
 
@@ -730,6 +738,15 @@ end;
 
 { the custodian takes the job over }
 function TTestMetadataCustodian.RunJob(Job: PMetadataJob; AMayFail: Boolean): Boolean;
+begin
+  Result := RunJobs([Job], AMayFail);
+end;
+
+var
+  { the custodian of the batch that runs, for a hook on its thread }
+  RunningCustodian: TMetadataCustodian = nil;
+
+function TTestMetadataCustodian.RunJobs(const AJobs: array of PMetadataJob; AMayFail: Boolean): Boolean;
 var
   C: TMetadataCustodian;
   L: TList;
@@ -740,9 +757,10 @@ begin
   LogStart := AppLog.Lines.Count;
   C := TMetadataCustodian.Create(FLib, nil);
   try
+    RunningCustodian := C;
     L := TList.Create;
     try
-      L.Add(Job);
+      for I := 0 to High(AJobs) do L.Add(AJobs[I]);
       C.EnqueueBatch(L);
     finally
       L.Free;
@@ -762,6 +780,7 @@ begin
     until Done;
   finally
     C.StrangleAndStop;
+    RunningCustodian := nil;
     C.Free;
   end;
   Result := not Failed;
@@ -1597,6 +1616,123 @@ begin
     AssertEquals(P + ': no album peak', 0, Pos('REPLAYGAIN_ALBUM_PEAK', Tags));
     AssertEquals(P + ': the old album value is gone', 0, Pos('-7.15', Tags));
   end;
+end;
+
+{ ---- how far a save is ---- }
+
+procedure TTestMetadataCustodian.CountWritten(ABytes: Int64);
+begin
+  Inc(FCounted, ABytes);
+end;
+
+{ a thread that sets AuWriteCounter is told every byte of the new file its
+  save writes; a save on another thread tells it nothing }
+procedure TTestMetadataCustodian.TheBytesOfASaveAreCounted;
+var
+  P: string;
+  R: TTagReader;
+begin
+  P := FDir + 'count.flac';
+  WritePatternFlac(P, 20000);
+  FCounted := 0;
+  AuWriteCounter := @CountWritten;
+  try
+    R := GetFileTagsObject(P);
+    try
+      AssertTrue('Saved', R.UpdateFile);
+    finally
+      R.Free;
+    end;
+    AssertEquals('Every byte of the new file', Length(ReadAll(P)), FCounted);
+    { the custodian saves on its own thread }
+    FCounted := 0;
+    AssertTrue('Saved by the custodian', RunJob(TitleJob(P, 'Another Title')));
+    AssertEquals('Another thread is not counted here', 0, FCounted);
+  finally
+    AuWriteCounter := nil;
+  end;
+  { without a counter a save is as before }
+  FCounted := 0;
+  R := GetFileTagsObject(P);
+  try
+    AssertTrue('Saved without a counter', R.UpdateFile);
+  finally
+    R.Free;
+  end;
+  AssertEquals('Nothing counted', 0, FCounted);
+  AssertEquals('Another Title', TagsOf(P).Title);
+end;
+
+var
+  { what the status line said each time a new file was written and the old
+    one not yet replaced }
+  SeenTexts: array of string;
+  SeenPcts: array of Double;
+
+procedure NoteStatus(const AFile: string);
+var
+  N: Integer;
+begin
+  if RunningCustodian = nil then Exit;
+  N := Length(SeenTexts);
+  SetLength(SeenTexts, N + 1);
+  SetLength(SeenPcts, N + 1);
+  RunningCustodian.StatusNow(SeenTexts[N], SeenPcts[N]);
+end;
+
+{ while a file is saved the status names that file's number, not the number
+  of files done, and its written share counts in the text and in the bar }
+procedure TTestMetadataCustodian.TheFileBeingSavedIsNamedWithItsShare;
+var
+  A, B: string;
+  Was: QWord;
+begin
+  A := FDir + 'one.flac';
+  B := FDir + 'two.flac';
+  WritePatternFlac(A, 20000);
+  WritePatternFlac(B, 20000);
+  SeenTexts := nil;
+  SeenPcts := nil;
+  Was := SavePercentAfterMs;
+  SavePercentAfterMs := 0;
+  TagSavedHook := @NoteStatus;
+  try
+    AssertTrue('Saved', RunJobs([TitleJob(A, 'First'), TitleJob(B, 'Second')]));
+  finally
+    TagSavedHook := nil;
+    SavePercentAfterMs := Was;
+  end;
+  AssertEquals('Two saves seen', 2, Length(SeenTexts));
+  AssertEquals('Saving track metadata (1 / 2), 99 %...', SeenTexts[0]);
+  AssertEquals('Saving track metadata (2 / 2), 99 %...', SeenTexts[1]);
+  AssertEquals('The first file nearly done', 49.5, SeenPcts[0], 0.01);
+  AssertEquals('The second file nearly done', 99.5, SeenPcts[1], 0.01);
+  AssertEquals('First', TagsOf(A).Title);
+  AssertEquals('Second', TagsOf(B).Title);
+end;
+
+{ a save that is over within the waiting time shows its file's number alone }
+procedure TTestMetadataCustodian.AShortSaveShowsNoPercentage;
+var
+  A: string;
+  Was: QWord;
+begin
+  A := FDir + 'short.flac';
+  WritePatternFlac(A, 20000);
+  SeenTexts := nil;
+  SeenPcts := nil;
+  Was := SavePercentAfterMs;
+  SavePercentAfterMs := 600000;
+  TagSavedHook := @NoteStatus;
+  try
+    AssertTrue('Saved', RunJob(TitleJob(A, 'Short')));
+  finally
+    TagSavedHook := nil;
+    SavePercentAfterMs := Was;
+  end;
+  AssertEquals('One save seen', 1, Length(SeenTexts));
+  AssertEquals('Saving track metadata (1 / 1)...', SeenTexts[0]);
+  AssertEquals('The bar still moves', 99.0, SeenPcts[0], 0.01);
 end;
 
 initialization

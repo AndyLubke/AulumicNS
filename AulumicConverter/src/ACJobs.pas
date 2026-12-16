@@ -54,6 +54,7 @@ type
     Source, Target: string;
     State: TJobState;
     Progress: Double;     // 0 .. 1 while it runs
+    AgainDB: Double;      // made a second time, lowered by this to prevent clipping (0: not)
     Res: TConvertResult;  // once it has ended
   end;
 
@@ -67,6 +68,11 @@ type
   end;
 
   TJobTake = (tkGot, tkWait, tkEnd);
+
+  TJobAgain = record
+    First, Count: Integer;
+    DB: Double;
+  end;
 
   { TConvertJob }
 
@@ -82,10 +88,17 @@ type
     FActive: Integer;
     FStarted, FCancel: Boolean;
     FStartTick, FEndTick: QWord;
+    FAlbums: Integer;             // albums being written as one stream
+    FBusy: Integer;               // workers that hold files
+    FAgain: array of TJobAgain;   // files and albums made a second time now
     function Take(out ARange: TJobRange): TJobTake;
     procedure RunRange(AWorker: TThread; ARange: TJobRange);
     procedure SetProgress(AFirst, ACount: Integer; AValue: Double);
+    procedure SetTrack(AFirst, ACount, ACurrent: Integer; AFraction: Double);
+    procedure SetChecked(AFirst, ACount: Integer; AFraction: Double);
+    procedure SetAgain(AFirst, ACount: Integer; ADB: Double);
     procedure WorkerEnded;
+    procedure RangeEnded;
     function StopAsked: Boolean;
   public
     { ASources: music files and tracks of cue sheets, in the order of the list }
@@ -102,6 +115,13 @@ type
     function Counts: TJobCounts;
     { 0 .. 1 over all files }
     function Progress: Double;
+    { albums being written now, each as one stream on one worker }
+    function AlbumsRunning: Integer;
+    { workers that hold files now (a file, or an album as one stream): at most ThreadCount }
+    function BusyWorkers: Integer;
+    { what is being made a second time now, lowered to prevent clipping: albums as one
+      stream, single files, and the level of the first of them (dB, below 0) }
+    procedure AgainRunning(out AAlbums, AFiles: Integer; out ADB: Double);
     function ThreadCount: Integer;
     function Cancelled: Boolean;
     { since Start, up to the end of the job }
@@ -117,6 +137,12 @@ type
   without blanks and full stops at its two ends; DEFAULT_SUB_FOLDER when nothing
   is left }
 function CleanFolderName(const AName: string): string;
+
+const
+  { the share of a file's progress that writing it takes; the rest is the
+    check that reads it again }
+  CONVERT_SHARE = 0.9;
+
 { the processor's cores but one, from 1 to 8 }
 function DefaultJobThreads: Integer;
 function DefaultJobSettings: TJobSettings;
@@ -129,11 +155,9 @@ procedure PlanTargets(const ASources: array of string; const ASettings: TJobSett
 implementation
 
 uses
-  LazUTF8, AuAudioTypes, ACTags;
+  Math, LazUTF8, AuAudioTypes, ACTags;
 
 const
-  { the share of a file's time that making it takes; the rest is the check }
-  CONVERT_SHARE = 0.9;
 
   ES_SYSTEM_REQUIRED = $00000001;
   ES_CONTINUOUS = $80000000;
@@ -260,6 +284,7 @@ type
   private
     FJob: TConvertJob;
     FFirst, FCount: Integer;      // the files it converts now
+    FSawTrack: Boolean;           // the conversion says which of them it writes
   protected
     procedure Execute; override;
   public
@@ -276,11 +301,24 @@ end;
 
 function TJobWorker.Tell(AStage: TConvertStage; AFraction: Double): Boolean;
 begin
+  if AStage = cgAgain then
+  begin
+    { a stream that clipped begins again, lower }
+    FJob.SetAgain(FFirst, FCount, AFraction);
+    Exit(not FJob.StopAsked);
+  end;
+  if AStage = cgTrack then
+  begin
+    { the files of an album as one stream are written one after the other }
+    FSawTrack := True;
+    if AFraction < 0 then AFraction := 0;
+    FJob.SetTrack(FFirst, FCount, FFirst + Trunc(AFraction), Frac(AFraction));
+    Exit(not FJob.StopAsked);
+  end;
   if AFraction < 0 then AFraction := 0;
   if AFraction > 1 then AFraction := 1;
-  if AStage = cgConvert then AFraction := AFraction * CONVERT_SHARE
-  else AFraction := CONVERT_SHARE + AFraction * (1 - CONVERT_SHARE);
-  FJob.SetProgress(FFirst, FCount, AFraction);
+  if AStage = cgCheck then FJob.SetChecked(FFirst, FCount, AFraction)
+  else if not FSawTrack then FJob.SetProgress(FFirst, FCount, AFraction * CONVERT_SHARE);
   Result := not FJob.StopAsked;
 end;
 
@@ -295,7 +333,12 @@ begin
     Ended := False;
     repeat
       case FJob.Take(R) of
-        tkGot: FJob.RunRange(Self, R);
+        tkGot:
+          try
+            FJob.RunRange(Self, R);
+          finally
+            FJob.RangeEnded;
+          end;
         tkWait: Sleep(5);
         tkEnd: Ended := True;
       end;
@@ -425,6 +468,7 @@ begin
     for I := 1 to High(FQueue) do FQueue[I - 1] := FQueue[I];
     SetLength(FQueue, Length(FQueue) - 1);
     if not ARange.Split then Inc(FLooking);
+    Inc(FBusy);
     Result := tkGot;
   finally
     FLock.Leave;
@@ -500,6 +544,16 @@ begin
   end;
   TJobWorker(AWorker).FFirst := ARange.First;
   TJobWorker(AWorker).FCount := ARange.Count;
+  TJobWorker(AWorker).FSawTrack := False;
+  if ARange.Count > 1 then
+  begin
+    FLock.Enter;
+    try
+      Inc(FAlbums);
+    finally
+      FLock.Leave;
+    end;
+  end;
   Why := '';
   try
     ConvertAlbum(Src, Tgt, FSettings.Options, @TJobWorker(AWorker).Tell, Got);
@@ -537,6 +591,136 @@ begin
         end;
         Progress := 1;
       end;
+    if ARange.Count > 1 then Dec(FAlbums);
+    for I := 0 to High(FAgain) do
+      if FAgain[I].First = ARange.First then
+      begin
+        Delete(FAgain, I, 1);
+        Break;
+      end;  finally
+    FLock.Leave;
+  end;
+end;
+
+{ An album as one stream: the files in front of ACurrent are written, ACurrent
+  is AFraction written, those behind it wait their turn }
+procedure TConvertJob.SetTrack(AFirst, ACount, ACurrent: Integer; AFraction: Double);
+var
+  I: Integer;
+begin
+  FLock.Enter;
+  try
+    for I := AFirst to AFirst + ACount - 1 do
+      with FFiles[I] do
+        if State in [jsWaiting, jsRunning] then
+          if I < ACurrent then
+          begin
+            State := jsRunning;
+            Progress := CONVERT_SHARE;
+          end
+          else if I = ACurrent then
+          begin
+            State := jsRunning;
+            Progress := EnsureRange(AFraction, 0.0, 1.0) * CONVERT_SHARE;
+          end
+          else
+          begin
+            State := jsWaiting;
+            Progress := 0;
+          end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+{ The check reads the new files again one after the other: AFraction is how
+  far it is over all of them }
+procedure TConvertJob.SetChecked(AFirst, ACount: Integer; AFraction: Double);
+var
+  I: Integer;
+begin
+  FLock.Enter;
+  try
+    for I := AFirst to AFirst + ACount - 1 do
+      with FFiles[I] do
+        if State in [jsWaiting, jsRunning] then
+        begin
+          State := jsRunning;
+          Progress := CONVERT_SHARE + EnsureRange(AFraction * ACount - (I - AFirst), 0.0, 1.0) * (1 - CONVERT_SHARE);
+        end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TConvertJob.RangeEnded;
+begin
+  FLock.Enter;
+  try
+    Dec(FBusy);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TConvertJob.BusyWorkers: Integer;
+begin
+  FLock.Enter;
+  try
+    Result := FBusy;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TConvertJob.SetAgain(AFirst, ACount: Integer; ADB: Double);
+var
+  I: Integer;
+begin
+  FLock.Enter;
+  try
+    for I := AFirst to AFirst + ACount - 1 do
+      with FFiles[I] do
+        if State in [jsWaiting, jsRunning] then
+        begin
+          AgainDB := ADB;
+          Progress := 0;
+          { the first file is written first again, the others wait their turn }
+          if I = AFirst then State := jsRunning else State := jsWaiting;
+        end;
+    SetLength(FAgain, Length(FAgain) + 1);
+    FAgain[High(FAgain)].First := AFirst;
+    FAgain[High(FAgain)].Count := ACount;
+    FAgain[High(FAgain)].DB := ADB;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TConvertJob.AgainRunning(out AAlbums, AFiles: Integer; out ADB: Double);
+var
+  I: Integer;
+begin
+  AAlbums := 0;
+  AFiles := 0;
+  ADB := 0;
+  FLock.Enter;
+  try
+    for I := 0 to High(FAgain) do
+    begin
+      if FAgain[I].Count > 1 then Inc(AAlbums) else Inc(AFiles);
+      if I = 0 then ADB := FAgain[I].DB;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TConvertJob.AlbumsRunning: Integer;
+begin
+  FLock.Enter;
+  try
+    Result := FAlbums;
   finally
     FLock.Leave;
   end;

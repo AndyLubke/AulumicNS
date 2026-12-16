@@ -15,14 +15,15 @@ unit TestJobs;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, ACConvert, ACJobs, ACWriters;
+  Classes, SysUtils, fpcunit, testregistry, ACConvert, ACJobs, ACWriters, ACAlbumRows;
 
 type
   TTestJobs = class(TTestCase)
   private
     FDir: string;
     FSet: TJobSettings;
-    procedure WriteWav(const AName: string; AFirst, AFrames: Integer);
+    { ALoud: a square wave that rises above full scale when it is resampled }
+    procedure WriteWav(const AName: string; AFirst, AFrames: Integer; ALoud: Boolean = False);
     { ACount files of AFrames in a folder below the test's; their paths are added to AList }
     procedure MakeFolder(const AFolder: string; ACount, AFrames: Integer; var AList: TStringArray);
     function FileBytes(const AFile: string): TBytes;
@@ -33,6 +34,8 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
+    procedure TheTracksOfAnAlbumAreWrittenOneAfterTheOther;
+    procedure AnAlbumMadeAgainIsShown;
     procedure TheNewFilesGoBesideTheirSources;
     procedure OneFolderKeepsTheSubFolders;
     procedure SourcesThatShareNothingKeepTheirPaths;
@@ -57,7 +60,7 @@ type
 implementation
 
 uses
-  AuAudioTypes, ALCueSheet;
+  AuAudioTypes, ALCueSheet, uOSUtils;
 
 procedure DeleteTree(const ADir: string);
 var
@@ -99,7 +102,7 @@ begin
 end;
 
 { stereo, 16 bit, 44.1 kHz: a piece of two tones that begins AFirst frames in }
-procedure TTestJobs.WriteWav(const AName: string; AFirst, AFrames: Integer);
+procedure TTestJobs.WriteWav(const AName: string; AFirst, AFrames: Integer; ALoud: Boolean);
 var
   F: TFileStream;
   W: TWavWriter;
@@ -111,8 +114,13 @@ begin
   for I := 0 to AFrames - 1 do
     for C := 0 to 1 do
     begin
-      V := Round(32767 * (0.4 * Sin(2 * Pi * 997 * (AFirst + I) / 44100 + C) +
-        0.1 * Sin(2 * Pi * 5003 * (AFirst + I) / 44100 + 2 * C)));
+      if ALoud then
+      begin
+        if ((AFirst + I) and 2) = 0 then V := 32400 else V := -32400;
+      end
+      else
+        V := Round(32767 * (0.4 * Sin(2 * Pi * 997 * (AFirst + I) / 44100 + C) +
+          0.1 * Sin(2 * Pi * 5003 * (AFirst + I) / 44100 + 2 * C)));
       Buf[(I * 2 + C) * 2] := V and $FF;
       Buf[(I * 2 + C) * 2 + 1] := (V shr 8) and $FF;
     end;
@@ -643,7 +651,7 @@ begin
     AssertEquals('a line a file, an empty one, the summary', 5, L.Count);
     AssertEquals('Done: ' + S[0] + ' -> ' + FDir + 'out\A\01 track.flac', L[0]);
     AssertTrue(L[2], Pos('Done: ' + Loud + ' -> ', L[2]) = 1);
-    AssertTrue(L[2], Pos('(lowered by 3.', L[2]) > 0);
+    AssertTrue(L[2], Pos('(lowered by 3.', PointNotation(L[2])) > 0);
     AssertTrue(L[2], Pos(' dB to prevent clipping)', L[2]) > 0);
     AssertEquals('', L[3]);
     AssertTrue(L[4], Pos('3 files converted in ', L[4]) = 1);
@@ -677,6 +685,119 @@ begin
   Job := TConvertJob.Create([], FSet);
   AssertEquals(MAX_JOB_THREADS, Job.ThreadCount);
   Job.Free;
+end;
+
+{ The tracks of an album that is one stream are shown one after the other:
+  one written while a later one waits, and the job says that an album runs
+  (all of it on one worker, whatever the number of threads) }
+procedure TTestJobs.TheTracksOfAnAlbumAreWrittenOneAfterTheOther;
+var
+  List: TStringArray;
+  Job: TConvertJob;
+  F0, F2: TJobFile;
+  SeenOrder, SeenAlbum, SeenBar: Boolean;
+  I, MostBusy: Integer;
+  Row: TAlbumRow;
+  St: TAlbumJobState;
+begin
+  List := nil;
+  MakeFolder('album', 3, 44100 * 3, List);
+  MostBusy := 0;
+  SeenBar := False;
+  Row := Default(TAlbumRow);
+  Row.IsAlbum := True;
+  Row.First := 0;
+  Row.Count := 3;
+  FSet.Options.SampleRate := 96000;
+  FSet.Threads := 8;
+  SeenOrder := False;
+  SeenAlbum := False;
+  Job := TConvertJob.Create(List, FSet);
+  try
+    Job.Start;
+    while not Job.Finished do
+    begin
+      F0 := Job.FileAt(0);
+      F2 := Job.FileAt(2);
+      if (F0.State = jsRunning) and (F0.Progress >= CONVERT_SHARE) and (F2.State = jsWaiting) then
+        SeenOrder := True;
+      if Job.AlbumsRunning = 1 then SeenAlbum := True;
+      if Job.BusyWorkers > MostBusy then MostBusy := Job.BusyWorkers;
+      St := AlbumJobState(Job, Row);
+      if St.Bar and (St.Fraction > 0) and (St.Fraction < 1) then SeenBar := True;
+    end;
+    Job.WaitFor;
+    AssertTrue('the first track written while the last one waited', SeenOrder);
+    AssertTrue('the job said that an album runs', SeenAlbum);
+    AssertEquals('no album after the end', 0, Job.AlbumsRunning);
+    AssertEquals('one core held the album, of eight', 1, MostBusy);
+    AssertEquals('no core after the end', 0, Job.BusyWorkers);
+    AssertTrue('the album row showed its bar on the way', SeenBar);
+    St := AlbumJobState(Job, Row);
+    AssertEquals('and then that it is done', 'Done', St.Text);
+    AssertFalse('without a bar', St.Bar);
+    AssertEquals('all of it', 1.0, St.Fraction, 1e-9);
+    for I := 0 to 2 do
+      AssertTrue(Format('track %d done', [I + 1]), Job.FileAt(I).State = jsDone);
+  finally
+    Job.Free;
+  end;
+end;
+
+procedure TTestJobs.AnAlbumMadeAgainIsShown;
+var
+  List: array of string;
+  Job: TConvertJob;
+  Albums, Files, MostAlbums, I: Integer;
+  DB, SeenDB, FileDB: Double;
+  Row: TAlbumRow;
+  St: TAlbumJobState;
+  SeenRow: Boolean;
+begin
+  List := nil;
+  SetLength(List, 2);
+  for I := 0 to 1 do
+  begin
+    List[I] := FDir + Format('loud\%.2d.wav', [I + 1]);
+    WriteWav(Format('loud\%.2d.wav', [I + 1]), I * 44100 * 3, 44100 * 3, True);
+  end;
+  FSet.Options.SampleRate := 88200;
+  FSet.Threads := 2;
+  Row := Default(TAlbumRow);
+  Row.IsAlbum := True;
+  Row.First := 0;
+  Row.Count := 2;
+  MostAlbums := 0;
+  SeenDB := 0;
+  FileDB := 0;
+  SeenRow := False;
+  Job := TConvertJob.Create(List, FSet);
+  try
+    Job.Start;
+    while not Job.Finished do
+    begin
+      Job.AgainRunning(Albums, Files, DB);
+      if Albums > MostAlbums then MostAlbums := Albums;
+      AssertEquals('no single file is made again', 0, Files);
+      if DB < 0 then SeenDB := DB;
+      if Job.FileAt(1).AgainDB < 0 then FileDB := Job.FileAt(1).AgainDB;
+      St := AlbumJobState(Job, Row);
+      if (St.AgainDB < 0) and St.Bar then SeenRow := True;
+    end;
+    Job.WaitFor;
+    AssertEquals(Failures(Job), 0, Job.Counts.Failed);
+    AssertEquals('the album was made a second time', 1, MostAlbums);
+    AssertTrue('lowered', Job.FileAt(0).Res.LoweredDB < 0);
+    AssertEquals('the job said by how much', Job.FileAt(0).Res.LoweredDB, SeenDB, 1e-9);
+    AssertEquals('every file of it knew', Job.FileAt(0).Res.LoweredDB, FileDB, 1e-9);
+    AssertTrue('the album row said so while it ran', SeenRow);
+    Job.AgainRunning(Albums, Files, DB);
+    AssertEquals('nothing after the end', 0, Albums + Files);
+    AssertEquals('and the row says it is done', 0.0, AlbumJobState(Job, Row).AgainDB);
+    AssertEquals('done, lowered', 'Done, lowered', AlbumJobState(Job, Row).Text);
+  finally
+    Job.Free;
+  end;
 end;
 
 initialization

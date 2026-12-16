@@ -49,6 +49,8 @@ const
   REMOTE_SELECT_PLAY = 0;
   REMOTE_SELECT_NEXT = 1;
   REMOTE_SELECT_ADD = 2;
+  { the place of the first profile in an "eq" command (0 off, 1 the 5-band EQ) }
+  REMOTE_EQ_FIRST_PROFILE = 2;
   { waiting for the main thread; more than this is thrown away }
   REMOTE_QUEUE_MAX = 64;
   { answers waiting for the server thread; more than this are thrown away }
@@ -112,7 +114,11 @@ type
       library's version, the version of the list of playlists, the playlist
       they go to) or of a playlist (the version of the list of playlists, the
       playlist, the one they go to); several rows, or all but some }
-    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo);
+    rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo,
+    { the EQ: a question for the names of the parametric EQ's profiles, and
+      what plays chosen from that list (its version and a place: 0 off, 1 the
+      5-band EQ, REMOTE_EQ_FIRST_PROFILE on the profiles in the list's order) }
+    rcEqList, rcEq);
 
   TRemoteNumbers = array of Integer;
 
@@ -191,6 +197,9 @@ type
     PresetText: string;       // what the bands match: a preset's name, Flat, Custom
     Presets: array of string; // the names of the presets (Flat is not one of them)
     PresetVer: Integer;       // changes with the list
+    EqMode: Integer;          // what plays: 0 off, 1 the 5-band EQ, 2 the parametric EQ
+    EqName: string;           // ... and its profile
+    EqVer: Integer;           // changes with the list of profiles
     ReplayGain: Integer;      // 0 .. 2, as in Preferences
     Shuffle: Integer;         // 0 off, 1 tracks, 2 albums
     RepeatMode: Integer;      // 0 off, 1 all, 2 one track
@@ -256,6 +265,8 @@ function RemoteTrackJson(const AOf: string; AKnown: Boolean; ARating: Integer; A
 function RemoteAlbumJson(const AOf: string; ATracks, ARating: Integer; AMixed, AFavourite: Boolean): string;
 { the state as the page gets it }
 function RemoteStateJson(const N: TRemoteNow): string;
+{ the names of the parametric EQ's profiles, for the list of version AVersion }
+function RemoteEqListJson(AVersion: Integer; const ANames: array of string): string;
 
 implementation
 
@@ -270,7 +281,8 @@ const
     'tone', 'preset', 'rg', 'shuffle', 'repeat', 'stopafter',
     'lsel', 'qsel', 'lall', 'qall', 'qgroups', 'lgroups',
     'pgroups', 'psel', 'pall', 'qfind', 'pfind',
-    'lgo', 'qtrk', 'ptrk', 'ltrk', 'lto', 'ltoall', 'pto', 'ptoall');
+    'lgo', 'qtrk', 'ptrk', 'ltrk', 'lto', 'ltoall', 'pto', 'ptoall',
+    'eqs', 'eq');
   { how many numbers follow the word, and the largest each may be. The two
     commands with rows are read by ParseRows: here they have the numbers in
     front of their rows. }
@@ -279,7 +291,8 @@ const
     1, 2, 1, 1, 1, 1,
     4, 0, 4, 1, 1, 3,
     3, 3, 3, 1, 2,
-    2, 2, 4, 4, 5, 5, 3, 3);
+    2, 2, 4, 4, 5, 5, 3, 3,
+    0, 2);
   CMD_MAX: array[TRemoteCmdKind] of Integer = (0, 0, 0, REMOTE_SEEK_MAX, REMOTE_VOLUME_MAX,
     REMOTE_RATING_MAX, 0, REMOTE_NUMBER_MAX, 0, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
@@ -290,7 +303,8 @@ const
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
     REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
-    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX);
+    REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX, REMOTE_NUMBER_MAX,
+    0, REMOTE_NUMBER_MAX);
   { the commands that name rows, read by ParseRows }
   ROW_COMMANDS = [rcLibSome, rcQueueRemoveSome, rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll,
     rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo];
@@ -548,6 +562,19 @@ begin
   if B then Result := 'true' else Result := 'false';
 end;
 
+function RemoteEqListJson(AVersion: Integer; const ANames: array of string): string;
+var
+  I: Integer;
+begin
+  Result := '{"t":"eqs","ver":' + IntToStr(AVersion) + ',"names":[';
+  for I := 0 to High(ANames) do
+  begin
+    if I > 0 then Result := Result + ',';
+    Result := Result + JsonStr(ANames[I]);
+  end;
+  Result := Result + ']}';
+end;
+
 function RemoteStateJson(const N: TRemoteNow): string;
 var
   I: Integer;
@@ -592,6 +619,9 @@ begin
     + ',"preset":' + JsonStr(N.PresetText)
     + ',"presets":[' + Names + ']'
     + ',"pver":' + IntToStr(N.PresetVer)
+    + ',"eq":' + IntToStr(N.EqMode)
+    + ',"eqname":' + JsonStr(N.EqName)
+    + ',"eqver":' + IntToStr(N.EqVer)
     + ',"rg":' + IntToStr(N.ReplayGain)
     + ',"shuffle":' + IntToStr(N.Shuffle)
     + ',"repeat":' + IntToStr(N.RepeatMode)

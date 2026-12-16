@@ -94,8 +94,10 @@ type
     procedure AnApeTagThatReachesIntoTheSoundIsNotSaved;
     procedure BytesLikeAnId3v1TagInsideApeSoundAreSound;
     procedure DamagedOggFilesAreReadAndSavedWithoutAFault;
+    procedure DamagedWmaTagsAreReadAndSavedWithoutAFault;
     procedure DamagedVorbisFiles;
     procedure DamagedOpusFiles;
+    procedure DamagedWmaFiles;
     procedure ALostVorbisPageIsSilenceCountedByTheSource;
   end;
 
@@ -103,7 +105,7 @@ implementation
 
 uses
   Windows, base64, AuAudioTypes, ALReaderFLAC, ALReaderALAC, ALReaderAPE, ALMp4, ALAudioTypes, ALReaders, ALSourceFactory, ALMetadata, AudioTag, baseTag, tag_id3v2,
-  tag_vorbis, file_ape, file_ogg, TestApe, TestOggTags, TestHelpers;
+  tag_vorbis, file_ape, file_ogg, file_wma, TestApe, TestOggTags, TestWmaTags, TestWma, TestHelpers;
 
 {$I AlacFixtures.inc}
 {$I Mp3Fixtures.inc}
@@ -708,8 +710,109 @@ begin
   Report('Ogg tags');
 end;
 
-procedure TTestDamagedFiles.DamagedVorbisFiles;
+{ The tags of a Windows Media Audio file: the header with its objects damaged
+  every way, read and saved in memory }
+procedure TTestDamagedFiles.DamagedWmaTagsAreReadAndSavedWithoutAFault;
 var
+  Round, I, N, At, Head: Integer;
+  Good, Bad: TBytes;
+  F: string;
+  R: TTagReader;
+begin
+  Good := WmaTaggedFile;
+  Head := Length(Good) - 13400;             // about where the header ends
+  F := MEM + 'good.wma';
+  PutMemFile(F, Good);
+  R := GetFileTagsObject(F);
+  try
+    AssertTrue('its own reader', R is TWmaTagReader);
+    AssertFalse('the tags are read from memory', R.LoadFailed);
+    AssertEquals('A title', R.Tags.GetFrameValue('TITLE'));
+    AssertEquals('both pictures', 2, R.Tags.ImageCount);
+    R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+    AssertTrue('saved into memory', R.SaveToFile(MEM + 'goodsaved.wma'));
+  finally
+    R.Free;
+  end;
+  R := GetFileTagsObject(MEM + 'goodsaved.wma');
+  try
+    AssertEquals('Another title', R.Tags.GetFrameValue('TITLE'));
+    AssertEquals(2, R.Tags.ImageCount);
+  finally
+    R.Free;
+  end;
+
+  F := MEM + 'bad.wma';
+  for Round := 1 to ROUNDS do
+  begin
+    Bad := Copy(Good, 0, Length(Good));
+    case Next(5) of
+      0: SetLength(Bad, Next(Length(Good)));
+      1: begin
+           // bytes changed, most of them where the small objects of the header are
+           N := 1 + Next(6);
+           for I := 1 to N do
+           begin
+             case Next(4) of
+               0: At := Next(Length(Bad));
+               1: At := Next(Head);
+             else
+               At := Next(Min(Length(Bad), 3000));
+             end;
+             Bad[At] := Byte(Next(256));
+           end;
+         end;
+      2: begin
+           // a size that says "everything"
+           At := Next(Min(Length(Bad) - 4, 3000));
+           for I := 0 to 3 do
+             Bad[At + I] := $FF;
+         end;
+      3: begin
+           // a size or a count that says "nothing"
+           At := Next(Min(Length(Bad) - 4, 3000));
+           N := 1 + Next(4);
+           for I := 0 to N - 1 do
+             Bad[At + I] := 0;
+         end;
+    else
+      begin
+        // a piece taken out
+        At := Next(Min(Length(Bad) - 1, Head));
+        N := 1 + Next(Min(Length(Bad) - At - 1, 3000));
+        Move(Bad[At + N], Bad[At], Length(Bad) - At - N);
+        SetLength(Bad, Length(Bad) - N);
+      end;
+    end;
+    PutMemFile(F, Bad);
+    try
+      R := GetFileTagsObject(F, Next(4) = 0);
+      try
+        if Assigned(R) and (not R.LoadFailed) and Assigned(R.Tags) then
+        begin
+          for I := 0 to R.Tags.Count - 1 do
+            if Assigned(R.Tags.Frames[I]) then
+              R.Tags.Frames[I].AsString;
+          R.Tags.SetFrameValue('TITLE', 'Another title', TVorbisFrame);
+          R.Tags.SetFrameValue('GENRE', 'Another genre', TVorbisFrame);
+          if Next(3) = 0 then
+            R.Tags.ClearImages;
+          R.SaveToFile(MEM + 'saved.wma');
+        end;
+      finally
+        R.Free;
+      end;
+    except
+      on E: Exception do
+        if FProblems.Count < 12 then
+          FProblems.Add(Format('.wma round %d: %s "%s" at %s', [Round, E.ClassName, E.Message,
+            Trim(BackTraceStrFunc(ExceptAddr))]));
+    end;
+  end;
+  Report('WMA tags');
+end;
+
+procedure TTestDamagedFiles.DamagedVorbisFiles;var
   Pic: AnsiString;
 begin
   Pic := #0#0#0#3#0#0#0#10'image/jpeg'#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#0#2#88#$FF#$D8#$FF#$E0 +
@@ -733,6 +836,17 @@ begin
   // six channels in several streams, which go through the mix
   Damage(FromString(DecodeStringBase64(OPUS_M_B64)), '.opus', ROUNDS);
   Report('Ogg Opus');
+end;
+
+procedure TTestDamagedFiles.DamagedWmaFiles;
+var
+  Frames: Integer;
+begin
+  // a small file with every kind of tag and two pictures
+  Damage(WmaTaggedFile, '.wma', ROUNDS);
+  // 24 bit in six channels, which go through the mix
+  Damage(WmaFixtureNamed('C', Frames), '.wma', ROUNDS div 2);
+  Report('WMA Lossless');
 end;
 
 { A page of a Vorbis file whose bytes were changed is lost: the file plays to

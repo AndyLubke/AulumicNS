@@ -72,6 +72,14 @@ type
   lines are left out). False when the file cannot be read. }
 function ReadListFile(const AFile: string; ALines: TStrings): Boolean;
 
+type
+  TTextWidthFunc = function(const S: string): Single of object;
+
+{ APath as it fits AMaxW: whole, or its end behind an ellipsis - as many
+  folder names from the end as fit, else the end of the last one. The end
+  of a path names the album; its start is the same for most files. }
+function PathTail(const APath: string; AMaxW: Single; AWidth: TTextWidthFunc): string;
+
 implementation
 
 uses
@@ -314,4 +322,40 @@ begin
   FSeen.Clear;
 end;
 
+function PathTail(const APath: string; AMaxW: Single; AWidth: TTextWidthFunc): string;
+const
+  DOTS = #$E2#$80#$A6;   // the ellipsis
+var
+  I, N: Integer;
+  Tail: string;
+begin
+  Result := APath;
+  if (APath = '') or (AMaxW <= 0) or (AWidth(APath) <= AMaxW) then Exit;
+  { whole folder names from the end: the shortest tail that begins at a
+    delimiter and fits }
+  Result := '';
+  for I := 2 to Length(APath) do
+    if APath[I] in ['\', '/'] then
+    begin
+      Tail := DOTS + Copy(APath, I, MaxInt);
+      if AWidth(Tail) <= AMaxW then
+      begin
+        Result := Tail;
+        Exit;
+      end;
+    end;
+  { not even the last name fits: the end of it, letter by letter (whole
+    characters of UTF-8) }
+  N := UTF8Length(APath);
+  for I := 1 to N do
+  begin
+    Tail := DOTS + UTF8Copy(APath, I + 1, N);
+    if AWidth(Tail) <= AMaxW then
+    begin
+      Result := Tail;
+      Exit;
+    end;
+  end;
+  Result := DOTS;
+end;
 end.

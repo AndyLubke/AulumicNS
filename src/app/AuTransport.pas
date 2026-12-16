@@ -21,7 +21,7 @@ interface
 
 uses
   Windows, Classes, SysUtils, Math, Controls, Forms, LCLType,
-  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, uAppStrings;
+  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, uAppStrings, uEqStore;
 
 type
   { TTransportBar }
@@ -38,6 +38,9 @@ type
     BtnShuffle, BtnStop, BtnPrev, BtnPlay, BtnNext, BtnJump, BtnRepeat: TAuIconButton;
     BtnDevice: TAuDropButton;
     BtnTone, BtnVolume: TAuIconButton;
+    { the small arrow right of the Tone Control button: its menu of what
+      plays (off, tone control, the equalizer's profiles) }
+    BtnToneMenu: TAuIconButton;
     constructor Create(AOwner: TComponent); override;
     procedure DpiChanged; override;
     procedure SetPlaying(V: Boolean);
@@ -145,7 +148,8 @@ begin
   BtnDevice.Caption := 'Default device';
   BtnDevice.Hint := 'Output device';
   BtnDevice.ShowHint := True;
-  BtnTone := Btn(icEqualizer, 'Tone Control (Ctrl+T)');
+  BtnTone := Btn(icEqualizer, 'EQ (Ctrl+T)');
+  BtnToneMenu := Btn(icChevronDown, SoundHintText(False, False, False, ''), 12);
   BtnVolume := Btn(icVolume2, 'Volume (Ctrl+Up / Ctrl+Down, Ctrl+M mute)');
   LblVolPct := Lbl('100%', 10.5, 1);
   { tab order as the bar reads: the seek bar above, then the transport
@@ -160,7 +164,8 @@ begin
   BtnRepeat.TabOrder := 7;
   BtnDevice.TabOrder := 8;
   BtnTone.TabOrder := 9;
-  BtnVolume.TabOrder := 10;
+  BtnToneMenu.TabOrder := 10;
+  BtnVolume.TabOrder := 11;
 end;
 
 procedure TTransportBar.DpiChanged;
@@ -203,7 +208,8 @@ begin
   RightX := Width - S(20);
   BtnVolume.SetBounds(RightX - BW, RowTop + (RowH - BW) div 2 - S(7), BW, BW);
   LblVolPct.SetBounds(BtnVolume.Left - S(8), BtnVolume.Top + BW - S(4), BW + S(16), S(16));
-  BtnTone.SetBounds(BtnVolume.Left - BW - S(10), RowTop + (RowH - BW) div 2, BW, BW);
+  BtnToneMenu.SetBounds(BtnVolume.Left - S(8) - S(18), RowTop + (RowH - BW) div 2, S(18), BW);
+  BtnTone.SetBounds(BtnToneMenu.Left - BW, RowTop + (RowH - BW) div 2, BW, BW);
   W := Math.Min(BtnDevice.PreferredWidth, S(260));
   { never into the transport buttons }
   W := Math.Min(W, BtnTone.Left - S(10) - (BtnRepeat.Left + BW + S(24)));

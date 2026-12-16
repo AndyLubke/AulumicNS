@@ -440,7 +440,7 @@ const
   TARGET_NOTE_WARNING = 'DSD512 needs much power. Choose lower if it stutters.';
 
   { the keyboard shortcuts of the Shortcuts page }
-  SHORTCUTS: array[0..38, 0..1] of string = (
+  SHORTCUTS: array[0..39, 0..1] of string = (
     ('Space', 'Play / pause'),
     ('Ctrl+Left / Ctrl+Right', 'Back / forward 10 seconds'),
     ('Ctrl+Up / Ctrl+Down', 'Volume up / down'),
@@ -449,7 +449,8 @@ const
     ('Ctrl+R', 'Repeat off / all / one'),
     ('Ctrl+J', 'Jump to Now Playing'),
     ('Ctrl+E', 'Stop after current track'),
-    ('Ctrl+T', 'Tone Control'),
+    ('Ctrl+T', 'EQ'),
+    ('Ctrl+Shift+T', 'Compare the EQ with off and back'),
     ('Media keys', 'Play / pause, stop, next, previous'),
     ('Ctrl+O', 'Add files to the playlist'),
     ('Ctrl+F', 'Search the library'),
@@ -1656,7 +1657,7 @@ begin
   FSoftClip := SwitchRow('Enable soft clipping limiter',
     'Rounds off peaks that would clip. Useful with a fixed headroom.');
   Inc(FY, 20);
-  L := AddLabel(FCur, 'Any change of the level (volume below 100%, ReplayGain, headroom, tone control) ' +
+  L := AddLabel(FCur, 'Any change of the level (volume below 100%, ReplayGain, headroom, EQ) ' +
     'means the output is no longer bit-perfect; the badge in the banner shows it.', X0, FY, RW);
   L.WordWrap := True;
   L.VAlign := 0;

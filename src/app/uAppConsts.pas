@@ -171,7 +171,7 @@ const
   UI_TOP_PANEL_DEFAULTHEIGHT  = 200;
 
   // File Paths and Masks
-  FILE_VALID_EXTS             = '.flac,.wav,.aiff,.aif,.aifc,.m4a,.ape,.aac,.mp3,.ogg,.oga,.opus,.dsf,.dff';
+  FILE_VALID_EXTS             = '.flac,.wav,.aiff,.aif,.aifc,.m4a,.ape,.aac,.mp3,.ogg,.oga,.opus,.wma,.dsf,.dff';
   // The library and the user stats are stored by uDbStore (snapshot .adb +
   // journal .jnl)
   FILE_DB                     = 'library.adb';
@@ -206,6 +206,7 @@ var
   AppMusicInfoDir   : string;
   AppLogDir         : string;   // the log file (the data folder)
   AppTagBackupDir   : string;   // the copies of tags as they were before a repair
+  AppEqDir          : string;   // the equalizer's profiles
 
 implementation
 
@@ -225,5 +226,6 @@ initialization
   AppCacheThumbsDir := CacheDir + 'Thumbs\';
   AppLogDir         := AppDataDir;
   AppTagBackupDir   := AppDataDir + 'TagBackups\';
+  AppEqDir          := AppDataDir + 'Equalizer\';
 
 end.

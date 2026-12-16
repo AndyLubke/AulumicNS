@@ -125,8 +125,15 @@ type
 
   TConvertResults = array of TConvertResult;
 
-  TConvertStage = (cgConvert, cgCheck);
-  { AFraction: 0 .. 1 of the stage, over all files of the call. False stops the conversion. }
+  TConvertStage = (cgConvert, cgCheck, cgTrack, cgAgain);
+  { AFraction: 0 .. 1 of the stage, over all files of the call. cgTrack comes
+    beside cgConvert while the sound is written: AFraction is then the number
+    of the file of the call being written (0 = the first) plus how much of it
+    is written (0 .. below 1) - the files of an album as one stream are
+    written one after the other. cgAgain comes once, when a stream that clipped
+    is converted a second time to prevent it: AFraction is then the level in dB
+    it is lowered by (below 0), and cgConvert and cgTrack begin again from the
+    start. False stops the conversion. }
   TConvertProgress = function(AStage: TConvertStage; AFraction: Double): Boolean of object;
 
 function DefaultConvertOptions: TConvertOptions;
@@ -157,6 +164,35 @@ type
   AStop is asked before each. }
 function AlbumRunLength(const ASources: array of string; AFirst: Integer; const AOptions: TConvertOptions;
   AStop: TStopTest = nil): Integer;
+
+type
+  { What a source is for the question whether it joins a stream. Read once,
+    by opening the file as a conversion opens it; no option changes it. }
+  TStreamFacts = record
+    Opens: Boolean;          // a conversion can open it
+    Dsd: Boolean;
+    DsdRate: Integer;        // a DSD file: its bits a second (0: not read)
+    Rate: Integer;           // what its source hands out (a DSD file: the rate of its DSD stage as it is made)
+    Channels: Integer;       // of the file
+    OutChannels: Integer;    // a DSD file: what its DSD stage hands out
+    Bits: Integer;           // what its source hands out
+    CopyMask: Cardinal;      // more than two PCM channels in the usual layout of their number: that layout's mask
+    Decim: array[Boolean] of Byte;   // a DSD file, without and with the 30 kHz filter: bit 0, 1, 2 set when
+                                     // the DSD stage itself hands out its rate / 2, / 4, / 8
+  end;
+
+function ReadStreamFacts(const ASource: string): TStreamFacts;
+{ What a source with these facts is in a stream, as a text: sources that
+  follow each other in one folder (SameFolder) and have the same text are
+  converted as one stream; '' for a source that is converted on its own or
+  cannot be opened. AlbumRunLength decides by these functions, so whoever
+  shows the albums of a list asks them and shows what the conversion does. }
+function StreamKeyOf(const AFacts: TStreamFacts; const AOptions: TConvertOptions): string;
+{ StreamKeyOf of the file's facts, read now }
+function StreamKey(const ASource: string; const AOptions: TConvertOptions): string;
+{ The same text from the chain a conversion really builds for the file }
+function OpenedStreamKey(const ASource: string; const AOptions: TConvertOptions): string;
+function SameFolder(const A, B: string): Boolean;
 
 { Files that no conversion of this program replaces, whatever the options
   say: a new file that would take the name of one gets a number. A job names
@@ -584,6 +620,14 @@ begin
     Result := ATell.Proc(AStage, ATell.Base + EnsureRange(AFraction, 0.0, 1.0) * ATell.Span);
 end;
 
+{ The file of the call being written (ATrack) and how much of it is }
+function ToldTrack(const ATell: TTell; ATrack: Integer; AFraction: Double): Boolean;
+begin
+  Result := True;
+  if Assigned(ATell.Proc) then
+    Result := ATell.Proc(cgTrack, ATrack + EnsureRange(AFraction, 0.0, 0.999));
+end;
+
 type
   { what the stages of one track hand out, before the tracks are joined }
   TTrackFormat = record
@@ -1003,7 +1047,7 @@ var
   Common: TConvertResult;
   Durations: array of Double;
   ToDsd, K, I, Got, P, UnitBytes, PerFrame: Integer;
-  EndRate, UnitsOut, Room, Edge, Skip: Int64;
+  EndRate, UnitsOut, Room, Edge, Skip, TrackStart, TrackUnits: Int64;
   Done, Known, Copied, IsDsf, Clip: Boolean;
   Gain, Fraction: Double;
   Status: TConvertStatus;
@@ -1023,6 +1067,10 @@ var
   begin
     Tr := @T[AFirst + AIndex];
     Tr^.Peak := 0;
+    { where the track begins in what is written, and about how long it is:
+      for how much of it is written }
+    TrackStart := UnitsOut;
+    TrackUnits := Round(Durations[AIndex] * EndRate) * PerFrame;
     if not Tr^.Write then Exit;
     { the level is another one after a mix, for sound that was or becomes
       DSD, and when it was lowered }
@@ -1258,6 +1306,8 @@ begin
       end;
       if Steps <> nil then Fraction := Steps.Progress else Fraction := Chain.GetProgress;
       if not Told(ATell, cgConvert, Fraction) then raise EConvert.Make(csCancelled, '');
+      if TrackUnits > 0 then Fraction := (UnitsOut - TrackStart) / TrackUnits else Fraction := 0;
+      if not ToldTrack(ATell, AFirst + K, Fraction) then raise EConvert.Make(csCancelled, '');
     until Done;
     if not Done then
     begin
@@ -1344,6 +1394,8 @@ begin
         if (Pass = 2) or (not AOpt.PreventClipping) or (Clipped = 0) or (Peak <= Limit) then Break;
         RemoveTemps;
         Lower := (Limit / Peak) * LOWER_MARGIN;
+        { told as it is, not as a share of the work }
+        if Assigned(ATell.Proc) then ATell.Proc(cgAgain, LevelDB(Lower));
       end;
       if Lower <> 1.0 then
         for I := AFirst to AFirst + ACount - 1 do T[I].Res.LoweredDB := LevelDB(Lower);
@@ -1487,19 +1539,173 @@ begin
     ExtractFilePath(ExpandFileName(CueRealFile(B)))) = 0;
 end;
 
+{ Every field of the format a track has in a stream: two tracks with the same
+  text have the same format }
+function FormatKey(const F: TTrackFormat): string;
+begin
+  Result := Format('%d/%d/%d/%d/%d/%x/%d', [F.Rate, F.Channels, F.Bits, Ord(F.FromDsd), F.WantRate, F.Mask,
+    Ord(F.Level)]);
+end;
+
+function OpenedStreamKey(const ASource: string; const AOptions: TConvertOptions): string;
+var
+  F: TTrackFormat;
+begin
+  Result := '';
+  if (OptionsProblem(AOptions) = '') and JoinFormat(ASource, AOptions, F) then Result := FormatKey(F);
+end;
+
+function ReadStreamFacts(const ASource: string): TStreamFacts;
+var
+  Src: TAudioSource;
+  Steps: TDsdFileSteps;
+  Sheet: TCueSheet;
+  CueFile, CueTrack, K: Integer;
+  Roles: TChannelRoles;
+  Usual: Cardinal;
+  Natural: Cardinal;
+  LowPass: Boolean;
+begin
+  Result := Default(TStreamFacts);
+  Result.Dsd := IsDSDFile(ASource);
+  CueFile := -1;
+  CueTrack := -1;
+  Src := nil;
+  try
+    if IsCuePath(ASource) and not CueTrackOf(ASource, Sheet, CueFile, CueTrack) then Exit;
+    if Result.Dsd then
+    begin
+      try
+        Steps := TDsdFileSteps.Create(ASource);
+        try
+          Result.DsdRate := Steps.DsdRate;
+        finally
+          Steps.Free;
+        end;
+      except
+        Result.DsdRate := 0;
+      end;
+      Result.Channels := DsdFileChannels(ASource);
+      if Result.Channels < 1 then Exit;
+      { the DSD stage is asked itself which rates it hands out: the stage a
+        conversion makes, once for each setting of its filter }
+      for LowPass := False to True do
+      begin
+        if Result.Channels > 2 then Src := TDsdMixSource.Create(ASource, LowPass)
+        else Src := TDsdToPcmSource.Create(ASource, 0, LowPass);
+        Natural := Src.GetSampleRate;
+        Result.Rate := Integer(Natural);
+        Result.OutChannels := Src.GetChannels;
+        Result.Bits := Src.GetBitsPerSample;
+        for K := 0 to 2 do
+          if ((Natural shr (K + 1)) shl (K + 1) = Natural) and
+             TDsdToPcmSource(Src).SetOutputRate(Natural shr (K + 1)) then
+            Result.Decim[LowPass] := Result.Decim[LowPass] or Byte(1 shl K);
+        FreeAndNil(Src);
+      end;
+      if (Result.Rate <= 0) or (Result.Rate > MAX_SOURCE_RATE) or (not (Result.Bits in [16, 24, 32])) or
+         (Result.OutChannels < 1) then Exit;
+    end
+    else
+    begin
+      Src := CreatePcmFileSource(ASource);
+      if Src = nil then Exit;
+      Result.Rate := Src.GetSampleRate;
+      Result.Channels := Src.GetChannels;
+      Result.OutChannels := Result.Channels;
+      Result.Bits := Src.GetBitsPerSample;
+      Roles := Src.ChannelRoles;
+      if (Src.GetSampleRate = 0) or (Src.GetSampleRate > MAX_SOURCE_RATE) or
+         (not (Src.GetBitsPerSample in [16, 24, 32])) or (Src.GetChannels < 1) then Exit;
+      if Result.Channels > 2 then
+      begin
+        Usual := UsualChannelMask(Result.Channels);
+        if (Usual <> 0) and ((Roles = nil) or SameRoles(Roles, RolesOfChannelMask(Usual, Result.Channels))) then
+          Result.CopyMask := Usual;
+      end;
+      if CueTrack >= 0 then
+        Src := TCueWindowSource.Create(Src, Sheet.Files[CueFile].Tracks[CueTrack].StartFrames,
+          Sheet.Files[CueFile].Tracks[CueTrack].EndFrames);
+    end;
+    Result.Opens := True;
+  except
+    Result.Opens := False;
+  end;
+  Src.Free;
+end;
+
+function StreamKeyOf(const AFacts: TStreamFacts; const AOptions: TConvertOptions): string;
+var
+  F: TTrackFormat;
+  ToDsd, Factor: Integer;
+  Resampled, Mixed: Boolean;
+begin
+  Result := '';
+  if (not AFacts.Opens) or (OptionsProblem(AOptions) <> '') then Exit;
+  { a DSD file whose bits are copied }
+  if AFacts.Dsd and (AOptions.Target = ctDsf) and
+     ((AOptions.DsdRate = 0) or (Int64(AOptions.DsdRate) * DSD_BASE_RATE = AFacts.DsdRate)) then Exit;
+  ToDsd := DsdMultiple(AOptions);
+  F := Default(TTrackFormat);
+  F.FromDsd := AFacts.Dsd;
+  F.Rate := AFacts.Rate;
+  if ToDsd > 0 then F.WantRate := PCM_TO_DSD_INPUT_RATE
+  else if AOptions.SampleRate > 0 then F.WantRate := AOptions.SampleRate
+  else if AFacts.Dsd and (AFacts.Rate > DSD_PCM_MAX_RATE) then F.WantRate := DSD_PCM_MAX_RATE
+  else F.WantRate := AFacts.Rate;
+  if AFacts.Dsd then
+  begin
+    if (F.WantRate > 0) and (F.WantRate < AFacts.Rate) and (AFacts.Rate mod F.WantRate = 0) then
+    begin
+      Factor := AFacts.Rate div F.WantRate;
+      if ((Factor = 2) and (AFacts.Decim[AOptions.DsdLowPass] and 1 <> 0)) or
+         ((Factor = 4) and (AFacts.Decim[AOptions.DsdLowPass] and 2 <> 0)) or
+         ((Factor = 8) and (AFacts.Decim[AOptions.DsdLowPass] and 4 <> 0)) then F.Rate := F.WantRate;
+    end;
+    F.Channels := AFacts.OutChannels;
+    F.Bits := AFacts.Bits;
+    F.Level := True;
+  end
+  else
+  begin
+    Resampled := F.WantRate <> AFacts.Rate;
+    Mixed := (AFacts.Channels > 2) and ((ToDsd > 0) or AOptions.Stereo or (AOptions.Target = ctApe) or Resampled or
+      (AFacts.CopyMask = 0));
+    if Mixed then
+    begin
+      { what the mix to stereo hands out }
+      F.Channels := 2;
+      F.Bits := 32;
+    end
+    else
+    begin
+      F.Channels := AFacts.Channels;
+      F.Bits := AFacts.Bits;
+      if AFacts.Channels > 2 then F.Mask := AFacts.CopyMask;
+    end;
+    F.Level := Resampled or (ToDsd > 0);
+  end;
+  if F.Level then Result := FormatKey(F);
+end;
+
+function StreamKey(const ASource: string; const AOptions: TConvertOptions): string;
+begin
+  Result := StreamKeyOf(ReadStreamFacts(ASource), AOptions);
+end;
+
 { tracks that follow each other in one folder and have one format are one
   stream, when their sound goes through a resampler or a DSD stage }
 function AlbumRunLength(const ASources: array of string; AFirst: Integer; const AOptions: TConvertOptions;
   AStop: TStopTest): Integer;
 var
-  First, Next: TTrackFormat;
+  First: string;
 begin
   Result := 1;
-  if (OptionsProblem(AOptions) <> '') or (Assigned(AStop) and AStop()) or
-     not JoinFormat(ASources[AFirst], AOptions, First) then Exit;
+  if Assigned(AStop) and AStop() then Exit;
+  First := StreamKey(ASources[AFirst], AOptions);
+  if First = '' then Exit;
   while (AFirst + Result <= High(ASources)) and SameFolder(ASources[AFirst], ASources[AFirst + Result]) and
-        not (Assigned(AStop) and AStop()) and
-        JoinFormat(ASources[AFirst + Result], AOptions, Next) and SameFormat(First, Next) do
+        not (Assigned(AStop) and AStop()) and (StreamKey(ASources[AFirst + Result], AOptions) = First) do
     Inc(Result);
 end;
 

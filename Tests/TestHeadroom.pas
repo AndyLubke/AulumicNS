@@ -87,12 +87,25 @@ type
     procedure AToneCutCostsNoLevel;
     procedure AToneSettingChangedWhilePlayingGlides;
     procedure WithoutTheBoostTheLevelComesBack;
+    procedure AnEqualizerProfilePlaysAsItsCurve;
+    procedure TheEqualizerOffOrFlatLeavesTheSamples;
+    procedure AnEqualizerBoostDoesNotClip;
+    procedure AnEqualizerCutCostsNoLevel;
+    procedure AProfileSwitchedOffWhilePlayingMovesOut;
+    procedure TheEqualizerAndTheToneControlInARow;
+    procedure TheEqualizerWorksOnEachChannelAtEveryBitDepth;
+    procedure BothEqualizerLoopsPlayTheSameBytes;
+    procedure TheRightChannelGoesThroughBothInARowAtEveryBitDepth;
+    procedure AMonoFileThatIsResampledGetsBothSidesFilters;
+    procedure AnAbsurdProfileClipsButRaisesNothing;
+    procedure ASeekEmptiesTheFiltersMemory;
+    procedure AMonoFileWithoutAResamplerGetsBothSidesFilters;
   end;
 
 implementation
 
 uses
-  Math, ALHeadroom, ALSourceFactory, ALAudioTypes, uAudioUtils, TestHelpers;
+  Math, ALHeadroom, ALSourceFactory, ALAudioTypes, uAudioUtils, TestHelpers, AuParamEq;
 
 const
   END_WAIT_MS = 10000;
@@ -927,6 +940,599 @@ begin
   AssertTrue('With the boost: at the ceiling', PeakIn(D, 20000, 40000) > HEADROOM_CEILING * 0.995);
   // the wave itself is at 0.9: untouched again
   AssertEquals('Without it: the wave as it is', 0.9, PeakIn(D, 100000, 150000), 0.005);
+end;
+
+{ ---- the parametric equalizer in the play thread ---- }
+
+// a profile of one peak at the test wave's frequency (11025 Hz)
+function PeakProfile(AGainDB: Double): TEqProfile;
+begin
+  Result := EqFlatProfile;
+  EqAdd(Result.Left, EqFilter(ekPeak, 11025, AGainDB, 2.0));
+end;
+
+// The wave comes out at the level the profile's curve gives, with and
+// without a resampler, and the engine says that the equalizer works
+procedure TTestHeadroomPlayback.AnEqualizerProfilePlaysAsItsCurve;
+var
+  D: TBytes;
+  Info: TSignalInfo;
+  Round: Integer;
+begin
+  WriteSine(FDir + 'eq.wav', SECOND, 0.4);
+  for Round := 0 to 1 do
+  begin
+    if Round = 1 then
+    begin
+      Restart;
+      FResample44To := 88200;
+    end;
+    FEqOn      := True;
+    FEqProfile := PeakProfile(6.0206);            // twice the level
+    FEqProfile.PreampDB := -1.9382;               // times 0.8
+    FRecorder.HoldAfterBuffers(10);
+    Play(FDir + 'eq.wav');
+    AssertTrue('Held', FRecorder.WaitUntilHeld(5000));
+    Info := FThread.GetSignalInfo;
+    FRecorder.GoOn;
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    AssertTrue('The engine says it works', Info.EqActive);
+    AssertFalse('Not bit-perfect', FThread.IsBitPerfect);
+    if Round = 0 then
+      // (the file's own samples lie at 0.707 of the wave's top)
+      AssertEquals('Without a resampler', 0.4 * 0.7071 * 2.0 * 0.8, PeakIn(D, 15000, 30000), 0.003)
+    else
+      AssertEquals('Behind the resampler', 0.4 * 2.0 * 0.8, PeakIn(D, 30000, 60000), 0.004);
+  end;
+end;
+
+// Switched off, or on with a profile that does nothing: the file's samples
+// reach the device untouched
+procedure TTestHeadroomPlayback.TheEqualizerOffOrFlatLeavesTheSamples;
+const
+  FRAMES = 20000;
+var
+  Round: Integer;
+begin
+  WritePatternWav(FDir + 'a.wav', FRAMES);
+  for Round := 0 to 2 do
+  begin
+    if Round > 0 then Restart;
+    FHeadroom := Round = 2;
+    case Round of
+      0: begin FEqOn := False; FEqProfile := PeakProfile(6.0); end;
+      1: begin FEqOn := True;  FEqProfile := EqFlatProfile; end;
+      2: begin FEqOn := True;  FEqProfile := PeakProfile(0.0); end;   // a peak of 0 dB
+    end;
+    Play(FDir + 'a.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    CheckPattern(Format('Round %d: the pattern, untouched', [Round]), FRecorder.Data, 32, 16, 0, 0, FRAMES);
+    AssertTrue(Format('Round %d: bit-perfect', [Round]), FThread.IsBitPerfect);
+    AssertFalse(FThread.GetSignalInfo.EqActive);
+  end;
+end;
+
+// A boost that takes the loud wave over full scale: the automatic headroom
+// looks at the block behind the equalizer and keeps it below, with and
+// without a resampler
+procedure TTestHeadroomPlayback.AnEqualizerBoostDoesNotClip;
+var
+  D: TBytes;
+  Round: Integer;
+begin
+  WriteSine(FDir + 'boost.wav', SECOND, 0.9);
+  for Round := 0 to 1 do
+  begin
+    if Round = 1 then Restart;
+    if Round = 1 then FResample44To := 88200 else FResample44To := 0;
+    FEqOn      := True;
+    FEqProfile := PeakProfile(6.0);
+    FHeadroom  := False;
+    Play(FDir + 'boost.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    AssertTrue(Format('Round %d: the boost clips without headroom', [Round]), FThread.WasClipped);
+
+    Restart;
+    if Round = 1 then FResample44To := 88200 else FResample44To := 0;
+    HeadroomBook.Free;
+    HeadroomBook := THeadroomBook.Create('');
+    FEqOn      := True;
+    FEqProfile := PeakProfile(6.0);
+    FHeadroom  := True;
+    Play(FDir + 'boost.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    AssertFalse(Format('Round %d: not clipped', [Round]), FThread.WasClipped);
+    AssertEquals('No sample at the end of the scale', 0, RailCount(D));
+    AssertTrue(Format('Round %d: never above the ceiling (%.5f)', [Round, PeakIn(D, 0, MaxInt)]),
+      PeakIn(D, 0, MaxInt) <= HEADROOM_CEILING + 1e-6);
+    AssertTrue(Format('Round %d: the tops are at the ceiling (%.4f)', [Round, PeakIn(D, 20000, 40000)]),
+      PeakIn(D, 20000, 40000) > HEADROOM_CEILING * 0.995);
+  end;
+end;
+
+// A cut takes the peaks down: nothing is lowered, and the output is that of
+// a run without headroom to the bit - looking at a block behind the
+// equalizer leaves its filters as they were
+procedure TTestHeadroomPlayback.AnEqualizerCutCostsNoLevel;
+var
+  Plain, D: TBytes;
+  I: Integer;
+begin
+  WriteSine(FDir + 'cut.wav', SECOND, LOUD);
+  FResample44To := 88200;
+  FEqOn      := True;
+  FEqProfile := PeakProfile(-10.0);
+  EqAdd(FEqProfile.Left, EqFilter(ekLowShelf, 200, 3.0));
+  Play(FDir + 'cut.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  Plain := FRecorder.Data;
+  AssertFalse('The cut wave does not clip', FThread.WasClipped);
+  AssertTrue('And is well below full scale', PeakIn(Plain, 0, MaxInt) < 0.9);
+
+  Restart;
+  FResample44To := 88200;
+  FEqOn      := True;
+  FEqProfile := PeakProfile(-10.0);
+  EqAdd(FEqProfile.Left, EqFilter(ekLowShelf, 200, 3.0));
+  FHeadroom  := True;
+  Play(FDir + 'cut.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  AssertEquals('As long as the plain run', Length(Plain), Length(D));
+  for I := 0 to Length(D) div 4 - 1 do
+    if Sample32(D, I) <> Sample32(Plain, I) then
+      Fail(Format('Sample %d differs from the plain run', [I]));
+end;
+
+// The equalizer switched off while the track plays: the level goes from the
+// boosted one to the plain one in the move's time, not in one step
+procedure TTestHeadroomPlayback.AProfileSwitchedOffWhilePlayingMovesOut;
+const
+  WIN = 16;
+var
+  D: TBytes;
+  Boosted, Plain, P: Double;
+  I, First, Last, Frames: Integer;
+begin
+  WriteSine(FDir + 'move.wav', 2 * SECOND, 0.4);
+  FResample44To := 88200;
+  FEqOn      := True;
+  FEqProfile := PeakProfile(6.0);
+  FRecorder.HoldAfterBuffers(10);
+  Play(FDir + 'move.wav');
+  AssertTrue('Held', FRecorder.WaitUntilHeld(5000));
+  FThread.SetEqualizer(PeakProfile(6.0), False);
+  FRecorder.GoOn;
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  Frames  := Length(D) div 8;
+  Boosted := PeakIn(D, 20000, 30000);
+  Plain   := PeakIn(D, 130000, 140000);
+  AssertEquals('The plain wave', 0.4, Plain, 0.004);
+  AssertEquals('The boosted wave', 0.798, Boosted, 0.008);
+  First := -1;
+  Last  := -1;
+  I := 20000;
+  while I + WIN <= Frames - 20000 do
+  begin
+    P := PeakIn(D, I, I + WIN);
+    AssertTrue(Format('Never above the boosted level (%.4f at %d)', [P, I]), P <= Boosted * 1.002);
+    if (First < 0) and (P < Boosted - (Boosted - Plain) * 0.02) then
+      First := I;
+    if (First >= 0) and (P < Plain + (Boosted - Plain) * 0.02) then
+    begin
+      Last := I;
+      Break;
+    end;
+    Inc(I, WIN);
+  end;
+  AssertTrue('The level came down', (First >= 0) and (Last > First));
+  // 40 ms at 88.2 kHz are 3528 frames; between 2 % and 98 % of the way the
+  // eased line needs about 80 % of them
+  AssertTrue(Format('In the move''s time, not at once (%d frames)', [Last - First]),
+    (Last - First > 2000) and (Last - First < 3600));
+  AssertFalse('And the engine says it is out', FThread.GetSignalInfo.EqActive);
+end;
+
+// Both in the chain (as for the moment one hands over to the other): each
+// does its part - the engine itself does not forbid it
+procedure TTestHeadroomPlayback.TheEqualizerAndTheToneControlInARow;
+var
+  ToneOnly, Both: Double;
+begin
+  WriteSine(FDir + 'both.wav', SECOND, 0.2);
+  FTrebleDB := 60;                     // the wave lies in the treble band
+  Play(FDir + 'both.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  ToneOnly := PeakIn(FRecorder.Data, 15000, 30000);
+  AssertTrue(Format('The tone control lifts the wave (%.4f)', [ToneOnly]), ToneOnly > 0.2 * 0.7071 * 1.5);
+
+  Restart;
+  FTrebleDB  := 60;
+  FEqOn      := True;
+  FEqProfile := EqFlatProfile;
+  FEqProfile.PreampDB := -6.0206;      // half
+  Play(FDir + 'both.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  Both := PeakIn(FRecorder.Data, 15000, 30000);
+  AssertEquals('The tone control''s level, halved by the equalizer', ToneOnly * 0.5, Both, ToneOnly * 0.005);
+end;
+
+// the highest sample of one channel in the frames AFrom .. ATo - 1, of full
+// scale, in data of ABits bits and AChannels channels
+function ChannelPeak(const AData: TBytes; ABits, AChannels, AChannel, AFrom, ATo: Integer): Double;
+var
+  I, Step, Pos: Integer;
+  V: Int64;
+begin
+  Result := 0.0;
+  Step := ABits div 8;
+  for I := AFrom to ATo - 1 do
+  begin
+    Pos := (I * AChannels + AChannel) * Step;
+    if Pos + Step > Length(AData) then Break;
+    case ABits of
+      16: V := SmallInt(AData[Pos] or (AData[Pos + 1] shl 8));
+      24:
+        begin
+          V := AData[Pos] or (AData[Pos + 1] shl 8) or (AData[Pos + 2] shl 16);
+          if (V and $800000) <> 0 then V := V - $1000000;
+        end;
+    else
+      V := LongInt(AData[Pos] or (AData[Pos + 1] shl 8) or (AData[Pos + 2] shl 16) or (AData[Pos + 3] shl 24));
+    end;
+    if Abs(V) / (Int64(1) shl (ABits - 1)) > Result then
+      Result := Abs(V) / (Int64(1) shl (ABits - 1));
+  end;
+end;
+
+// Left twice as loud, right half as loud: each channel gets its own filters
+// in every sample loop of the play thread - a device of 16, 24 and 32 bit
+// without a resampler, and behind the resampler; and a file of one channel
+procedure TTestHeadroomPlayback.TheEqualizerWorksOnEachChannelAtEveryBitDepth;
+const
+  BITS: array[0..3] of Integer = (16, 24, 32, 32);
+var
+  D, Raw: TBytes;
+  Pass, N, V: Integer;
+  Own: Double;
+begin
+  WriteSine(FDir + 'lr.wav', SECOND, 0.4);
+  for Pass := 0 to 3 do
+  begin
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    if Pass = 3 then FResample44To := 88200;
+    FEqOn      := True;
+    FEqProfile := PeakProfile(6.0206);
+    FEqProfile.Split := True;
+    EqAdd(FEqProfile.Right, EqFilter(ekPeak, 11025, -6.0206, 2.0));
+    Play(FDir + 'lr.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    // (without a resampler the file's own samples lie at 0.707 of the wave's top)
+    if Pass = 3 then Own := 0.4 else Own := 0.4 * 0.7071;
+    AssertEquals(Format('Round %d: left, twice as loud', [Pass]), Own * 2.0,
+      ChannelPeak(D, BITS[Pass], 2, 0, 15000, 30000), Own * 0.02);
+    AssertEquals(Format('Round %d: right, half as loud', [Pass]), Own * 0.5,
+      ChannelPeak(D, BITS[Pass], 2, 1, 15000, 30000), Own * 0.02);
+  end;
+
+  // one channel, behind the resampler: the left filters
+  Raw := nil;
+  SetLength(Raw, SECOND * 2);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(0.4 * Sin(Pi / 2 * N + Pi / 4) * 32768.0 * Min(1.0, Min(N, SECOND - 1 - N) / 4410));
+    Raw[N * 2]     := Byte(V and $FF);
+    Raw[N * 2 + 1] := Byte((V shr 8) and $FF);
+  end;
+  WriteWavData(FDir + 'mono.wav', 44100, 16, 1, Raw);
+  Restart;
+  FResample44To := 88200;
+  FEqOn      := True;
+  FEqProfile := PeakProfile(6.0206);
+  FEqProfile.Split := True;
+  EqAdd(FEqProfile.Right, EqFilter(ekPeak, 11025, -6.0206, 2.0));
+  Play(FDir + 'mono.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  N := FRecorder.Opens(FRecorder.OpenCount - 1).Format.Channels;
+  AssertEquals('One channel: twice as loud', 0.8, ChannelPeak(D, 32, N, 0, 30000, 60000), 0.02);
+end;
+
+{ The play thread hands the equalizer both channels of a frame at once.
+  With the two channels side by side in one register and with the Pascal
+  loop, the device gets the same bytes: at 16, 24 and 32 bit and behind the
+  resampler, with left and right apart (more filters on the left) and the
+  tone control in front. }
+procedure TTestHeadroomPlayback.BothEqualizerLoopsPlayTheSameBytes;
+const
+  BITS: array[0..3] of Integer = (16, 24, 32, 32);
+  LOOPS: array[0..1] of string = ('pascal', 'sse2');
+var
+  D: array[0..1] of TBytes;
+  Pass, L, I: Integer;
+begin
+  WriteSine(FDir + 'lr.wav', SECOND, 0.3);
+  try
+    for Pass := 0 to 3 do
+    begin
+      for L := 0 to 1 do
+      begin
+        SetEqSimd(LOOPS[L]);
+        Restart;
+        FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+        if Pass = 3 then FResample44To := 88200;
+        FTrebleDB  := 30;
+        FEqOn      := True;
+        FEqProfile := PeakProfile(4.0);
+        FEqProfile.Split := True;
+        EqAdd(FEqProfile.Left, EqFilter(ekLowShelf, 200, 3, 0.7));
+        EqAdd(FEqProfile.Left, EqFilter(ekPeak, 3000, -2, 1.4));
+        EqAdd(FEqProfile.Right, EqFilter(ekPeak, 11025, -5, 2.0));
+        Play(FDir + 'lr.wav');
+        AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+        CheckNoError;
+        D[L] := Copy(FRecorder.Data);
+      end;
+      AssertTrue(Format('Round %d: something was played', [Pass]), Length(D[0]) > 10000);
+      AssertEquals(Format('Round %d: as many bytes', [Pass]), Length(D[0]), Length(D[1]));
+      for I := 0 to High(D[0]) do
+        if D[0][I] <> D[1][I] then
+          Fail(Format('Round %d: byte %d differs', [Pass, I]));
+      AssertTrue(Format('Round %d: left and right differ', [Pass]),
+        Abs(ChannelPeak(D[0], BITS[Pass], 2, 0, 15000, 30000) -
+            ChannelPeak(D[0], BITS[Pass], 2, 1, 15000, 30000)) > 0.02);
+    end;
+  finally
+    SetEqSimd('auto');
+  end;
+end;
+
+{ The right sample of a frame is read ahead and goes through the tone
+  control and the equalizer together with the left one. A file whose right
+  channel is half as loud as its left one comes out half as loud on the
+  right, with the tone control and the equalizer both raising the tone:
+  at 16, 24 and 32 bit and behind the resampler. }
+procedure TTestHeadroomPlayback.TheRightChannelGoesThroughBothInARowAtEveryBitDepth;
+const
+  BITS: array[0..3] of Integer = (16, 24, 32, 32);
+var
+  Raw, D: TBytes;
+  Pass, N, V: Integer;
+  PlainL, L, R: Double;
+begin
+  Raw := nil;
+  SetLength(Raw, SECOND * 4);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(0.2 * Sin(Pi / 2 * N + Pi / 4) * 32768.0 * Min(1.0, Min(N, SECOND - 1 - N) / 4410));
+    Raw[N * 4]     := Byte(V and $FF);
+    Raw[N * 4 + 1] := Byte((V shr 8) and $FF);
+    V := V div 2;
+    Raw[N * 4 + 2] := Byte(V and $FF);
+    Raw[N * 4 + 3] := Byte((V shr 8) and $FF);
+  end;
+  WriteWavData(FDir + 'half.wav', 44100, 16, 2, Raw);
+  for Pass := 0 to 3 do
+  begin
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    if Pass = 3 then FResample44To := 88200;
+    FTrebleDB := 0;
+    FEqOn     := False;
+    Play(FDir + 'half.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    PlainL := ChannelPeak(FRecorder.Data, BITS[Pass], 2, 0, 15000, 30000);
+
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    if Pass = 3 then FResample44To := 88200;
+    FTrebleDB  := 60;
+    FEqOn      := True;
+    FEqProfile := PeakProfile(6.0206);
+    Play(FDir + 'half.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    L := ChannelPeak(D, BITS[Pass], 2, 0, 15000, 30000);
+    R := ChannelPeak(D, BITS[Pass], 2, 1, 15000, 30000);
+    AssertTrue(Format('Round %d: both raise the left (%.4f from %.4f)', [Pass, L, PlainL]), L > PlainL * 2.5);
+    AssertEquals(Format('Round %d: the right is half the left', [Pass]), L / 2, R, L * 0.01);
+  end;
+end;
+
+{ one channel, resampled, with left and right apart: each speaker gets its
+  own filters (the left twice as loud, the right half as loud) }
+procedure TTestHeadroomPlayback.AMonoFileThatIsResampledGetsBothSidesFilters;
+var
+  Raw, D: TBytes;
+  N, V: Integer;
+begin
+  Raw := nil;
+  SetLength(Raw, SECOND * 2);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(0.4 * Sin(Pi / 2 * N + Pi / 4) * 32768.0 * Min(1.0, Min(N, SECOND - 1 - N) / 4410));
+    Raw[N * 2]     := Byte(V and $FF);
+    Raw[N * 2 + 1] := Byte((V shr 8) and $FF);
+  end;
+  WriteWavData(FDir + 'mono.wav', 44100, 16, 1, Raw);
+  FResample44To := 88200;
+  FEqOn      := True;
+  FEqProfile := PeakProfile(6.0206);
+  FEqProfile.Split := True;
+  EqAdd(FEqProfile.Right, EqFilter(ekPeak, 11025, -6.0206, 2.0));
+  Play(FDir + 'mono.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  AssertEquals('Left: twice as loud', 0.8, ChannelPeak(D, 32, 2, 0, 30000, 60000), 0.02);
+  AssertEquals('Right: half as loud', 0.2, ChannelPeak(D, 32, 2, 1, 30000, 60000), 0.02);
+end;
+
+{ how many samples of one channel lie at the top of the scale }
+function ChannelMax(const AData: TBytes; ABits, AChannels, AChannel: Integer): Double;
+var
+  I, Step, Pos: Integer;
+  V: Int64;
+begin
+  Result := 0.0;
+  Step := ABits div 8;
+  I := 0;
+  while True do
+  begin
+    Pos := (I * AChannels + AChannel) * Step;
+    if Pos + Step > Length(AData) then Break;
+    case ABits of
+      16: V := SmallInt(AData[Pos] or (AData[Pos + 1] shl 8));
+      24:
+        begin
+          V := AData[Pos] or (AData[Pos + 1] shl 8) or (AData[Pos + 2] shl 16);
+          if (V and $800000) <> 0 then V := V - $1000000;
+        end;
+    else
+      V := LongInt(AData[Pos] or (AData[Pos + 1] shl 8) or (AData[Pos + 2] shl 16) or (AData[Pos + 3] shl 24));
+    end;
+    if V / (Int64(1) shl (ABits - 1)) > 0.99 then Result := Result + 1.0;
+    Inc(I);
+  end;
+end;
+
+{ ten filters of +30 dB on one frequency (more than any profile may add,
+  handed straight to the play thread): the samples are clipped, nothing
+  raises, at every bit depth }
+procedure TTestHeadroomPlayback.AnAbsurdProfileClipsButRaisesNothing;
+const
+  BITS: array[0..2] of Integer = (16, 24, 32);
+var
+  Pass, I: Integer;
+begin
+  WriteSine(FDir + 'loud.wav', SECOND div 2, 0.9);
+  for Pass := 0 to High(BITS) do
+  begin
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    FEqOn      := True;
+    FEqProfile := EqFlatProfile;
+    FEqProfile.PreampDB := EQ_MAX_PREAMP_DB;
+    for I := 1 to EQ_MAX_FILTERS do EqAdd(FEqProfile.Left, EqFilter(ekPeak, 11025, EQ_MAX_GAIN_DB, 1.0));
+    Play(FDir + 'loud.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    AssertTrue(Format('%d bit: clipped', [BITS[Pass]]), FThread.WasClipped);
+    { (a value far beyond what a whole number holds must still clip at the
+      top of the scale, not wrap to the bottom) }
+    AssertTrue(Format('%d bit: the tops at full scale (%.0f samples)', [BITS[Pass], ChannelMax(FRecorder.Data, BITS[Pass], 2, 0)]),
+      ChannelMax(FRecorder.Data, BITS[Pass], 2, 0) > 1000);
+  end;
+end;
+
+{ A seek into silence: what the filters remember of the music before the
+  seek must not sound on behind it. One second of a 100 Hz tone, then one of
+  silence; the seek goes from the tone into the silence - once with a narrow
+  equalizer filter on the tone (it rings for a tenth of a second), once with
+  the tone control. }
+procedure TTestHeadroomPlayback.ASeekEmptiesTheFiltersMemory;
+const
+  FRAMES = 2 * SECOND;
+var
+  Raw, D: TBytes;
+  N, V, Pass: Integer;
+  ResetAt: Int64;
+begin
+  Raw := nil;
+  SetLength(Raw, FRAMES * 4);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(0.25 * Sin(2 * Pi * 100 * N / SECOND) * 32767.0);
+    Raw[N * 4]     := Byte(V and $FF);
+    Raw[N * 4 + 1] := Byte((V shr 8) and $FF);
+    Raw[N * 4 + 2] := Raw[N * 4];
+    Raw[N * 4 + 3] := Raw[N * 4 + 1];
+  end;
+  WriteWavData(FDir + 'tone-silence.wav', 44100, 16, 2, Raw);
+  for Pass := 0 to 1 do
+  begin
+    if Pass > 0 then Restart;
+    FEqOn := Pass = 0;
+    FTrebleDB := 0;
+    if Pass = 0 then
+    begin
+      FEqProfile := EqFlatProfile;
+      EqAdd(FEqProfile.Left, EqFilter(ekPeak, 100, 6, 15));
+    end
+    else
+      FTrebleDB := 60;
+    FRecorder.HoldAfterBuffers(6);
+    Play(FDir + 'tone-silence.wav');
+    AssertTrue('Held in the tone', FRecorder.WaitUntilHeld(5000));
+    FThread.Seek(0.75);
+    FRecorder.GoOn;
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    AssertEquals('One seek', 1, FRecorder.Resets);
+    D := FRecorder.Data;
+    ResetAt := FRecorder.ResetDataPos;
+    AssertTrue(Format('Pass %d: the tone played before the seek', [Pass]),
+      PeakIn(D, 4410, ResetAt div 8) > 0.2);
+    AssertTrue('Something follows the seek', Length(D) div 8 > ResetAt div 8 + 1000);
+    AssertEquals(Format('Pass %d: silence from the first frame after the seek', [Pass]),
+      0.0, PeakIn(D, ResetAt div 8, Length(D) div 8), 0.0);
+  end;
+end;
+
+{ one channel without a resampler: it is two channels before the gain stage,
+  so each speaker gets its own filters there too }
+procedure TTestHeadroomPlayback.AMonoFileWithoutAResamplerGetsBothSidesFilters;
+var
+  Raw, D: TBytes;
+  N, V: Integer;
+begin
+  Raw := nil;
+  SetLength(Raw, SECOND * 2);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(0.4 * Sin(Pi / 2 * N + Pi / 4) * 32768.0 * Min(1.0, Min(N, SECOND - 1 - N) / 4410));
+    Raw[N * 2]     := Byte(V and $FF);
+    Raw[N * 2 + 1] := Byte((V shr 8) and $FF);
+  end;
+  WriteWavData(FDir + 'mono.wav', 44100, 16, 1, Raw);
+  FEqOn      := True;
+  FEqProfile := PeakProfile(6.0206);
+  FEqProfile.Split := True;
+  EqAdd(FEqProfile.Right, EqFilter(ekPeak, 11025, -6.0206, 2.0));
+  Play(FDir + 'mono.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  AssertEquals('Two channels reach the device', SECOND * 8, Length(D));
+  { (without a resampler the samples of this sine lie at 0.707 of its height) }
+  AssertEquals('Left: twice as loud', 0.8 * Sqrt(0.5), ChannelPeak(D, 32, 2, 0, 15000, 30000), 0.01);
+  AssertEquals('Right: half as loud', 0.2 * Sqrt(0.5), ChannelPeak(D, 32, 2, 1, 15000, 30000), 0.01);
+  { and the tone control }
+  Restart;
+  FEqOn := False;
+  FTrebleDB := 60;
+  Play(FDir + 'mono.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  AssertTrue('The treble raised on the left', ChannelPeak(D, 32, 2, 0, 15000, 30000) > 0.4);
+  AssertEquals('And the same on the right', ChannelPeak(D, 32, 2, 0, 15000, 30000),
+    ChannelPeak(D, 32, 2, 1, 15000, 30000), 1e-6);
 end;
 
 initialization

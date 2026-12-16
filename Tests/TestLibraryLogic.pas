@@ -66,6 +66,7 @@ type
     procedure NumberComparisons;
     procedure AllConditionsMustMatch;
     procedure CodecAndResolution;
+    procedure AResolutionRuleHoldsInEveryNotation;
     procedure UnknownTagsAreIgnored;
     procedure DateIsCompared;
   end;
@@ -597,6 +598,37 @@ begin
   T := MakeTrack('D:\Music\DSD\01 - Track.dsf', 'Track', 'X', 'DSD Album');
   T.SampleRate := 2822400;
   AssertTrue('DSD codec', EvaluateTrack(ParseQuery('%codec% IS dsd'), @T, nil));
+end;
+
+{ A rule on the resolution is stored as text: it must find the same tracks
+  on a PC that writes 44,1 as on one that writes 44.1, whichever way the
+  rule was typed }
+procedure TTestTrackQuery.AResolutionRuleHoldsInEveryNotation;
+var
+  Old: TFormatSettings;
+  Pass: Integer;
+begin
+  FTrack.SampleRate := 44100;
+  FTrack.BitDepth   := 16;
+  Old := DefaultFormatSettings;
+  try
+    for Pass := 0 to 1 do
+    begin
+      if Pass = 1 then
+      begin
+        DefaultFormatSettings.DecimalSeparator  := ',';
+        DefaultFormatSettings.ThousandSeparator := '.';
+      end;
+      AssertTrue(Format('Pass %d: typed with a point', [Pass]), Matches('%resolution% HAS 44.1'));
+      AssertTrue(Format('Pass %d: typed with a comma', [Pass]), Matches('%resolution% HAS 44,1'));
+      AssertTrue(Format('Pass %d: the whole text', [Pass]), Matches('%resolution% IS 16-bit / 44.1 kHz'));
+      AssertTrue(Format('Pass %d: the whole text with a comma', [Pass]), Matches('%resolution% IS 16-bit / 44,1 kHz'));
+      AssertFalse(Format('Pass %d: another rate', [Pass]), Matches('%resolution% HAS 48.0'));
+      AssertTrue(Format('Pass %d: two values', [Pass]), Matches('%resolution% HAS 96,0 OR 44,1'));
+    end;
+  finally
+    DefaultFormatSettings := Old;
+  end;
 end;
 
 { The Date field of a rule: the date text of the tag, else the year }

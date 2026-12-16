@@ -415,6 +415,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .setrow.col { flex-direction: column; align-items: stretch; gap: 8px; }
 .setname { flex: 1; min-width: 0; }
 .setname .lsub { white-space: normal; }
+.setname .eqname, .setname .lsub { display: block; text-align: left; }
 button.setrow { cursor: pointer; }
 .setval { flex: none; color: var(--dim); font-size: 15px; display: flex; align-items: center; gap: 4px; }
 .setval svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -765,14 +766,12 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
           </button>
         </div>
         <div class="section" role="heading" aria-level="3">Sound</div>
-        <div class="setrow">
-          <div class="setname"><div>Tone Control</div><div class="lsub" id="sToneNote"></div></div>
-          <button type="button" class="switch" id="sTone" role="switch" aria-checked="false" aria-label="Tone Control">
-            <span class="track"><span class="knob"></span></span><span class="word" id="sToneWord">Off</span>
-          </button>
-        </div>
-        <button type="button" class="setrow" id="sPreset">
-          <span class="setname">Tone preset</span>
+        <button type="button" class="setrow" id="sEq" aria-haspopup="dialog">
+          <span class="setname"><span class="eqname">EQ</span><span class="lsub" id="sToneNote"></span></span>
+          <span class="setval"><span id="sEqText"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></span>
+        </button>
+        <button type="button" class="setrow" id="sPreset" hidden>
+          <span class="setname">5-band EQ preset</span>
           <span class="setval"><span id="sPresetText"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg></span>
         </button>
         <div class="setrow col">
@@ -2438,13 +2437,55 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
   /* what Aulumic has: the state of every setting, at every state that comes */
   function showSettings() {
     if (!st) return;
-    setSwitch('sTone', !!st.tone);
-    $('sToneNote').textContent = st.tonedsd ? 'Not used while DSD plays as DSD.' : '';
+    $('sEqText').textContent = eqText();
+    $('sToneNote').textContent = st.tonedsd && st.eq ? 'Not used while DSD plays as DSD.' : '';
     $('sPresetText').textContent = st.preset || '';
+    /* the preset belongs to the 5-band EQ: only while it plays */
+    $('sPreset').hidden = st.eq !== 1;
+    /* another list of profiles: the names known are no longer the ones */
+    if (st.eqver !== eqVer) eqNames = null;
     setChecked($('sRg'), st.rg);
     setChecked($('sShuffle'), st.shuffle);
     setChecked($('sRepeat'), st.repeat);
     setSwitch('sStop', !!st.stopafter);
+  }
+
+  /* ---- the EQ: off, the 5-band EQ or a profile of the parametric EQ ----
+     The names of the profiles are asked for when the sheet opens and the
+     list the page has is not the one Aulumic has (st.eqver). A choice names
+     the list's version and a place: 0 off, 1 the 5-band EQ, 2 on the
+     profiles in the list's order. */
+  var eqNames = null, eqVer = 0, eqDue = 0;
+
+  function eqText() {
+    if (!st || !st.eq) return 'Off';
+    if (st.eq === 1) return '5-band';
+    return st.eqname || 'Parametric';
+  }
+
+  function eqOpen() {
+    if (!st) return;
+    if (eqNames && eqVer === st.eqver) { eqSheet(); return; }
+    eqDue = Date.now() + 5000;
+    send('eqs');
+  }
+
+  function eqMessage(m) {
+    eqNames = m.names || [];
+    eqVer = m.ver;
+    /* the answer opens the sheet only when it was asked for a moment ago */
+    if (eqDue && Date.now() < eqDue) { eqDue = 0; eqSheet(); }
+  }
+
+  function eqSheet() {
+    var choices = [{ label: 'Off', on: !st.eq }, { label: '5-band EQ', on: st.eq === 1 }];
+    eqNames.forEach(function (n) { choices.push({ label: n, on: st.eq === 2 && n === st.eqname }); });
+    var ver = eqVer;
+    var buttons = choices.map(function (c, place) {
+      return { label: (c.on ? '✓  ' : '') + c.label, run: function () { send('eq ' + ver + ' ' + place); } };
+    });
+    openSheet('EQ', eqNames.length ? '' : 'No parametric EQ profiles yet: they are made in Aulumic\'s EQ window.',
+      buttons, true);
   }
 
   function presetSheet() {
@@ -2453,7 +2494,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     var buttons = names.map(function (n, i) {
       return { label: (n === st.preset ? '✓  ' : '') + n, run: function () { send('preset ' + st.pver + ' ' + i); } };
     });
-    openSheet('Tone preset', st.preset === 'Custom' ? 'Now: Custom' : '', buttons, true);
+    openSheet('5-band EQ preset', st.preset === 'Custom' ? 'Now: Custom' : '', buttons, true);
   }
 
   /* ---- several rows at once: Select, then a tap ticks a row ----
@@ -2893,6 +2934,8 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
       findMessage(m);
     } else if (m.t === 'trk') {
       trackMessage(m);
+    } else if (m.t === 'eqs') {
+      eqMessage(m);
     }
   }
 
@@ -3210,11 +3253,7 @@ body[data-l="wide"] .cover { width: min(100%, max(130px, calc(100vh - 430px))); 
     });
     /* the settings of Aulumic go there; the page shows them when Aulumic
        has taken them (a moment later, with the state) */
-    $('sTone').addEventListener('click', function () {
-      if (!st) return;
-      setSwitch('sTone', !st.tone);
-      send('tone ' + (st.tone ? 0 : 1));
-    });
+    $('sEq').addEventListener('click', eqOpen);
     $('sStop').addEventListener('click', function () {
       if (!st) return;
       setSwitch('sStop', !st.stopafter);

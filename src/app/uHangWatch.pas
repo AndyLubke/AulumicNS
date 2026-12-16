@@ -523,7 +523,7 @@ begin
   WinThreads := TList.Create;
   try
     L.Add('Aulumic hang report');
-    L.Add('Time: ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+    L.Add('Time: ' + FormatDateTime('yyyy-mm-dd hh":"nn":"ss', Now));
     L.Add(AReason);
     L.Add(Format('Main window $%.8x (thread %d), IsHungAppWindow = %d; main thread %d',
       [PtrUInt(AWnd), WinTid(AWnd), Ord(IsHungAppWindow_(AWnd)), DWORD(MainThreadID)]));
@@ -744,7 +744,7 @@ begin
       Hung := False;
       { one write: the empty line and the text together }
       AppendLine(LineEnding + Format('%s: the main window answered again (about %.1f s after this report).',
-        [FormatDateTime('hh:nn:ss', Now), (GetTickCount64 - HungSince) / 1000]));
+        [FormatDateTime('hh":"nn":"ss', Now), (GetTickCount64 - HungSince) / 1000]));
       FFile := '';
     end;
   end;

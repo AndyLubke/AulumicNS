@@ -635,7 +635,7 @@ begin
   if IsError then Severity := '[ERROR] '
   else if IsWarning then Severity := '[WARNING] '
   else Severity := '[INFO]  ';
-  E.Line := FormatDateTime('hh:nn:ss', Now) + ' - ' + Severity + AMessage;
+  E.Line := FormatDateTime('hh":"nn":"ss', Now) + ' - ' + Severity + AMessage;
   E.Kind := AKind;
   E.IsError := IsError;
   Put(E);

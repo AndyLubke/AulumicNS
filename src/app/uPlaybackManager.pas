@@ -18,7 +18,8 @@ uses
   Classes, SysUtils, Forms, Controls, Dialogs, ALAudioEngine, ALMetadata,
   ALReaders, uAppConsts, AuDialogs, uFileLockRegistry, uAudioUtils,
   ALAudioTypes, uPlaybackIOWorker, uDriveKeepAlive,
-  ALSourceFactory;  // TPreparedNext
+  ALSourceFactory,  // TPreparedNext
+  AuParamEq;        // TEqProfile
 
 type
   TPlaybackState  = (psStopped, psPlaying, psPaused, psMaintenance);
@@ -156,6 +157,12 @@ type
     // it took (a multiple of 44.1 kHz) plus 1 - nothing higher is asked of
     // this device again. Forgotten with FLowRaised (another device).
     FDsdCap            : Integer;
+    // The parametric equalizer: on or not, its profile and that profile's
+    // name (for the Signal Path). While it is on, the tone control is off:
+    // one of the two works at a time.
+    FEqOn              : Boolean;
+    FEqProfile         : TEqProfile;
+    FEqName            : string;
     FDsdCapKey         : string;   // the device and the targets it was learned with
 
     // The "Two-List" Memory System
@@ -195,6 +202,7 @@ type
     FConfig          : TManagerConfig;
 
     procedure PrepareEngineForTrack(const AFilePath: string);
+    function ToneForEngine(const AState: TToneState): TToneState;
     procedure AttemptPlayCurrent;
     // Second halves of the background requests (UI thread)
     procedure ProcessIOResults;
@@ -289,6 +297,13 @@ type
     // while a track change's info is still on its way (it is read anew).
     procedure RefreshTrackInfo;
     procedure SetToneControl(const State: TToneState);
+    { The equalizer: on or not, its profile and the profile's name. It
+      takes the tone control's place while it is on (the tone settings are
+      kept). A change while music plays moves in without a step. }
+    procedure SetEqualizer(const AProfile: TEqProfile; AOn: Boolean; const AName: string = '');
+    property EqualizerOn: Boolean read FEqOn;
+    property EqualizerProfile: TEqProfile read FEqProfile;
+    property EqualizerName: string read FEqName;
 
     function  GetEngineStats: TAudioStats;
     // The stages of the signal path (the badge popup)
@@ -341,7 +356,7 @@ function DsdBufferFor(const AConfig: TManagerConfig; const AFilePath: string): I
 
 implementation
 
-uses AuLog, Math, uAppStrings, uOSUtils;
+uses AuLog, Math, uAppStrings, uOSUtils, ALPcmToDsdSource;
 
 function DsdBufferFor(const AConfig: TManagerConfig): Integer;
 begin
@@ -1524,7 +1539,43 @@ begin
   FConfig.ToneHighMidWidth := State.HighMidWidth;
 
   if Assigned(FAudioEngine) then
-    FAudioEngine.SetToneControl(State);
+    FAudioEngine.SetToneControl(ToneForEngine(State));
+end;
+
+{ the tone settings as the engine gets them: off while the equalizer is on }
+function TPlaybackManager.ToneForEngine(const AState: TToneState): TToneState;
+begin
+  Result := AState;
+  if FEqOn then Result.DirectMode := True;
+end;
+
+procedure TPlaybackManager.SetEqualizer(const AProfile: TEqProfile; AOn: Boolean; const AName: string);
+var
+  T: TToneState;
+begin
+  FEqProfile := AProfile;
+  EqSanitize(FEqProfile);
+  FEqOn   := AOn;
+  FEqName := AName;
+  if not Assigned(FAudioEngine) then Exit;
+  FAudioEngine.SetEqualizer(FEqProfile, FEqOn);
+  { the tone control leaves or comes back with it }
+  T := Default(TToneState);
+  T.DirectMode   := FConfig.ToneDirect;
+  T.BassDB       := FConfig.ToneBassDB;
+  T.LowMidDB     := FConfig.ToneLowMidDB;
+  T.MidDB        := FConfig.ToneMidDB;
+  T.HighMidDB    := FConfig.ToneHighMidDB;
+  T.TrebleDB     := FConfig.ToneTrebleDB;
+  T.BassHz       := FConfig.ToneBassHz;
+  T.LowMidHz     := FConfig.ToneLowMidHz;
+  T.MidHz        := FConfig.ToneMidHz;
+  T.HighMidHz    := FConfig.ToneHighMidHz;
+  T.TrebleHz     := FConfig.ToneTrebleHz;
+  T.LowMidWidth  := FConfig.ToneLowMidWidth;
+  T.MidWidth     := FConfig.ToneMidWidth;
+  T.HighMidWidth := FConfig.ToneHighMidWidth;
+  FAudioEngine.SetToneControl(ToneForEngine(T));
 end;
 
 procedure TPlaybackManager.ToggleRepeat;
@@ -2303,7 +2354,8 @@ begin
   ToneCfg.MidWidth     := FConfig.ToneMidWidth;
   ToneCfg.HighMidWidth := FConfig.ToneHighMidWidth;
 
-  FAudioEngine.SetToneControl(ToneCfg);
+  FAudioEngine.SetToneControl(ToneForEngine(ToneCfg));
+  FAudioEngine.SetEqualizer(FEqProfile, FEqOn);
 
   if IsDSDFile(AFilePath) then
   begin
@@ -2419,6 +2471,14 @@ begin
   else Result := Default(TSignalInfo);
   // a DSD rate this device refused is not asked of it again
   if Result.PcmToDsdCap > 0 then FDsdCap := Result.PcmToDsdCap;
+  // the equalizer as it was asked for (the engine says whether it works)
+  Result.EqWanted   := FEqOn;
+  Result.EqName     := FEqName;
+  Result.EqPreampDB := FEqProfile.PreampDB;
+  { the filters that change the sound at the rate it works at }
+  if Result.PcmToDsd then Result.EqFilters := EqWorkingFilters(FEqProfile, PCM_TO_DSD_INPUT_RATE)
+  else if Result.OutRate > 0 then Result.EqFilters := EqWorkingFilters(FEqProfile, Result.OutRate)
+  else Result.EqFilters := EqFilterCount(FEqProfile);
 end;
 
 function TPlaybackManager.GetEngineStats: TAudioStats;

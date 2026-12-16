@@ -25,8 +25,8 @@ interface
 
 uses
   Windows, Classes, SysUtils, Math, Controls, Forms, Dialogs, IniFiles, LCLType,
-  AuTheme, AuIcons, AuControls, AuMenus, AuLists, AuForms, AuAppIcon, AuFolderPicker,
-  ACFileList, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo;
+  AuGfx, AuTheme, AuIcons, AuControls, AuMenus, AuLists, AuForms, AuAppIcon, AuFolderPicker,
+  ACFileList, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo, ACAlbumRows;
 
 const
   APP_NAME = 'Aulumic Converter';
@@ -57,13 +57,27 @@ type
     FInfoSeen: Integer;
     FPaneLeft: Boolean;
     FRowMenu: TAuMenu;             // kept until its item has run
-    FMenuRow: Integer;
+    FMenuFile: Integer;            // the file of the row the menu is for (an album: its first)
+    FMenuNew: string;              // a new file of that row ('': none yet)
+    { the rows of the list: albums and their files (ACAlbumRows) }
+    FRows: TAlbumRows;
+    FAlbumWas: array of Boolean;   // each album row was selected at the last change
+    FFactsSeen: Integer;
     FIconBig, FIconSmall: HICON;
     FLastFolder: string;
+    FThemeBtn: Integer;            // the title bar's sun / moon button
     procedure BuildUI;
+    procedure ShowThemeButton;
+    procedure ThemeLooksChanged(Sender: TObject);
     procedure ToolbarResize(Sender: TObject);
     procedure StatusResize(Sender: TObject);
     procedure ListCell(Sender: TObject; Row, Col: Integer; var AText: string);
+    procedure ListDrawCell(Sender: TObject; G: TGfx; Row, Col: Integer; X, Y, W, H: Single; var Handled: Boolean);
+    function ListTextWidth(const S: string): Single;
+    procedure PaneChanged(Sender: TObject);
+    procedure UpdateMainButton;
+    procedure SetCount(const AText: string);
+    procedure SetNote(const AText: string);
     procedure ListSelChange(Sender: TObject);
     procedure AddFilesClick(Sender: TObject);
     procedure AddFolderClick(Sender: TObject);
@@ -80,6 +94,7 @@ type
     procedure SetToolsEnabled(AOn: Boolean);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure PlacePane(Sender: TObject);
+    procedure ThemeClick(Sender: TObject);
     procedure SideClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure AboutClick(Sender: TObject);
@@ -88,7 +103,9 @@ type
     procedure ListRowContext(Sender: TObject; Row: Integer; P: TPoint);
     procedure MnOpenSource(Sender: TObject);
     procedure MnOpenNew(Sender: TObject);
-    function NewFileOf(ARow: Integer): string;
+    function NewFileOf(AFile: Integer): string;
+    procedure RebuildRows(AKeep: Boolean);
+    function FileOfRow(ARow: Integer): Integer;
     function Busy: Boolean;
     function TakeHandedOver(const AListFile: string): Boolean;
     procedure TakeCommandLine;
@@ -111,6 +128,9 @@ type
     function CanTakeFiles: Boolean;
     { as the Start button does it }
     procedure StartJob;
+    { the status line's sentence about what Start will make, after the
+      settings were set by the program (pictures) }
+    procedure UpdateSummary;
     { chooses a row, as a click does (pictures) }
     procedure SelectRow(ARow: Integer);
     { waits, at most AMs, until every file of the list was looked at (pictures) }
@@ -122,7 +142,8 @@ type
 var
   ConverterForm: TConverterForm;
 
-{ The theme of the settings file, before the first window is made }
+{ The theme of the settings file, or of the command line, before the first
+  window is made }
 procedure ApplyStartTheme;
 
 implementation
@@ -177,8 +198,8 @@ begin
   except
     // a settings file that cannot be read: the standard look
   end;
-  if (Mode < Ord(Low(TAuThemeMode))) or (Mode > Ord(High(TAuThemeMode))) then Mode := Ord(tmDark);
-  if (Accent < 0) or (Accent >= AccentCount) then Accent := 0;
+  ChooseStartTheme(Application.GetOptionValue('theme'), Application.GetOptionValue('accent'),
+    Mode, Accent, Mode, Accent);
   SetTheme(TAuThemeMode(Mode), Accent);
 end;
 
@@ -238,12 +259,15 @@ begin
   OnDropFiles := @FormDropFiles;
   ActiveControl := FList;
   TakeCommandLine;
+  UpdateSummary;
+  UpdateMainButton;
   { a window made for a picture is not one to hand files to }
   if not Application.HasOption('shot') then FReceiver := TListReceiver.Create(@TakeHandedOver);
 end;
 
 destructor TConverterForm.Destroy;
 begin
+  RemoveThemeListener(@ThemeLooksChanged);
   if FIconBig <> 0 then DestroyIcon(FIconBig);
   if FIconSmall <> 0 then DestroyIcon(FIconSmall);
   FreeAndNil(FReceiver);
@@ -337,6 +361,10 @@ begin
   FPane.Width := S(PANE_W);
   FPane.OnStart := @StartClick;
   FPane.OnCancel := @CancelClick;
+  FPane.OnChange := @PaneChanged;
+  FThemeBtn := TitleBar.AddButton(icSun, '', @ThemeClick);
+  ShowThemeButton;
+  AddThemeListener(@ThemeLooksChanged);
   TitleBar.AddButton(icSidebar, 'Move the settings to the other side of the list', @SideClick);
   TitleBar.AddButton(icHelp, 'Help (F1)', @HelpClick);
   TitleBar.AddButton(icInfo, 'About Aulumic Converter', @AboutClick);
@@ -385,6 +413,7 @@ begin
   FList.AddColumn('Folder', 300, 0, True);
   FList.EmptyText := 'No files yet.' + LineEnding + 'Add files or folders, or drop them here.';
   FList.OnGetCell := @ListCell;
+  FList.OnDrawCell := @ListDrawCell;
   FList.OnSelChange := @ListSelChange;
   FList.OnRowContext := @ListRowContext;
 
@@ -415,12 +444,18 @@ end;
 
 procedure TConverterForm.StatusResize(Sender: TObject);
 var
-  BarW: Integer;
+  BarW, Avail, CW, NoteX: Integer;
 begin
   BarW := 0;
   if FBar.Visible then BarW := S(PANE_W - MARGIN * 2);
-  FCount.SetBounds(S(MARGIN), S(6), S(220), S(22));
-  FNote.SetBounds(S(MARGIN + 230), S(6), Math.Max(0, FStatus.Width - S(MARGIN * 2 + 230) - BarW - S(12)), S(22));
+  { the summary as wide as it is; a note beside it keeps room to be read }
+  Avail := Math.Max(0, FStatus.Width - S(MARGIN) * 2 - BarW - S(12));
+  CW := Ceil(TextWidth(FCount.Caption, FCount.Font)) + S(4);
+  if FNote.Caption <> '' then CW := Math.Min(CW, Avail * 3 div 5)
+  else CW := Math.Min(CW, Avail);
+  FCount.SetBounds(S(MARGIN), S(6), Math.Max(0, CW), S(22));
+  NoteX := S(MARGIN) + CW + S(24);
+  FNote.SetBounds(NoteX, S(6), Math.Max(0, FStatus.Width - NoteX - S(MARGIN) - BarW - S(12)), S(22));
   FBar.SetBounds(FStatus.Width - S(MARGIN) - BarW, (FStatus.Height - S(6)) div 2, BarW, S(6));
 end;
 
@@ -444,6 +479,28 @@ begin
   FListArea.Constraints.MinWidth := S(LIST_MIN_W);
 end;
 
+{ the sun in the dark theme, the moon in the light one: what a click
+  switches to (a theme that follows Windows shows the look it has now) }
+procedure TConverterForm.ShowThemeButton;
+begin
+  if ThemeIsDark then
+    TitleBar.SetButton(FThemeBtn, icSun, 'Switch to the light theme')
+  else
+    TitleBar.SetButton(FThemeBtn, icMoon, 'Switch to the dark theme');
+end;
+
+procedure TConverterForm.ThemeLooksChanged(Sender: TObject);
+begin
+  ShowThemeButton;
+end;
+
+procedure TConverterForm.ThemeClick(Sender: TObject);
+begin
+  if ThemeIsDark then SetTheme(tmLight, AccentIndex)
+  else SetTheme(tmDark, AccentIndex);
+  ShowThemeButton;
+end;
+
 procedure TConverterForm.SideClick(Sender: TObject);
 begin
   FPaneLeft := not FPaneLeft;
@@ -462,84 +519,243 @@ end;
 
 { more files of the list were looked at: their columns and the line under the list }
 procedure TConverterForm.InfoTick(Sender: TObject);
+var
+  More: Boolean;
 begin
+  More := False;
   if FInfos.Version <> FInfoSeen then
   begin
     FInfoSeen := FInfos.Version;
+    More := True;
+  end;
+  if FInfos.FactsVersion <> FFactsSeen then
+  begin
+    FFactsSeen := FInfos.FactsVersion;
+    More := True;
+  end;
+  if More then
+  begin
+    { album tags and what each file is in a stream decide the album rows }
+    RebuildRows(True);
     FList.Invalidate;
     ShowInfoLine;
   end;
-  if FInfos.Pending = 0 then FInfoTimer.Enabled := False;
+  if (FInfos.Pending = 0) and (FInfos.FactsPending = 0) then FInfoTimer.Enabled := False;
 end;
 
-{ the line under the list: more about the file that was clicked }
+function SameRows(const A, B: TAlbumRows): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if Result then
+    for I := 0 to High(A) do
+      if (A[I].IsAlbum <> B[I].IsAlbum) or (A[I].First <> B[I].First) or (A[I].Count <> B[I].Count) or
+         (A[I].OneStream <> B[I].OneStream) or (A[I].Settled <> B[I].Settled) or (A[I].Title <> B[I].Title) or
+         (A[I].Parent <> B[I].Parent) then Exit(False);
+end;
+
+function ToIntegerArray(const A: TIntArray): TIntegerArray;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(A));
+  for I := 0 to High(A) do Result[I] := A[I];
+end;
+
+{ The rows of the list from the files and what is known of them so far.
+  AKeep: the files that were selected stay selected, the focus stays on its
+  file (or album) and the first file in view stays in view. }
+procedure TConverterForm.RebuildRows(AKeep: Boolean);
+var
+  RowFiles: TRowFiles;
+  NewRows: TAlbumRows;
+  Opt: TConvertOptions;
+  Facts: TStreamFacts;
+  Info: TSourceInfo;
+  Sel: array of Boolean;
+  SelFiles, SelRows: TIntArray;
+  I, FocusFile, TopFile, Focus, TopRow_: Integer;
+  FocusAlbum, TopAlbum: Boolean;
+
+  { the row of a file, or of the album that begins with it }
+  function RowFor(AFile: Integer; AAlbum: Boolean): Integer;
+  begin
+    Result := RowOfFile(FRows, AFile);
+    if AAlbum and (Result > 0) and FRows[Result - 1].IsAlbum and (FRows[Result - 1].First = AFile) then Dec(Result);
+  end;
+
+begin
+  Opt := FPane.Options;
+  RowFiles := nil;
+  SetLength(RowFiles, FFiles.Count);
+  for I := 0 to FFiles.Count - 1 do
+  begin
+    RowFiles[I].Path := FFiles[I].Path;
+    if FInfos.GetFacts(RowFiles[I].Path, Facts) then
+    begin
+      RowFiles[I].Known := True;
+      RowFiles[I].Key := StreamKeyOf(Facts, Opt);
+    end;
+    if FInfos.Get(RowFiles[I].Path, Info) then RowFiles[I].Album := Info.Album;
+  end;
+  NewRows := BuildAlbumRows(RowFiles);
+  if AKeep and SameRows(FRows, NewRows) then Exit;
+
+  SelFiles := nil;
+  FocusFile := -1;
+  FocusAlbum := False;
+  TopFile := -1;
+  TopAlbum := False;
+  if AKeep and (Length(FRows) = FList.RowCount) then
+  begin
+    Sel := nil;
+    SetLength(Sel, Length(FRows));
+    for I := 0 to High(FRows) do Sel[I] := FList.Selected[I];
+    SelFiles := FilesOfRows(FRows, Sel);
+    I := FList.FocusedRow;
+    if (I >= 0) and (I <= High(FRows)) then
+    begin
+      FocusFile := FRows[I].First;
+      FocusAlbum := FRows[I].IsAlbum;
+    end;
+    I := FList.TopRow;
+    if (I >= 0) and (I <= High(FRows)) then
+    begin
+      TopFile := FRows[I].First;
+      TopAlbum := FRows[I].IsAlbum;
+    end;
+  end;
+
+  FRows := NewRows;
+  FAlbumWas := nil;
+  SetLength(FAlbumWas, Length(FRows));
+  FList.RowCount := Length(FRows);
+  if AKeep then
+  begin
+    SelRows := RowsOfFiles(FRows, SelFiles);
+    for I := 0 to High(SelRows) do
+      if FRows[SelRows[I]].IsAlbum then FAlbumWas[SelRows[I]] := True;
+    Focus := -1;
+    if FocusFile >= 0 then Focus := RowFor(FocusFile, FocusAlbum);
+    Top := -1;
+    if TopFile >= 0 then Top := RowFor(TopFile, TopAlbum);
+    FList.RestoreSelection(ToIntegerArray(SelRows), Focus, Top);
+  end
+  else
+    FList.ClearSelection;
+  FList.Changed;
+end;
+
+function TConverterForm.FileOfRow(ARow: Integer): Integer;
+begin
+  Result := -1;
+  if (ARow >= 0) and (ARow <= High(FRows)) and not FRows[ARow].IsAlbum then Result := FRows[ARow].First;
+end;
+
+{ the line under the list: more about the file or album that was clicked }
 procedure TConverterForm.ShowInfoLine;
 var
-  Row: Integer;
+  Row, I, N: Integer;
   Rows: TIntegerArray;
   Info: TSourceInfo;
+  Fmts: array of string;
+  Infos: array of TSourceInfo;
+  Known: array of Boolean;
 begin
   Row := -1;
   if FList.SelCount > 0 then
   begin
     Row := FList.FocusedRow;
-    if (Row < 0) or (Row >= FFiles.Count) or not FList.Selected[Row] then
+    if (Row < 0) or (Row > High(FRows)) or not FList.Selected[Row] then
     begin
       Rows := FList.SelectedRows;
       if Length(Rows) > 0 then Row := Rows[0] else Row := -1;
     end;
   end;
-  if (Row < 0) or (Row >= FFiles.Count) then
+  if (Row < 0) or (Row > High(FRows)) then
   begin
-    if FFiles.Count > 0 then FInfoLine.Caption := 'Click a file to see more about it.'
+    if FFiles.Count > 0 then FInfoLine.Caption := 'Click a file or an album to see more about it.'
     else FInfoLine.Caption := '';
   end
-  else if FInfos.Get(FFiles[Row].Path, Info) then
-    FInfoLine.Caption := ACSourceInfo.DetailsText(FFiles[Row].Format, Info)
+  else if FRows[Row].IsAlbum then
+  begin
+    N := FRows[Row].Count;
+    Fmts := nil;
+    Infos := nil;
+    Known := nil;
+    SetLength(Fmts, N);
+    SetLength(Infos, N);
+    SetLength(Known, N);
+    for I := 0 to N - 1 do
+    begin
+      Fmts[I] := FFiles[FRows[Row].First + I].Format;
+      Known[I] := FInfos.Get(FFiles[FRows[Row].First + I].Path, Infos[I]);
+    end;
+    FInfoLine.Caption := AlbumDetails(FRows[Row], Fmts, Infos, Known);
+  end
   else
-    FInfoLine.Caption := FFiles[Row].Format + ' ...';
+  begin
+    I := FRows[Row].First;
+    if FInfos.Get(FFiles[I].Path, Info) then
+      FInfoLine.Caption := ACSourceInfo.DetailsText(FFiles[I].Format, Info)
+    else
+      FInfoLine.Caption := FFiles[I].Format + ' ...';
+  end;
   FInfoLine.Invalidate;
 end;
 
 { a click with the right button chooses the row as one with the left does }
 procedure TConverterForm.ListRowContext(Sender: TObject; Row: Integer; P: TPoint);
+var
+  I: Integer;
+  Album: Boolean;
 begin
-  if (Row < 0) or (Row >= FFiles.Count) then Exit;
-  if not FList.Selected[Row] then FList.SelectOnly(Row);
-  FBtnRemove.Enabled := (FList.SelCount > 0) and not Busy;
-  ShowInfoLine;
-  { the folders of the file and of what was made of it }
-  FMenuRow := Row;
+  if (Row < 0) or (Row > High(FRows)) then Exit;
+  if not FList.Selected[Row] then
+  begin
+    FList.SelectOnly(Row);
+    ListSelChange(nil);
+  end;
+  { the folders of the files and of what was made of them }
+  Album := FRows[Row].IsAlbum;
+  FMenuFile := FRows[Row].First;
+  FMenuNew := '';
+  for I := FRows[Row].First to FRows[Row].First + FRows[Row].Count - 1 do
+    if FMenuNew = '' then FMenuNew := NewFileOf(I);
   FreeAndNil(FRowMenu);
   FRowMenu := TAuMenu.Create;
   FRowMenu.Add('Open folder...', @MnOpenSource, icFolder);
-  FRowMenu.Add('Open folder of the new file...', @MnOpenNew, icFolder).Enabled := NewFileOf(Row) <> '';
+  if Album then FRowMenu.Add('Open folder of the new files...', @MnOpenNew, icFolder).Enabled := FMenuNew <> ''
+  else FRowMenu.Add('Open folder of the new file...', @MnOpenNew, icFolder).Enabled := FMenuNew <> '';
   FRowMenu.Popup(P.X, P.Y);
 end;
 
-{ the file a job made of this row ('': none yet) }
-function TConverterForm.NewFileOf(ARow: Integer): string;
+{ the file a job made of this file of the list ('': none yet) }
+function TConverterForm.NewFileOf(AFile: Integer): string;
 begin
   Result := '';
-  if (FJob = nil) or (ARow < 0) or (ARow >= FJob.Count) then Exit;
-  with FJob.FileAt(ARow) do
+  if (FJob = nil) or (AFile < 0) or (AFile >= FJob.Count) then Exit;
+  with FJob.FileAt(AFile) do
     if State = jsDone then Result := Target;
 end;
 
 procedure TConverterForm.MnOpenSource(Sender: TObject);
 begin
-  if (FMenuRow >= 0) and (FMenuRow < FFiles.Count) then
-    ShowFileInFolder(CueRealFile(FFiles[FMenuRow].Path));
+  if (FMenuFile >= 0) and (FMenuFile < FFiles.Count) then
+    ShowFileInFolder(CueRealFile(FFiles[FMenuFile].Path));
 end;
 
 procedure TConverterForm.MnOpenNew(Sender: TObject);
 begin
-  ShowFileInFolder(NewFileOf(FMenuRow));
+  if FMenuNew <> '' then ShowFileInFolder(FMenuNew);
 end;
 
+{ a row of the list (an album row or a file's) }
 procedure TConverterForm.SelectRow(ARow: Integer);
 begin
-  if (ARow < 0) or (ARow >= FFiles.Count) then Exit;
+  if (ARow < 0) or (ARow > High(FRows)) then Exit;
   FList.SelectOnly(ARow);
   ListSelChange(nil);
 end;
@@ -549,44 +765,208 @@ var
   Until_: QWord;
 begin
   Until_ := GetTickCount64 + QWord(AMs);
-  while (FInfos.Pending > 0) and (GetTickCount64 < Until_) do Sleep(10);
+  while ((FInfos.Pending > 0) or (FInfos.FactsPending > 0)) and (GetTickCount64 < Until_) do Sleep(10);
   InfoTick(nil);
 end;
 
 procedure TConverterForm.ListCell(Sender: TObject; Row, Col: Integer; var AText: string);
 var
   Info: TSourceInfo;
+  F: Integer;
 begin
+  AText := '';
+  if (Row < 0) or (Row > High(FRows)) then Exit;
+  F := FRows[Row].First;
+  if FRows[Row].IsAlbum then
+  begin
+    case Col of
+      COL_NAME: AText := FRows[Row].Title;
+      COL_STATE: AText := AlbumJobState(FJob, FRows[Row]).Text;
+      COL_FOLDER: AText := FFiles[F].Folder;
+    end;
+    Exit;
+  end;
   case Col of
-    COL_NAME: AText := FFiles[Row].Name;
-    COL_FORMAT: AText := FFiles[Row].Format;
+    COL_NAME: AText := FFiles[F].Name;
+    COL_FORMAT: AText := FFiles[F].Format;
     COL_BITS, COL_RATE:
-      if not FInfos.Get(FFiles[Row].Path, Info) then AText := '...'
+      if not FInfos.Get(FFiles[F].Path, Info) then AText := '...'
       else if Col = COL_BITS then AText := ACSourceInfo.BitsText(Info)
       else AText := ACSourceInfo.RateText(Info);
-    COL_FOLDER: AText := FFiles[Row].Folder;
+    COL_FOLDER: AText := FFiles[F].Folder;
     COL_STATE:
-      begin
-        AText := '';
-        if (FJob <> nil) and (Row < FJob.Count) then
-          with FJob.FileAt(Row) do
-            case State of
-              jsWaiting: AText := 'Waiting';
-              jsRunning: AText := Format('%d %%', [Round(Progress * 100)]);
-              jsDone:
-                if Res.LoweredDB < 0 then AText := 'Done, lowered'
-                else if Res.ClippedSamples > 0 then AText := 'Done, clipped'
-                else AText := 'Done';
-              jsLeft: AText := 'Left (was there)';
-              jsFailed: AText := 'Failed';
-              jsCancelled: AText := 'Cancelled';
+      if (FJob <> nil) and (F < FJob.Count) then
+        with FJob.FileAt(F) do
+          case State of
+            jsWaiting: AText := 'Waiting';
+            { how much of the file is written; the check after it is short }
+            jsRunning:
+              if AgainDB < 0 then AText := Format('Pass 2: %d %%', [Math.Min(100, Round(Progress / CONVERT_SHARE * 100))])
+              else AText := Format('%d %%', [Math.Min(100, Round(Progress / CONVERT_SHARE * 100))]);
+            jsDone:
+              if Res.LoweredDB < 0 then AText := 'Done, lowered'
+              else if Res.ClippedSamples > 0 then AText := 'Done, clipped'
+              else AText := 'Done';
+            jsLeft: AText := 'Left (was there)';
+            jsFailed: AText := 'Failed';
+            jsCancelled: AText := 'Cancelled';
+          end;
+  end;
+end;
+
+{ An album row: its icon and name over the first four columns, its state with
+  a bar while a job writes it. The tracks of an album are indented under it.
+  The Folder column shows the end of a path: the start is the same for most
+  files, the end names the album. }
+procedure TConverterForm.ListDrawCell(Sender: TObject; G: TGfx; Row, Col: Integer; X, Y, W, H: Single;
+  var Handled: Boolean);
+var
+  Pad, Indent: Integer;
+  C, Dim: TARGB;
+  T, Count_: string;
+  Span, TW, BX, BW: Single;
+  Bold: TGfxFont;
+  St: TAlbumJobState;
+  Sel: Boolean;
+begin
+  if (Row < 0) or (Row > High(FRows)) then Exit;
+  Pad := S(10);
+  Sel := FList.Selected[Row];
+  Dim := clTextDim;
+  if Sel then Dim := clText;
+  if FRows[Row].IsAlbum then
+  begin
+    Handled := True;
+    case Col of
+      COL_NAME:
+        begin
+          Span := FList.ColumnLeft(COL_STATE) - FList.ColumnLeft(COL_NAME) - 2 * Pad;
+          DrawIcon(G, icAlbum, X + Pad + S(8), Y + H / 2, S(16), Dim);
+          Indent := S(26);
+          Bold := UIFont(13, True);
+          T := FRows[Row].Title;
+          Count_ := AlbumCountText(FRows[Row]);
+          St := AlbumJobState(FJob, FRows[Row]);
+          if St.AgainDB < 0 then Count_ := Count_ + ', ' + AgainText;
+          TW := TextWidth(T, Bold);
+          { the name gives way to the number of tracks, never the other way round }
+          if TW > Span - Indent - TextWidth(Count_, UIFont(12)) - S(14) then
+            TW := Math.Max(S(40), Span - Indent - TextWidth(Count_, UIFont(12)) - S(14));
+          G.Text(T, X + Pad + Indent, Y, TW, H, Bold, clText, 0, 1);
+          G.Text(Count_, X + Pad + Indent + TW + S(14), Y, Math.Max(0, Span - Indent - TW - S(14)), H, UIFont(12),
+            Dim, 0, 1);
+        end;
+      COL_STATE:
+        begin
+          St := AlbumJobState(FJob, FRows[Row]);
+          if St.Bar then
+          begin
+            G.Text(St.Text, X + Pad, Y, S(40), H, UIFont(13), Dim, 0, 1);
+            BX := X + Pad + S(42);
+            BW := W - 2 * Pad - S(42);
+            if BW > S(8) then
+            begin
+              G.FillRound(BX, Y + H / 2 - S(2), BW, S(4), S(2), clBorder);
+              if St.Fraction > 0 then
+                G.FillRound(BX, Y + H / 2 - S(2), Math.Max(S(4), BW * St.Fraction), S(4), S(2), clAccent);
             end;
+          end
+          else
+            G.Text(St.Text, X + Pad, Y, W - 2 * Pad, H, UIFont(13), Dim, 0, 1);
+        end;
+      COL_FOLDER:
+        G.Text(PathTail(FFiles[FRows[Row].First].Folder, W - 2 * Pad, @ListTextWidth), X + Pad, Y, W - 2 * Pad, H,
+          UIFont(13), Dim, 0, 1);
+    end;
+    { Format, Bit depth and Sample rate are under the name }
+    Exit;
+  end;
+  case Col of
+    COL_NAME:
+      begin
+        Handled := True;
+        Indent := 0;
+        if FRows[Row].Parent >= 0 then Indent := S(26);
+        G.Text(FFiles[FRows[Row].First].Name, X + Pad + Indent, Y, W - 2 * Pad - Indent, H, UIFont(13), clText, 0, 1);
+      end;
+    COL_FOLDER:
+      begin
+        Handled := True;
+        if Sel then C := clText else C := clTextDim;
+        G.Text(PathTail(FFiles[FRows[Row].First].Folder, W - 2 * Pad, @ListTextWidth), X + Pad, Y, W - 2 * Pad, H,
+          UIFont(13), C, 0, 1);
       end;
   end;
 end;
 
-procedure TConverterForm.ListSelChange(Sender: TObject);
+function TConverterForm.ListTextWidth(const S: string): Single;
 begin
+  Result := TextWidth(S, UIFont(13));
+end;
+
+procedure TConverterForm.PaneChanged(Sender: TObject);
+begin
+  { a setting decides which albums are one stream }
+  if not Busy then RebuildRows(True);
+  UpdateSummary;
+end;
+
+{ The status line says what Start will make of the list }
+procedure TConverterForm.UpdateSummary;
+var
+  Paths: array of string;
+  I: Integer;
+begin
+  if Busy then Exit;
+  Paths := nil;
+  SetLength(Paths, FFiles.Count);
+  for I := 0 to FFiles.Count - 1 do Paths[I] := FFiles[I].Path;
+  SetCount(FPane.Summary(Paths));
+end;
+
+{ One main button at a time: Add files while the list is empty, Start once
+  it holds files }
+procedure TConverterForm.UpdateMainButton;
+var
+  HasFiles: Boolean;
+begin
+  HasFiles := FFiles.Count > 0;
+  if HasFiles then FBtnAddFiles.Kind := bkNormal else FBtnAddFiles.Kind := bkPrimary;
+  if not FPane.Running then
+    if HasFiles then FPane.StartButton.Kind := bkPrimary else FPane.StartButton.Kind := bkNormal;
+  FBtnAddFiles.Invalidate;
+  FPane.StartButton.Invalidate;
+end;
+
+procedure TConverterForm.SetCount(const AText: string);
+begin
+  FCount.Caption := AText;
+  FCount.Hint := AText;
+  FCount.ShowHint := AText <> '';
+  StatusResize(nil);
+end;
+
+procedure TConverterForm.SetNote(const AText: string);
+begin
+  FNote.Caption := AText;
+  StatusResize(nil);
+end;
+
+procedure TConverterForm.ListSelChange(Sender: TObject);
+var
+  Sel: array of Boolean;
+  I: Integer;
+begin
+  { an album row chosen takes its tracks along }
+  if (Length(FRows) = FList.RowCount) and (Length(FAlbumWas) = Length(FRows)) then
+  begin
+    Sel := nil;
+    SetLength(Sel, Length(FRows));
+    for I := 0 to High(FRows) do Sel[I] := FList.Selected[I];
+    SyncAlbumSelection(FRows, Sel, FAlbumWas);
+    for I := 0 to High(FRows) do
+      if FList.Selected[I] <> Sel[I] then FList.Selected[I] := Sel[I];
+  end;
   FBtnRemove.Enabled := (FList.SelCount > 0) and not Busy;
   ShowInfoLine;
 end;
@@ -600,26 +980,25 @@ var
 begin
   { the states of a job that has ended belong to the list it was made of }
   if (FJob <> nil) and not Busy then FreeAndNil(FJob);
-  FList.ClearSelection;
-  FList.RowCount := FFiles.Count;
-  FList.Changed;
-  if FFiles.Count = 1 then FCount.Caption := '1 file'
-  else FCount.Caption := Format('%d files', [FFiles.Count]);
+  FRows := nil;
+  RebuildRows(False);
+  { what was added shows in the list and in the summary; what was not, here }
   S_ := '';
-  if ASay then
+  if ASay and (AAdded >= 0) then
   begin
-    if AAdded = 1 then S_ := '1 file added'
-    else S_ := Format('%d files added', [AAdded]);
-    if FFiles.Skipped = 1 then S_ := S_ + '; 1 was not there or is no music file'
-    else if FFiles.Skipped > 1 then S_ := S_ + Format('; %d were not there or are no music files', [FFiles.Skipped]);
+    if FFiles.Skipped = 1 then S_ := '1 file left out: it isn''t there or is no music file.'
+    else if FFiles.Skipped > 1 then
+      S_ := Format('%d files left out: they aren''t there or are no music files.', [FFiles.Skipped]);
   end;
-  FNote.Caption := S_;
+  SetNote(S_);
+  UpdateSummary;
+  UpdateMainButton;
   FFiles.ResetSkipped;
   FBtnRemove.Enabled := FList.SelCount > 0;
   FBtnClear.Enabled := FFiles.Count > 0;
   { what the files are is read in the background }
   for I := 0 to FFiles.Count - 1 do FInfos.Want(FFiles[I].Path);
-  if FInfos.Pending > 0 then FInfoTimer.Enabled := True;
+  if (FInfos.Pending > 0) or (FInfos.FactsPending > 0) then FInfoTimer.Enabled := True;
   ShowInfoLine;
 end;
 
@@ -641,7 +1020,7 @@ begin
   if N < 0 then Exit;
   if IsHandedOverList(AListFile) then SysUtils.DeleteFile(AListFile);
   ListChanged(N, True);
-  if FFiles.Count > 0 then FList.EnsureVisible(FFiles.Count - 1);
+  if FList.RowCount > 0 then FList.EnsureVisible(FList.RowCount - 1);
   if HandleAllocated then
   begin
     if IsIconic(Handle) then ShowWindow(Handle, SW_RESTORE);
@@ -674,7 +1053,7 @@ begin
   if Busy then Exit;
   if FFiles.Count = 0 then
   begin
-    FNote.Caption := 'Add files first.';
+    SetNote('Add files first.');
     Exit;
   end;
   if not FPane.JobSettings(Settings, Why) then
@@ -682,7 +1061,7 @@ begin
     { the one thing that can be missing is the folder: ask for it now }
     if not FPane.ChooseFolder then
     begin
-      FNote.Caption := Why;
+      SetNote(Why);
       Exit;
     end;
     if not FPane.JobSettings(Settings, Why) then Exit;
@@ -716,7 +1095,7 @@ procedure TConverterForm.CancelClick(Sender: TObject);
 begin
   if not Busy then Exit;
   FJob.Cancel;
-  FNote.Caption := 'Stopping...';
+  SetNote('Stopping...');
 end;
 
 procedure TConverterForm.TimerTick(Sender: TObject);
@@ -733,8 +1112,8 @@ end;
 procedure TConverterForm.ShowJobState;
 var
   C: TJobCounts;
-  P, Sec, Left_: Double;
-  Ended: Integer;
+  P, Sec, Left_, AgainDB: Double;
+  Ended, AgainAlbums, AgainFiles: Integer;
   T: string;
 begin
   if FJob = nil then Exit;
@@ -743,11 +1122,14 @@ begin
   FBar.Position := P;
   FList.Invalidate;
   Ended := C.Done + C.Left + C.Failed + C.Cancelled;
-  FCount.Caption := Format('%d of %d files', [Ended, C.Total]);
+  SetCount(Format('%d of %d files', [Ended, C.Total]));
   if FJob.Cancelled then T := 'Stopping...'
   else
   begin
-    T := 'Converting';
+    { an album as one stream is written track by track on one core }
+    T := CoresText(FJob.BusyWorkers, FJob.ThreadCount);
+    FJob.AgainRunning(AgainAlbums, AgainFiles, AgainDB);
+    if AgainAlbums + AgainFiles > 0 then T := T + ', ' + AgainStatusText(AgainAlbums, AgainFiles, AgainDB);
     if C.Failed = 1 then T := T + ', 1 failed'
     else if C.Failed > 1 then T := T + Format(', %d failed', [C.Failed]);
     Sec := FJob.Seconds;
@@ -759,7 +1141,7 @@ begin
       else T := T + Format(', about %d s left', [Math.Max(1, Round(Left_))]);
     end;
   end;
-  FNote.Caption := T;
+  SetNote(T);
 end;
 
 procedure TConverterForm.JobEnded;
@@ -775,9 +1157,9 @@ begin
   StatusResize(nil);
   FList.Invalidate;
   Sum := FJob.Summary;
-  if FFiles.Count = 1 then FCount.Caption := '1 file'
-  else FCount.Caption := Format('%d files', [FFiles.Count]);
-  FNote.Caption := Sum;
+  SetNote(Sum);
+  UpdateSummary;
+  UpdateMainButton;
   if FClosing then
   begin
     Close;
@@ -851,17 +1233,23 @@ end;
 
 procedure TConverterForm.RemoveClick(Sender: TObject);
 var
-  Rows: TIntegerArray;
-  First: Integer;
+  Sel: array of Boolean;
+  Gone: TIntArray;
+  I, First: Integer;
 begin
   if Busy then Exit;
-  Rows := FList.SelectedRows;
-  if Length(Rows) = 0 then Exit;
-  First := Rows[0];
-  FFiles.Remove(Rows);
+  if Length(FRows) <> FList.RowCount then Exit;
+  Sel := nil;
+  SetLength(Sel, Length(FRows));
+  for I := 0 to High(FRows) do Sel[I] := FList.Selected[I];
+  { an album row selected has its tracks selected: they go with it }
+  Gone := FilesOfRows(FRows, Sel);
+  if Length(Gone) = 0 then Exit;
+  First := Gone[0];
+  FFiles.Remove(Gone);
   ListChanged(0, False);
-  { the row that moved up into the place of the first one removed }
-  if FFiles.Count > 0 then FList.SelectOnly(Math.Min(First, FFiles.Count - 1));
+  { the file that moved up into the place of the first one removed }
+  if FFiles.Count > 0 then SelectRow(RowOfFile(FRows, Math.Min(First, FFiles.Count - 1)));
   FBtnRemove.Enabled := FList.SelCount > 0;
 end;
 
@@ -1047,6 +1435,10 @@ begin
       Ini.WriteString(SEC_UI, 'LastFolder', FLastFolder);
       FPane.SaveTo(Ini);
       Ini.WriteBool(SEC_UI, 'PaneLeft', FPaneLeft);
+      { the theme as it is now: Aulumic's when it started this window, else
+        what the sun / moon button chose }
+      Ini.WriteInteger(SEC_UI, 'ThemeMode', Ord(ThemeMode));
+      Ini.WriteInteger(SEC_UI, 'Accent', AccentIndex);
       Ini.UpdateFile;
     finally
       Ini.Free;

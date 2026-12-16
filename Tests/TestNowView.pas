@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, LCLType, fpcunit, testregistry,
-  AuTheme, AuControls, AuNowView;
+  AuTheme, AuControls, AuNowView, uOSUtils;
 
 type
   TTestNowView = class(TTestCase)
@@ -47,7 +47,7 @@ end;
 
 procedure TTestNowView.ViewSeek(Sender: TObject; APos: Double; AFinal: Boolean);
 begin
-  FSeeks := FSeeks + Format('%.2f%s ', [APos, BoolToStr(AFinal, '!', '')], DefaultFormatSettings);
+  FSeeks := FSeeks + PointNotation(Format('%.2f%s ', [APos, BoolToStr(AFinal, '!', '')]));
 end;
 
 function TTestNowView.ViewKey(var Key: Word; Shift: TShiftState): Boolean;

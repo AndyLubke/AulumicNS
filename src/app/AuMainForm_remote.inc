@@ -46,6 +46,9 @@ begin
     FRemoteDemoNow.PresetVer := 1;
     FRemoteDemoNow.PresetText := 'Late night';
     FRemoteDemoNow.ToneOn := True;
+    { ... and the 5-band EQ playing, with three made-up profiles to choose }
+    FRemoteDemoNow.EqMode := SOUND_TONE;
+    FRemoteDemoNow.EqVer := 1;
     FRemoteDemoNow.ReplayGain := 2;
     FRemoteDemoQList := 0;
     FRemoteDemoQ := Copy(RemoteDemoListRows(0));
@@ -100,10 +103,10 @@ const
     stays alive whatever a device sends }
   QUESTIONS_PER_TICK = 4;
   QUESTIONS = [rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcLibOpen, rcLibRows, rcLibUp, rcLibFind,
-    rcLibGroups, rcListGroups, rcQueueFind, rcListFind, rcLibGo];
+    rcLibGroups, rcListGroups, rcQueueFind, rcListFind, rcLibGo, rcEqList];
   CHANGES = [rcQueuePlay, rcQueueRemove, rcListPlay, rcLibPlay, rcLibNext, rcLibAdd, rcLibSome, rcQueueRemoveSome,
     rcLibAll, rcQueueRemoveAll, rcListSome, rcListAll, rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo];
-  SOUND = [rcTone, rcPreset, rcReplayGain];
+  SOUND = [rcTone, rcPreset, rcReplayGain, rcEq];
   TRACK = [rcPlayPause, rcNext, rcPrev, rcSeek];
 var
   Got, Cmds: TRemoteCommands;
@@ -231,7 +234,8 @@ begin
         FPl.RefreshRatings;
       end;
     rcHeart: BannerHeart(nil);
-    rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcListGroups, rcQueueFind, rcListFind: RemoteAnswer(ACmd);
+    rcQueueRows, rcQueueGroups, rcLists, rcListRows, rcListGroups, rcQueueFind, rcListFind,
+    rcEqList: RemoteAnswer(ACmd);
     rcQueuePlay: RemoteQueuePlay(ACmd.Value);
     rcQueueRemove: RemoteQueueRemove([ACmd.Value]);
     rcQueueRemoveSome: RemoteQueueRemove(ACmd.Rows);
@@ -242,7 +246,7 @@ begin
     rcListSome, rcListAll: RemoteListAction(ACmd);
     rcQueueTrack, rcListTrack, rcLibTrack: RemoteTrack(ACmd);
     rcLibSomeTo, rcLibAllTo, rcListSomeTo, rcListAllTo: RemoteToList(ACmd);
-    rcTone, rcPreset, rcReplayGain, rcShuffle, rcRepeat, rcStopAfter: RemoteSetting(ACmd);
+    rcTone, rcPreset, rcReplayGain, rcShuffle, rcRepeat, rcStopAfter, rcEq: RemoteSetting(ACmd);
   end;
 end;
 
@@ -283,6 +287,15 @@ begin
         else Exit;
         ApplyToneState(T, True);
       end;
+    rcEq:
+      begin
+        { the list the device saw; another one: nothing (it sees the new one) }
+        if ACmd.Value <> FRemoteEqVer then Exit;
+        if ACmd.Value2 = 0 then RemotePickSound(SOUND_OFF, '')
+        else if ACmd.Value2 = 1 then RemotePickSound(SOUND_TONE, '')
+        else if ACmd.Value2 - REMOTE_EQ_FIRST_PROFILE <= High(FRemoteEqNames) then
+          RemotePickSound(SOUND_EQ, FRemoteEqNames[ACmd.Value2 - REMOTE_EQ_FIRST_PROFILE]);
+      end;
     rcReplayGain:
       if AppSettings.Data.Audio.ReplayGainMode <> ACmd.Value then
       begin
@@ -305,6 +318,56 @@ begin
     rcStopAfter:
       FPlayback.StopAfterCurrent := ACmd.Value = 1;
   end;
+end;
+
+{ The names of the parametric EQ's profiles, as the quick menu lists them.
+  The folder is looked at when a device asks for the list (ANow) and else at
+  most every few seconds; the list gets a new number when it changes. }
+procedure TMainForm.RemoteMakeEqList(ANow: Boolean);
+const
+  LOOK_MS = 3000;
+var
+  L: TStringList;
+  I: Integer;
+  Sig: string;
+begin
+  if (not ANow) and (FRemoteEqVer > 0) and (GetTickCount64 - FRemoteEqLooked < LOOK_MS) then Exit;
+  FRemoteEqLooked := GetTickCount64;
+  L := TStringList.Create;
+  try
+    if FEqStore <> nil then FEqStore.List(L);
+    Sig := '';
+    for I := 0 to L.Count - 1 do Sig := Sig + L[I] + #1;
+    if (Sig = FRemoteEqSig) and (FRemoteEqVer > 0) then Exit;
+    FRemoteEqSig := Sig;
+    SetLength(FRemoteEqNames, L.Count);
+    for I := 0 to L.Count - 1 do FRemoteEqNames[I] := L[I];
+    if FRemoteEqVer >= REMOTE_NUMBER_MAX then FRemoteEqVer := 0;
+    Inc(FRemoteEqVer);
+  finally
+    L.Free;
+  end;
+end;
+
+{ What plays through the EQ, chosen on a device: as a choice from the quick
+  menu - remembered for the output device, heard at once, shown by an open
+  EQ window - but without a message window: a profile that cannot be read is
+  logged, and nothing changes. }
+procedure TMainForm.RemotePickSound(AMode: Integer; const AProfileName: string);
+var
+  P: TEqProfile;
+  Why: string;
+begin
+  P := EqFlatProfile;
+  if AMode = SOUND_EQ then
+    if (FEqStore = nil) or not FEqStore.Load(AProfileName, P, Why) then
+    begin
+      AddLog('[Remote] The EQ profile "' + AProfileName + '" cannot be read: ' + Why);
+      Exit;
+    end;
+  FCompareMode := -1;
+  ApplySound(AMode, AProfileName, P, True);
+  if (FTone <> nil) and FTone.Visible then FTone.SetSound(AMode, CurrentSoundChoice.Profile);
 end;
 
 { the settings the Settings tab shows }
@@ -339,6 +402,11 @@ begin
     Inc(FRemotePresetVer);
   end;
   N.PresetVer := FRemotePresetVer;
+  { what plays through the EQ, and the version of the list of profiles }
+  RemoteMakeEqList(False);
+  N.EqMode := ShownSoundChoice.Mode;
+  if N.EqMode = SOUND_EQ then N.EqName := ShownSoundChoice.Profile else N.EqName := '';
+  N.EqVer := FRemoteEqVer;
   N.ReplayGain := AppSettings.Data.Audio.ReplayGainMode;
   if FPlayback <> nil then
   begin
@@ -901,6 +969,12 @@ begin
       begin
         RemoteMakeLists;
         RemoteLink.Reply(ACmd.Conn, RemoteListsJson(FRemoteLVer, FRemoteLItems));
+      end;
+    rcEqList:
+      begin
+        { asked for: the folder is looked at now }
+        RemoteMakeEqList(True);
+        RemoteLink.Reply(ACmd.Conn, RemoteEqListJson(FRemoteEqVer, FRemoteEqNames));
       end;
     rcListRows:
       begin
@@ -2346,6 +2420,8 @@ const
     'Ropes and Rain', 'Blue Hour', 'Northern Lights', 'Paper Boats', 'Slow River', 'Last Ferry');
   { name, tracks, auto-playlist: in the order of the program's menus }
   REMOTE_DEMO_LISTS = 5;
+  { the made-up profiles of the parametric EQ }
+  REMOTE_DEMO_EQS: array[0..2] of string = ('Headphones A', 'Living room', 'Desk speakers');
   REMOTE_DEMO_LIST_NAMES: array[0..REMOTE_DEMO_LISTS - 1] of string =
     ('Default Playlist', 'Evening', 'Everything', 'Favourites', 'Recently added');
   REMOTE_DEMO_LIST_COUNTS: array[0..REMOTE_DEMO_LISTS - 1] of Integer = (12, 8, 45000, 40, 250);
@@ -2674,7 +2750,25 @@ begin
     rcVolume: FRemoteDemoNow.Volume := ACmd.Value;
     rcRate: FRemoteDemoNow.Rating := ACmd.Value;
     rcHeart: FRemoteDemoNow.Favourite := not FRemoteDemoNow.Favourite;
-    rcTone: FRemoteDemoNow.ToneOn := ACmd.Value = 1;
+    rcTone:
+      begin
+        FRemoteDemoNow.ToneOn := ACmd.Value = 1;
+        FRemoteDemoNow.EqMode := SoundModeAfterTone(FRemoteDemoNow.EqMode, FRemoteDemoNow.ToneOn);
+        if FRemoteDemoNow.EqMode <> SOUND_EQ then FRemoteDemoNow.EqName := '';
+      end;
+    rcEq:
+      if (ACmd.Value = FRemoteDemoNow.EqVer) and
+         (ACmd.Value2 - REMOTE_EQ_FIRST_PROFILE <= High(REMOTE_DEMO_EQS)) then
+      begin
+        FRemoteDemoNow.EqMode := Min(ACmd.Value2, SOUND_EQ);
+        FRemoteDemoNow.ToneOn := FRemoteDemoNow.EqMode = SOUND_TONE;
+        if ACmd.Value2 >= REMOTE_EQ_FIRST_PROFILE then
+          FRemoteDemoNow.EqName := REMOTE_DEMO_EQS[ACmd.Value2 - REMOTE_EQ_FIRST_PROFILE]
+        else
+          FRemoteDemoNow.EqName := '';
+      end;
+    rcEqList:
+      RemoteLink.Reply(ACmd.Conn, RemoteEqListJson(FRemoteDemoNow.EqVer, REMOTE_DEMO_EQS));
     rcPreset:
       if ACmd.Value = FRemoteDemoNow.PresetVer then
       begin

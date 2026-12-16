@@ -38,8 +38,11 @@ function ConverterAvailable: Boolean;
 { Writes the paths into a new list file in AFolder ('': the temporary folder).
   False when it cannot be written. }
 function WriteConverterList(APaths: TStrings; out AFile: string; const AFolder: string = ''): Boolean;
-{ the command line that starts the converter with this list ('': an empty list) }
-function ConverterCommandLine(const AListFile: string): string;
+{ the command line that starts the converter with this list ('': an empty
+  list) and, when ATheme is 0 or more, in that theme mode (TAuThemeMode's
+  order) with that accent: the converter then looks as Aulumic does }
+function ConverterCommandLine(const AListFile: string; ATheme: Integer = -1;
+  AAccent: Integer = 0): string;
 { Starts the converter with these files (nil or none: with an empty list).
   False with AWhy when it could not be started. }
 function StartConverter(APaths: TStrings; out AWhy: string): Boolean;
@@ -47,7 +50,7 @@ function StartConverter(APaths: TStrings; out AWhy: string): Boolean;
 implementation
 
 uses
-  Windows;
+  Windows, AuTheme;
 
 var
   ListCount: Integer = 0;
@@ -93,9 +96,11 @@ begin
   end;
 end;
 
-function ConverterCommandLine(const AListFile: string): string;
+function ConverterCommandLine(const AListFile: string; ATheme: Integer; AAccent: Integer): string;
 begin
   Result := '"' + ConverterExePath + '"';
+  if ATheme >= 0 then
+    Result := Result + Format(' --theme=%d --accent=%d', [ATheme, AAccent]);
   if AListFile <> '' then Result := Result + ' "--list-once=' + AListFile + '"';
 end;
 
@@ -121,7 +126,7 @@ begin
       Exit;
     end;
   { CreateProcessW may write into the command line: a string of its own }
-  Cmd := UTF8Decode(ConverterCommandLine(ListFile));
+  Cmd := UTF8Decode(ConverterCommandLine(ListFile, Ord(AuTheme.ThemeMode), AuTheme.AccentIndex));
   UniqueString(Cmd);
   SI := Default(TStartupInfoW);
   SI.cb := SizeOf(SI);

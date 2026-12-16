@@ -45,6 +45,14 @@
         <Filename Value="TestFileList.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
+      <Unit>
+        <Filename Value="TestSettingsPane.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestAlbumRows.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
@@ -83,7 +91,7 @@
     </Linking>
     <Other>
       <CompilerMessages>
-        <IgnoredMessages idx5024="True"/>
+        <IgnoredMessages idx5024="True" idx5044="True"/>
       </CompilerMessages>
       <CustomOptions Value="-gl -dDEBUG"/>
     </Other>

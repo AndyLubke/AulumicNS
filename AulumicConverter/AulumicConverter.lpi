@@ -27,8 +27,8 @@
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="1"/>
       <MinorVersionNr Value="1"/>
-      <BuildNr Value="31"/>
-      <StringTable CompanyName="Aulumic" FileDescription="Aulumic Converter" LegalCopyright="Copyright (C) 2026 Andy" ProductName="Aulumic Converter" ProductVersion="1.1.0.31"/>
+      <BuildNr Value="32"/>
+      <StringTable CompanyName="Aulumic" FileDescription="Aulumic Converter" LegalCopyright="Copyright (C) 2026 Andy" ProductName="Aulumic Converter" ProductVersion="1.1.0.32"/>
     </VersionInfo>
     <BuildModes>
       <Item Name="Debug" Default="True"/>
@@ -138,6 +138,10 @@
       </Unit>
       <Unit>
         <Filename Value="src\ACSourceInfo.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src\ACAlbumRows.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

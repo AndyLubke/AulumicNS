@@ -22,7 +22,7 @@ interface
 
 uses
   Classes, SysUtils, Windows, ActiveX, ComObj, Dialogs, ALReaders, ALPcmToDsdSource,
-  Math, ALAudioTypes, AuLog, uToneControl,
+  Math, ALAudioTypes, AuLog, uToneControl, AuParamEq,
   ALSourceFactory,  // TPlayThreadConfig, source building
   ALAudioOutput,    // TAudioOutputFactory
   uAudioUtils;      // TSignalInfo
@@ -72,6 +72,14 @@ type
     FToneState        : TToneState;
     FToneDirty        : boolean;
     FToneGlided       : Boolean;  // the tone control was gliding in the last block (RunGain)
+    // The parametric equalizer: what the UI asked for (under FLock) and
+    // whether it was moving to a profile in the last block
+    FEqProfile        : TEqProfile;
+    FEqOn             : Boolean;
+    FEqDirty          : Boolean;
+    FEqMoved          : Boolean;
+    FVolatileEqActive : Integer;  // the equalizer changed the last block (for the Signal Path)
+    FGainRate         : Integer;  // the rate the tone control and the equalizer work at
     FDitherSeed       : Cardinal;
 
     // Bit depth negotiated with WASAPI (0 = not yet known).
@@ -96,6 +104,8 @@ type
     FProgressCache    : double;
     FDurationCache    : double;
     FToneControl      : TToneControl;
+    FParamEq          : TParamEq;
+    FEqSaved          : TEqSnapshot;   // ToneLevelsOf: the equalizer as it was
 
     FOutputFramesWritten: int64;
     FTotalFrames        : int64;
@@ -317,6 +327,9 @@ type
     function  StopAndWait(ATimeoutMs: Cardinal): Boolean;
     procedure SetVolume(Value: integer);
     procedure SetToneControl(const State: TToneState);
+    // The equalizer's profile and whether it is on; a change while music
+    // plays moves in (TParamEq)
+    procedure SetEqualizer(const AProfile: TEqProfile; AOn: Boolean);
     procedure Seek(Percent: double);
     procedure Pause;
     procedure Resume;
@@ -539,6 +552,11 @@ begin
   FDitherSeed           := $A341316C;
 
   FToneControl := TToneControl.Create;
+
+  FEqProfile := Config.EqProfile;
+  FEqOn      := Config.EqOn;
+  FEqDirty   := True;
+  FParamEq   := TParamEq.Create;
 end;
 
 // The body is CalcRGFactor (shared with PrepareNextSource)
@@ -594,6 +612,7 @@ begin
   end;
 
   FToneControl.Free;
+  FParamEq.Free;
 
   if Assigned(FSource) then
     FreeAndNil(FSource);
@@ -1394,12 +1413,39 @@ begin
   FHeadUse := FHeadPeak;
 end;
 
-// The tone settings the UI has set since the last block (as the block
-// routines do at their start; they find nothing left to do after this)
+procedure TPlayThread.SetEqualizer(const AProfile: TEqProfile; AOn: Boolean);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FEqProfile := AProfile;
+    FEqOn      := AOn;
+    FEqDirty   := True;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+// The tone settings and the equalizer's profile the UI has set since the
+// last block (as the block routines do for the tone control at their start;
+// they find nothing left to do after this)
 procedure TPlayThread.SyncToneSettings;
 var
   LocalTone: TToneState;
+  LocalEq: TEqProfile;
+  LocalEqOn: Boolean;
 begin
+  if Assigned(FParamEq) and FEqDirty then
+  begin
+    EnterCriticalSection(FLock);
+    try
+      LocalEq   := FEqProfile;
+      LocalEqOn := FEqOn;
+      FEqDirty  := False;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    FParamEq.SetProfile(LocalEq, LocalEqOn);
+  end;
   if not (Assigned(FToneControl) and FToneDirty) then
     Exit;
   EnterCriticalSection(FLock);
@@ -1429,7 +1475,7 @@ var
   Saved: TToneSnapshot;
   Scale, InvScale, A, B: Double;
   I, C, First, Stop: Integer;
-  Glide, ToneOn: Boolean;
+  Glide, ToneOn, EqMove, EqOn: Boolean;
 
   // sample AIndex as the block routine hands it to the tone control
   function Value(AIndex: Integer; AScale: Double): Double; inline;
@@ -1466,21 +1512,37 @@ begin
   InvScale := 1.0 / Scale;
 
   FToneControl.SaveState(Saved);
+  FParamEq.SaveState(FEqSaved);
   First := 0;
   while First < AFrames do
   begin
     // the frames First .. Stop - 1 meet one set of coefficients
     Glide  := FToneControl.Gliding;
     ToneOn := FToneControl.IsActive;
+    EqMove := FParamEq.Moving;
+    EqOn   := FParamEq.IsActive;
     Stop   := AFrames;
     if Glide and (FToneControl.GlideChunk < Stop - First) then
       Stop := First + FToneControl.GlideChunk;
+    if EqMove and (FParamEq.MoveChunk < Stop - First) then
+      Stop := First + FParamEq.MoveChunk;
 
-    if ToneOn and (AChannels = 2) then
+    if (ToneOn or EqOn) and (AChannels = 2) then
       for I := First to Stop - 1 do
       begin
-        A := Abs(FToneControl.ProcessSampleL(Value(I * 2, Scale)));
-        B := Abs(FToneControl.ProcessSampleR(Value(I * 2 + 1, Scale)));
+        A := Value(I * 2, Scale);
+        B := Value(I * 2 + 1, Scale);
+        if ToneOn then
+        begin
+          A := FToneControl.ProcessSampleL(A);
+          B := FToneControl.ProcessSampleR(B);
+        end;
+        if EqOn then
+        begin
+          FParamEq.SamplePair(A, B);
+        end;
+        A := Abs(A);
+        B := Abs(B);
         if B > A then
           A := B;
         A := A * InvScale;
@@ -1496,6 +1558,8 @@ begin
         A := Value(I * AChannels, Scale);
         if ToneOn then
           A := FToneControl.ProcessSampleL(A);
+        if EqOn then
+          A := FParamEq.SampleL(A);
         A := Abs(A);
         for C := 1 to AChannels - 1 do
         begin
@@ -1511,9 +1575,12 @@ begin
 
     if Glide then
       FToneControl.Advance(Stop - First);
+    if EqMove then
+      FParamEq.Advance(Stop - First);
     First := Stop;
   end;
   FToneControl.RestoreState(Saved);
+  FParamEq.RestoreState(FEqSaved);
 end;
 
 // AFrames frames of the block in work through the block routine of AKind,
@@ -1530,7 +1597,7 @@ var
   // the tone control sets its next coefficients (TToneControl.Advance).
   procedure Call(AFirst, ACount: Integer);
   var
-    C, Glide: Boolean;
+    C, Glide, EqMove: Boolean;
     Cnt: Integer;
   begin
     if ACount <= 0 then
@@ -1543,6 +1610,10 @@ var
       Glide := Assigned(FToneControl) and FToneControl.Gliding;
       if Glide and (FToneControl.GlideChunk < Cnt) then
         Cnt := FToneControl.GlideChunk;
+      // (the equalizer on its way to another profile: frame by frame)
+      EqMove := Assigned(FParamEq) and FParamEq.Moving;
+      if EqMove and (FParamEq.MoveChunk < Cnt) then
+        Cnt := FParamEq.MoveChunk;
       if AKind = gkFloat then
       begin
         ApplyFloatDSPBlock(PDouble(ABuffer) + AFirst * AChannels, Cnt, AChannels, ABits, C);
@@ -1552,6 +1623,8 @@ var
         ApplyDSPBlock(PByte(ABuffer) + AFirst * FrameBytes, Cnt * FrameBytes);
       if Glide then
         FToneControl.Advance(Cnt);
+      if EqMove then
+        FParamEq.Advance(Cnt);
       Inc(AFirst, Cnt);
       Dec(ACount, Cnt);
     end;
@@ -1610,13 +1683,17 @@ begin
   // While the tone control glides to a setting, and in the block after, what
   // it adds is learned anew as well: the levels met on the way are not those
   // of the setting it arrives at.
+  // The equalizer works at the same place and is treated the same way:
+  // "ToneOn" below means either of the two.
   ToneOn      := False;
-  ToneChanged := FToneDirty or FToneGlided;
+  ToneChanged := FToneDirty or FToneGlided or FEqDirty or FEqMoved;
   SyncToneSettings;
   FToneGlided := Assigned(FToneControl) and FToneControl.Gliding;
+  FEqMoved    := Assigned(FParamEq) and FParamEq.Moving;
   if FConfig.AutoHeadroom then
   begin
-    ToneOn := Assigned(FToneControl) and FToneControl.IsActive;
+    ToneOn := (Assigned(FToneControl) and FToneControl.IsActive) or
+              (Assigned(FParamEq) and FParamEq.IsActive);
     if ToneChanged then
     begin
       FHeadOverCap := HEAD_NO_CAP;
@@ -1749,6 +1826,11 @@ begin
   // samples went through the tone control: its next setting glides
   if Assigned(FToneControl) then
     FToneControl.MarkPlayed;
+  if Assigned(FParamEq) then
+  begin
+    FParamEq.MarkPlayed;
+    InterlockedExchange(FVolatileEqActive, Ord(FParamEq.IsActive));
+  end;
 end;
 
 procedure TPlayThread.ApplyDSP(Buffer: Pointer; BytesRead: integer);
@@ -1778,6 +1860,8 @@ begin
     SyncToneSettings;
     if Assigned(FToneControl) then
       FToneControl.FinishGlide;
+    if Assigned(FParamEq) then
+      FParamEq.FinishMove;
     ApplyDSPBlock(Buffer, BytesRead);
     Exit;
   end;
@@ -1812,6 +1896,16 @@ begin
   if (FrameCount <= 0) or (Channels <= 0) or (Buffer = nil) then
     Exit;
   RunGain(gkFloat, Buffer, FrameCount, Channels, OutBits, PCM_TO_DSD_INPUT_RATE, 1.0, OutClipped);
+end;
+
+{ a sample as a whole number can take it: far beyond every rail, so the
+  clamp to the rail that follows still sees which side it is on (a value
+  past the range of Int64 would come out of Round at the wrong end) }
+function InRoundRange(V: Double): Double; inline;
+begin
+  if V > 4.0e18 then Result := 4.0e18
+  else if V < -4.0e18 then Result := -4.0e18
+  else Result := V;
 end;
 
 function TPlayThread.GainRateOf(ASource: TAudioSource; ADeviceRate: Integer): Integer;
@@ -1852,6 +1946,8 @@ var
   VolFactor: double;
 
   CalcValDbl: double;
+  EqR: double;      // the right sample of the frame, through the equalizer with the left one
+  EqV: integer;
   TempPeakL, TempPeakR: double;
   MaxPeakIntL, MaxPeakIntR, AbsInt: int64;
 
@@ -1860,7 +1956,7 @@ var
   Diff: double;
   FinalSample: int64;
 
-  IsDSPActive: Boolean;
+  IsDSPActive, IsEqActive: Boolean;
   IsBitPerfectBypass: Boolean;
   Untouched: Boolean;  // the buffer reaches the DAC unchanged
   ClippedL, ClippedR: Boolean;
@@ -1917,7 +2013,8 @@ begin
     FToneControl.SetBandGains(ToneGainsOf(LocalTone));
   end;
 
-  IsDSPActive := Assigned(FToneControl) and FToneControl.IsActive;
+  IsEqActive  := Assigned(FParamEq) and FParamEq.IsActive;
+  IsDSPActive := (Assigned(FToneControl) and FToneControl.IsActive) or IsEqActive;
 
   TempPeakL := 0.0;
   TempPeakR := 0.0;
@@ -2043,6 +2140,15 @@ begin
         CalcValDbl := P16^;
         if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleL(CalcValDbl);
+        // the equalizer takes both channels of the frame at once: the right
+        // one is read (and goes through the tone control) here already
+        if IsEqActive then
+        begin
+          EqR := PSmallInt(PByte(P16) + 2)^;
+          if IsDSPActive then
+            EqR := FToneControl.ProcessSampleR(EqR);
+          FParamEq.SamplePair(CalcValDbl, EqR);
+        end;
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
 
@@ -2059,7 +2165,7 @@ begin
         if AbsVal > TempPeakL then
           TempPeakL := AbsVal;
 
-        FinalSample := Round(CalcValDbl + NextTPDFDither(LocalSeed));
+        FinalSample := Round(InRoundRange(CalcValDbl + NextTPDFDither(LocalSeed)));
         if FinalSample > PCM16_MAX_INT then
         begin
           P16^     := PCM16_MAX_INT;
@@ -2076,7 +2182,9 @@ begin
 
         // --- RIGHT CHANNEL ---
         CalcValDbl := P16^;
-        if IsDSPActive then
+        if IsEqActive then
+          CalcValDbl := EqR
+        else if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleR(CalcValDbl);
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
@@ -2094,7 +2202,7 @@ begin
         if AbsVal > TempPeakR then
           TempPeakR := AbsVal;
 
-        FinalSample := Round(CalcValDbl + NextTPDFDither(LocalSeed));
+        FinalSample := Round(InRoundRange(CalcValDbl + NextTPDFDither(LocalSeed)));
         if FinalSample > PCM16_MAX_INT then
         begin
           P16^     := PCM16_MAX_INT;
@@ -2121,6 +2229,15 @@ begin
         CalcValDbl := P32^;
         if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleL(CalcValDbl);
+        // the equalizer takes both channels of the frame at once: the right
+        // one is read (and goes through the tone control) here already
+        if IsEqActive then
+        begin
+          EqR := PInteger(PByte(P32) + 4)^;
+          if IsDSPActive then
+            EqR := FToneControl.ProcessSampleR(EqR);
+          FParamEq.SamplePair(CalcValDbl, EqR);
+        end;
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
 
@@ -2137,7 +2254,7 @@ begin
         if AbsVal > TempPeakL then
           TempPeakL := AbsVal;
 
-        FinalSample := Round(CalcValDbl);
+        FinalSample := Round(InRoundRange(CalcValDbl));
         if FinalSample > PCM32_MAX_INT then
         begin
           P32^     := PCM32_MAX_INT;
@@ -2154,7 +2271,9 @@ begin
 
         // --- RIGHT CHANNEL ---
         CalcValDbl := P32^;
-        if IsDSPActive then
+        if IsEqActive then
+          CalcValDbl := EqR
+        else if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleR(CalcValDbl);
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
@@ -2172,7 +2291,7 @@ begin
         if AbsVal > TempPeakR then
           TempPeakR := AbsVal;
 
-        FinalSample := Round(CalcValDbl);
+        FinalSample := Round(InRoundRange(CalcValDbl));
         if FinalSample > PCM32_MAX_INT then
         begin
           P32^     := PCM32_MAX_INT;
@@ -2205,6 +2324,18 @@ begin
         CalcValDbl := V32;
         if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleL(CalcValDbl);
+        // the equalizer takes both channels of the frame at once: the right
+        // one is read (and goes through the tone control) here already
+        if IsEqActive then
+        begin
+          EqV := (P24[3]) or (P24[4] shl 8) or (P24[5] shl 16);
+          if (EqV and $800000) <> 0 then
+            EqV := EqV or integer($FF000000);
+          EqR := EqV;
+          if IsDSPActive then
+            EqR := FToneControl.ProcessSampleR(EqR);
+          FParamEq.SamplePair(CalcValDbl, EqR);
+        end;
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
 
@@ -2221,7 +2352,7 @@ begin
         if AbsVal > TempPeakL then
           TempPeakL := AbsVal;
 
-        FinalSample := Round(CalcValDbl + NextTPDFDither(LocalSeed));
+        FinalSample := Round(InRoundRange(CalcValDbl + NextTPDFDither(LocalSeed)));
         if FinalSample > PCM24_MAX_INT then
         begin
           FinalSample := PCM24_MAX_INT;
@@ -2244,7 +2375,9 @@ begin
           V32 := V32 or integer($FF000000);
 
         CalcValDbl := V32;
-        if IsDSPActive then
+        if IsEqActive then
+          CalcValDbl := EqR
+        else if IsDSPActive then
           CalcValDbl := FToneControl.ProcessSampleR(CalcValDbl);
         CalcValDbl := CalcValDbl * VolFactor;
         AbsVal     := Abs(CalcValDbl);
@@ -2262,7 +2395,7 @@ begin
         if AbsVal > TempPeakR then
           TempPeakR := AbsVal;
 
-        FinalSample := Round(CalcValDbl + NextTPDFDither(LocalSeed));
+        FinalSample := Round(InRoundRange(CalcValDbl + NextTPDFDither(LocalSeed)));
         if FinalSample > PCM24_MAX_INT then
         begin
           FinalSample := PCM24_MAX_INT;
@@ -2303,7 +2436,7 @@ begin
         else if (ChanIdx = 1) and (AbsVal > TempPeakR) then
           TempPeakR := AbsVal;
 
-        FinalSample := Round(CalcValDbl + NextTPDFDither(LocalSeed));
+        FinalSample := Round(InRoundRange(CalcValDbl + NextTPDFDither(LocalSeed)));
         if FinalSample > PCM16_MAX_INT then
         begin
           P16^ := PCM16_MAX_INT;
@@ -2748,8 +2881,8 @@ var
   I, SampleCount, ChanIdx: Integer;
   P: PDouble;
   ScaleFlt, MaxRail, MinRail, ClipTh, ClipHr, VolFactor: Double;
-  CalcValDbl, AbsVal, Diff, TempPeakL, TempPeakR: Double;
-  IsDSPActive, IsSoftClip, UseDither, ClippedL, ClippedR: Boolean;
+  CalcValDbl, EqR, AbsVal, Diff, TempPeakL, TempPeakR: Double;
+  IsDSPActive, IsEqActive, IsSoftClip, UseDither, ClippedL, ClippedR: Boolean;
   LocalTone: TToneState;
   LocalSeed: Cardinal;
 begin
@@ -2773,7 +2906,8 @@ begin
     FToneControl.SetBandGains(ToneGainsOf(LocalTone));
   end;
 
-  IsDSPActive := Assigned(FToneControl) and FToneControl.IsActive;
+  IsEqActive  := Assigned(FParamEq) and FParamEq.IsActive;
+  IsDSPActive := (Assigned(FToneControl) and FToneControl.IsActive) or IsEqActive;
 
   // The gain of this block from the caller (TargetGain, or a
   // step of the glide to it)
@@ -2836,6 +2970,15 @@ begin
       CalcValDbl := P^ * ScaleFlt;
       if IsDSPActive then
         CalcValDbl := FToneControl.ProcessSampleL(CalcValDbl);
+      // the equalizer takes both channels of the frame at once: the right
+      // one is read (and goes through the tone control) here already
+      if IsEqActive then
+      begin
+        EqR := PDouble(PByte(P) + SizeOf(Double))^ * ScaleFlt;
+        if IsDSPActive then
+          EqR := FToneControl.ProcessSampleR(EqR);
+        FParamEq.SamplePair(CalcValDbl, EqR);
+      end;
       CalcValDbl := CalcValDbl * VolFactor;
       AbsVal     := Abs(CalcValDbl);
 
@@ -2871,7 +3014,9 @@ begin
 
       // --- RIGHT CHANNEL ---
       CalcValDbl := P^ * ScaleFlt;
-      if IsDSPActive then
+      if IsEqActive then
+        CalcValDbl := EqR
+      else if IsDSPActive then
         CalcValDbl := FToneControl.ProcessSampleR(CalcValDbl);
       CalcValDbl := CalcValDbl * VolFactor;
       AbsVal     := Abs(CalcValDbl);
@@ -2916,6 +3061,8 @@ begin
       CalcValDbl := P^ * ScaleFlt;
       if IsDSPActive and (ChanIdx = 0) then
         CalcValDbl := FToneControl.ProcessSampleL(CalcValDbl);
+      if IsEqActive and (ChanIdx = 0) then
+        CalcValDbl := FParamEq.SampleL(CalcValDbl);
       CalcValDbl := CalcValDbl * VolFactor;
       AbsVal     := Abs(CalcValDbl);
 
@@ -3285,6 +3432,15 @@ var
     FNextSource := nil;
     { what is played now: a source made again (a lower DSD rate) is made of it }
     FFileName   := FNextFileName;
+    { the same device format may stand for another rate of the gain stage
+      (a DSD file as DoP, then PCM converted to DSD at that DoP rate): the
+      filters are made for the new one }
+    if GainRateOf(FSource, OutFmt.SampleRate) <> FGainRate then
+    begin
+      FGainRate := GainRateOf(FSource, OutFmt.SampleRate);
+      if Assigned(FToneControl) then FToneControl.SetSampleRate(FGainRate);
+      if Assigned(FParamEq) then FParamEq.SetSampleRate(FGainRate);
+    end;
 
     FInputSampleRate  := FNextInputRate;
     FOutputSampleRate := FNextOutputRate;
@@ -3902,8 +4058,13 @@ begin
 
         // (a stream converted to DSD is PCM at the converter's rate where the
         // tone control works)
+        FGainRate := GainRateOf(FSource, OutFmt.SampleRate);
         if Assigned(FToneControl) then
           FToneControl.SetSampleRate(GainRateOf(FSource, OutFmt.SampleRate));
+        if Assigned(FParamEq) then
+        begin
+          FParamEq.SetSampleRate(GainRateOf(FSource, OutFmt.SampleRate));
+        end;
 
         BTR := Output.BufferBytes;
         // another rate or mode than the device played last: silence first
@@ -3941,6 +4102,8 @@ begin
             LocalSeekPos := ActualSeekPos;
           if Assigned(FToneControl) then
             FToneControl.ResetAllStates;
+          if Assigned(FParamEq) then
+            FParamEq.Reset;
           FWasClipped := False;
           if FConfig.ResamplePCM then
             FOutputFramesWritten := Trunc(LocalSeekPos * FTotalFrames);
@@ -4042,6 +4205,10 @@ begin
 
               if Assigned(FToneControl) then
                 FToneControl.ResetAllStates;
+
+              if Assigned(FParamEq) then
+
+                FParamEq.Reset;
               FWasClipped := False;
 
               if FConfig.ResamplePCM then
@@ -4302,6 +4469,9 @@ begin
   if (Result.OutValidBits <= 0) or (Result.OutValidBits > Result.OutBits) then
     Result.OutValidBits := Result.OutBits;
   Result.ToneActive := Assigned(FToneControl) and FToneControl.IsActive;
+  { (what the play thread published after its last block: the equalizer's
+    own state is changed by that thread while this one asks) }
+  Result.EqActive := InterlockedCompareExchange(FVolatileEqActive, 0, 0) <> 0;
   Result.VolumeDisabled := FConfig.DisableVolume;
   if FConfig.DisableVolume then Result.PreampDB := 0 else Result.PreampDB := FConfig.PreampDB;
   Result.Volume := FVolumeInt;

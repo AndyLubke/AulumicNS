@@ -78,6 +78,17 @@ function BackupFileOnce(const AFileName: string; out ABackupPath: string): boole
 
 function SafeFormat(const Fmt: string; const Args: array of const; const DefaultFmt: string = ''): string;
 
+var
+  { Numbers as they are written wherever a text is stored, exchanged or
+    compared: a point as the decimal sign and no thousands sign, whatever
+    notation the PC uses. (What is only shown follows the PC.) }
+  PointSettings: TFormatSettings;
+
+{ A text with every comma that stands between two digits turned into a
+  point ("44,1" -> "44.1"): what was typed in the PC's notation, compared
+  with what is stored with a point }
+function PointNotation(const S: string): string;
+
 procedure RateLimitThreadUI(AThread: TThread; var ALastTick: QWord; AMethod: TThreadMethod);
 
 // Opts the process out of Windows power throttling (EcoQoS): the
@@ -886,6 +897,16 @@ begin
   Result := BackupFileWithTimestamp(AFileName, ABackupPath);
 end;
 
+function PointNotation(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := S;
+  for I := 2 to Length(Result) - 1 do
+    if (Result[I] = ',') and (Result[I - 1] in ['0'..'9']) and (Result[I + 1] in ['0'..'9']) then
+      Result[I] := '.';
+end;
+
 function SafeFormat(const Fmt: string; const Args: array of const; const DefaultFmt: string = ''): string;
 begin
   try
@@ -964,6 +985,9 @@ begin
 end;
 
 initialization
+  PointSettings := DefaultFormatSettings;
+  PointSettings.DecimalSeparator := '.';
+  PointSettings.ThousandSeparator := #0;
   GlobalCPUMonitor := TAppCPUMonitor.Create;
 
 end.

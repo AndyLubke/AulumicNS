@@ -86,6 +86,13 @@ Opus is subject to the royalty-free patent licenses which are specified at:
 - Microsoft Corporation: https://datatracker.ietf.org/ipr/1914/
 - Broadcom Corporation: https://datatracker.ietf.org/ipr/1526/
 
+## FFmpeg (WMA Lossless)
+
+- What: the decoder of Windows Media Audio Lossless, written in Pascal after the decoder of FFmpeg (libavcodec/wmalosslessdec.c), and the reader of ASF files, the container of .wma files, written after FFmpeg's ASF reader (libavformat/asfdec_f.c) (in the source: `src\audio\ALDecWmaLossless.pas` and `src\audio\ALAsf.pas`).
+- Copyright (c) 2007 Baptiste Coudurier, Benjamin Larsson, Ulion; (c) 2008 - 2011 Sascha Sommer, Benjamin Larsson; (c) 2011 Andreas Öman; (c) 2011 - 2012 Mashiat Sarker Shakkhar (the decoder). Copyright (c) 2000, 2001 Fabrice Bellard (the ASF reader).
+- Licence: GNU Lesser General Public License, version 2.1 or later. Aulumic uses this code under the GNU General Public License, version 3, as section 3 of the LGPL 2.1 allows.
+- https://ffmpeg.org/
+
 ## Lazarus Component Library (LCL) and the Free Pascal run-time library
 
 - What: the libraries the program is built with. They are linked into the program file and are not part of Aulumic's source.

@@ -44,7 +44,7 @@ uses
   AuAnim, AuTheme, AuIcons, AuControls, AuMenus, AuLists, AuForms, AuTitleBar, AuAppIcon,
   AuCrumbBar, AuFolderPicker,
   { the program }
-  uOSUtils, uCrashTracer, ACWriters, ACFlacWriter, ACApeWriter, ACDsd, ACTags, ACStream, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo, AuHelp, ACAppMark, ACAbout, ACMainForm;
+  uOSUtils, uCrashTracer, ACWriters, ACFlacWriter, ACApeWriter, ACDsd, ACTags, ACStream, ACConvert, ACJobs, ACSettingsPane, ACReport, ACHandOver, ACSourceInfo, ACAlbumRows, AuHelp, ACAppMark, ACAbout, ACMainForm;
 
 {$R *.res}
 { the help text, under the name the help viewer looks for }
@@ -164,9 +164,13 @@ procedure ShotRun(AForm: TConverterForm; const AShot: string);
 var
   Lines: TStringList;
   R: TReportForm;
-  Taken: Boolean;
+  Taken, Again: Boolean;
   Base: string;
+  AgainAlbums, AgainFiles: Integer;
+  AgainDB: Double;
 begin
+  { --shot-again: the running picture is taken during a second pass (a stream that clipped) }
+  Again := Application.HasOption('shot-again');
   Base := ChangeFileExt(AShot, '');
   AForm.NoReport := True;
   AForm.StartJob;
@@ -175,7 +179,9 @@ begin
   while not AForm.Job.Finished do
   begin
     Application.ProcessMessages;
-    if (not Taken) and (AForm.Job.Progress >= 0.3) then
+    AForm.Job.AgainRunning(AgainAlbums, AgainFiles, AgainDB);
+    if (not Taken) and (((not Again) and (AForm.Job.Progress >= 0.3)) or
+       (Again and (AgainAlbums + AgainFiles > 0) and (AForm.Job.FileAt(1).State = jsRunning))) then
     begin
       AForm.CheckJob;
       Application.ProcessMessages;
@@ -303,6 +309,7 @@ begin
     ConverterForm.Show;
     ConverterForm.Pane.ShowAs(StrToIntDef(Application.GetOptionValue('shot-format'), 0),
       Application.HasOption('shot-options'), Application.GetOptionValue('shot-run'));
+    ConverterForm.UpdateSummary;
     Application.ProcessMessages;
     ConverterForm.WaitForInfo(5000);
     if Application.HasOption('shot-select') then

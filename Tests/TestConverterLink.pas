@@ -14,7 +14,7 @@ unit TestConverterLink;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, uConverterLink, AuAudioTypes;
+  Classes, SysUtils, fpcunit, testregistry, uConverterLink, AuAudioTypes, AuTheme;
 
 type
   TTestConverterLink = class(TTestCase)
@@ -144,6 +144,12 @@ begin
   AssertEquals('"C:\Program Files\Aulumic\AulumicConverter.exe"', ConverterCommandLine(''));
   AssertEquals('"C:\Program Files\Aulumic\AulumicConverter.exe" "--list-once=C:\Temp folder\AulumicConvert_1.txt"',
     ConverterCommandLine('C:\Temp folder\AulumicConvert_1.txt'));
+  { Aulumic's theme goes along: the mode in TAuThemeMode's order, the accent }
+  AssertEquals('"C:\Program Files\Aulumic\AulumicConverter.exe" --theme=1 --accent=3 ' +
+    '"--list-once=C:\Temp folder\AulumicConvert_1.txt"',
+    ConverterCommandLine('C:\Temp folder\AulumicConvert_1.txt', Ord(tmLight), 3));
+  AssertEquals('"C:\Program Files\Aulumic\AulumicConverter.exe" --theme=2 --accent=0',
+    ConverterCommandLine('', Ord(tmSystem), 0));
 end;
 
 procedure TTestConverterLink.StartingWithoutTheConverterSaysWhy;

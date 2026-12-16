@@ -25,7 +25,7 @@ program AulumicConverterTests;
 
 uses
   Interfaces, Classes, SysUtils, consoletestrunner, uOSUtils,
-  TestFileList, TestConvert, TestFlacWriter, TestApeWriter, TestDsd, TestTags, TestAlbum, TestJobs, TestHandOver, TestSourceInfo, TestRefused;
+  TestFileList, TestConvert, TestFlacWriter, TestApeWriter, TestDsd, TestTags, TestAlbum, TestJobs, TestHandOver, TestSourceInfo, TestRefused, TestSettingsPane, TestAlbumRows;
 
 var
   Runner: TTestRunner;
@@ -33,6 +33,20 @@ var
 begin
   DefaultFormat      := fPlain;
   DefaultRunAllTests := True;
+
+  // AULUMIC_TEST_NOTATION=comma: every test under the number and date
+  // notation of a PC that writes 1.234,5 - nothing that is stored or read
+  // back may depend on it
+  if SysUtils.GetEnvironmentVariable('AULUMIC_TEST_NOTATION') = 'comma' then
+  begin
+    DefaultFormatSettings.DecimalSeparator  := ',';
+    DefaultFormatSettings.ThousandSeparator := '.';
+    DefaultFormatSettings.ListSeparator     := ';';
+    DefaultFormatSettings.DateSeparator     := '.';
+    DefaultFormatSettings.TimeSeparator     := '.';
+    DefaultFormatSettings.ShortDateFormat   := 'd.m.yyyy';
+    DefaultFormatSettings.LongTimeFormat    := 'h.nn.ss';
+  end;
 
   Runner := TTestRunner.Create(nil);
   try

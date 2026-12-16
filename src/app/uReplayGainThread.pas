@@ -574,6 +574,18 @@ begin
         SampleRate    := ChainSource.GetSampleRate;
         BitsPerSample := ChainSource.GetBitsPerSample;
       end
+      else if IsWmaFile(FilePath) then
+      begin
+        // read through the engine's own source, as it is played; more than
+        // two channels as the stereo mix
+        FileType      := 3;
+        ChainSource   := TWmaSource.Create(FilePath);
+        if ChainSource.GetChannels > 2 then
+          ChainSource := TDownmixSource.Create(ChainSource);
+        Channels      := ChainSource.GetChannels;
+        SampleRate    := ChainSource.GetSampleRate;
+        BitsPerSample := ChainSource.GetBitsPerSample;
+      end
       else if IsApeFile(FilePath) then
       begin
         // read through the engine's own source, as it is played

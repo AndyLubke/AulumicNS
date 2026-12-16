@@ -47,7 +47,7 @@ uses
   uAudioUtils, uMetaUtils, uOSUtils, uLibraryTypes, uLibraryManager, uUserStatsManager,
   uLibraryWatcher, uEngineStateManager, uPlaylistStore, uPlaylistFile, uPlaylistRows,
   uPlaylistImport, uAutoPlaylist, uMetadataCustodian, AuTagLoader, AuPropertiesForm, AuReplayGainForm, AuVirtualFolderForm,
-  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, uUpdateCheck, uConverterLink{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
+  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, AuParamEq, uEqStore, uUpdateCheck, uConverterLink{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
   { a library list a device of the remote control has open: the place in the
@@ -97,6 +97,13 @@ type
     FCtxMenu: TAuMenu;           // the last context menu (kept until its item ran)
     FIconBig, FIconSmall: HICON;
     FTone: TAuToneForm;
+    FToneMenu: TAuMenu;               // the menu of the Tone Control button (kept until its item ran)
+    FSoundMenu: TAuMenu;              // the same list in Main menu > Playback
+    FSoundNames: TStringList;         // the profiles those menus list
+    FCompareMode: Integer;            // >= 0: what played before Compare with off switched it off
+    FCompareProfile: string;
+    FEqStore: TEqStore;               // the equalizer's profiles
+    FSoundKey: string;                // the output device whose choice of sound is applied
     FVolPopup: TVolumePopup;
     FRateMenu44: Boolean;             // the rate menu was opened for a track of the 44.1 kHz family
     FDsdCapSeen: Integer;             // TSignalInfo.PcmToDsdCap as the status line last saw it
@@ -218,6 +225,10 @@ type
     FRemoteFoundKey: string;         // ... this search
     FRemotePresetSig: string;        // the names of the tone presets the devices have ...
     FRemotePresetVer: Integer;       // ... and their version
+    FRemoteEqNames: array of string; // the parametric EQ's profiles the devices have ...
+    FRemoteEqSig: string;
+    FRemoteEqVer: Integer;           // ... their version ...
+    FRemoteEqLooked: QWord;          // ... and when the folder was looked at
     FUpdateFound: string;            // the version the New version box is shown for
     FActivePlaySeconds: Double;  // play counting
     FIsScrobbled: Boolean;
@@ -345,6 +356,8 @@ type
     function RemotePlayingCount: Integer;
     procedure RemoteSetting(const ACmd: TRemoteCommand);
     procedure RemoteFillSettings(var N: TRemoteNow);
+    procedure RemoteMakeEqList(ANow: Boolean);
+    procedure RemotePickSound(AMode: Integer; const AProfileName: string);
     {$IFDEF DEBUG}
     procedure RemoteDemoShow(ATrack: Integer);
     procedure RemoteDemoCommand(const ACmd: TRemoteCommand);
@@ -433,6 +446,25 @@ type
     procedure ToggleMute;
     procedure ShowTone;
     procedure ToneChanged(Sender: TObject);
+    { what plays through the output device in use: nothing, the tone control
+      or the equalizer with a profile (remembered per device) }
+    function CurrentSoundKey: string;
+    function CurrentSoundChoice: TSoundChoice;
+    procedure ApplySound(AMode: Integer; const AProfileName: string; const AProfile: TEqProfile; ARecord: Boolean);
+    procedure ApplySoundForDevice;
+    procedure ToneSoundChanged(Sender: TObject);
+    procedure ToneProfileRenamed(Sender: TObject; const AOld, ANew: string);
+    { the quick choice: the menu of the Tone Control button (its arrow, a
+      right-click) and Main menu > Playback; Compare with off (Ctrl+Shift+T) }
+    function ShownSoundChoice: TSoundChoice;
+    procedure FillSoundMenu(M: TAuMenu; AWithWindow: Boolean);
+    procedure ToneMenuClick(Sender: TObject);
+    procedure ToneContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure SoundPickOff(Sender: TObject);
+    procedure SoundPickTone(Sender: TObject);
+    procedure SoundPickProfile(Sender: TObject);
+    procedure SoundPicked(AMode: Integer; const AProfileName: string);
+    procedure MnCompare(Sender: TObject);
     procedure TonePresetsChanged(Sender: TObject);
     procedure VolumeChanged(Sender: TObject; AVolume: Double);
     procedure VolumeMuted(Sender: TObject);
@@ -822,6 +854,8 @@ begin
     D := MonitorDpiAt(Screen.WorkAreaLeft + Screen.WorkAreaWidth div 2, Screen.WorkAreaTop + Screen.WorkAreaHeight div 2);
   CurDpi := D;
   FDeviceIds := TStringList.Create;
+  FSoundNames := TStringList.Create;
+  FCompareMode := -1;
   FMenuPlNames := TStringList.Create;
   FDropAt := -1;
   FAddToNames := TStringList.Create;
@@ -1287,6 +1321,7 @@ begin
       P.OnBackgroundRequest := nil;
       P.Free;
     end;
+    FreeAndNil(FEqStore);
   except
     LogShutdownStepError('Destroy: free the playback');
   end;
@@ -1320,7 +1355,9 @@ begin
   FRateMenu.Free;
   FArtistMenu.Free;
   FCtxMenu.Free;
+  FToneMenu.Free;
   FDeviceIds.Free;
+  FSoundNames.Free;
   FMenuPlNames.Free;
   FAddToNames.Free;
   if FIconBig <> 0 then DestroyIcon(FIconBig);
@@ -1370,6 +1407,8 @@ begin
   FTransport.BtnRepeat.OnClick := @RepeatClick;
   FTransport.BtnDevice.OnClick := @DeviceClick;
   FTransport.BtnTone.OnClick := @ToneClick;
+  FTransport.BtnTone.OnContextPopup := @ToneContextPopup;
+  FTransport.BtnToneMenu.OnClick := @ToneMenuClick;
   FTransport.BtnVolume.OnClick := @VolumeClick;
   FTransport.Seek.OnChange := @SeekChange;
   FTransport.Seek.OnChangeEnd := @SeekEnd;
@@ -1500,7 +1539,8 @@ begin
   FRepeatMenu.Add('All', @MnRepeatMode, icNone, '', Ord(rmAll));
   FRepeatMenu.Add('One track', @MnRepeatMode, icNone, '', Ord(rmOne));
   M.AddSeparator;
-  M.Add('Tone Control...', @ToneClick, icSliders, 'Ctrl+T');
+  FSoundMenu := M.AddSub('EQ', icEqualizer);
+  M.Add('EQ...', @ToneClick, icSliders, 'Ctrl+T');
   M.Add('Jump to Now Playing', @JumpClick, icLocate, 'Ctrl+J');
   { what the Now Playing banner opens with a click, for the keyboard }
   FNowMenu := FMainMenu.AddSub('Now playing', icNote);
@@ -1597,6 +1637,8 @@ begin
   FMainViewMenu.Item(4).Checked := AppSettings.Data.StickyHeaders;
   FMainViewMenu.Item(5).Checked := AppSettings.Data.CursorFollowsPlayback;
   FMainViewMenu.Item(6).Checked := FLib.TileMode;
+  { what plays, with the profiles there are now }
+  FillSoundMenu(FSoundMenu, False);
 end;
 
 { the mode of the item's Tag: the playback manager only steps through its
@@ -2972,6 +3014,14 @@ begin
            end;
            FViewMenu.SaveImage(FShotDir + 'menu-view.png', FViewMenu.Count - 1);
          end;
+         { --shot-tone-menu: the menu of the Tone Control button as a picture }
+         if Application.HasOption('shot-tone-menu') then
+         begin
+           FreeAndNil(FToneMenu);
+           FToneMenu := TAuMenu.Create;
+           FillSoundMenu(FToneMenu, True);
+           FToneMenu.SaveImage(FShotDir + 'menu-tone.png', -1);
+         end;
          if Application.HasOption('shot-tiles') then
          begin
            { --shot-tiles-node: the tiles of a folder two levels down (a path
@@ -3135,6 +3185,7 @@ var
   Tone: TAuToneForm;
   Ts: TToneState;
   Tp: TTonePresets;
+  Eq: TEqProfile;
   Dir, Card: string;
   WasOn: Boolean;
   CheckList: TTrackList;
@@ -3453,6 +3504,7 @@ begin
           Ts.BassDB := 40;
           Tp[1] := TonePresetOf('Headphones', Ts);
           Tone.SetPresets(Tp);
+          Tone.SetDeviceName('USB DAC (WASAPI)');
           Ts.BassDB := 30;
           Tone.SetValues(Ts);
           Tone.SetHeadroom(-1.4);
@@ -3575,6 +3627,32 @@ begin
           Result := CreateTwoButtonMessage(TITLE_DATA_IN_USE, SafeFormat(FMT_MSG_DATA_IN_USE,
             ['D:\Programs\Aulumic\Data\']), BTN_TRY_AGAIN, BTN_QUIT, mkWarning);
         end;
+    48: begin
+          { the Tone Control window with the equalizer and a made-up
+            headphone profile (--shot-eq-split: left and right apart) }
+          AName := '58-equalizer';
+          Tone := TAuToneForm.CreateTone(Self);
+          Eq := EqFlatProfile;
+          Eq.PreampDB := -6.2;
+          EqAdd(Eq.Left, EqFilter(ekLowShelf, 105, 6.5, 0.7));
+          EqAdd(Eq.Left, EqFilter(ekPeak, 178, -2.1, 0.85));
+          EqAdd(Eq.Left, EqFilter(ekPeak, 1450, 1.8, 1.2));
+          EqAdd(Eq.Left, EqFilter(ekPeak, 3200, -3.4, 2.5));
+          Eq.Left.Filters[3].Enabled := False;
+          EqAdd(Eq.Left, EqFilter(ekPeak, 5900, 4.0, 4.0));
+          EqAdd(Eq.Left, EqFilter(ekHighShelf, 10000, -2.5, 0.7));
+          EqAdd(Eq.Left, EqFilter(ekHighPass, 20, 0, 0.7));
+          if Application.HasOption('shot-eq-split') then
+          begin
+            Eq.Split := True;
+            Eq.Right := Eq.Left;
+            Eq.Right.Filters[1].GainDB := -4.0;
+            Eq.Right.Filters[4].Hz := 6300;
+          end;
+          Tone.SetDeviceName('USB DAC (WASAPI)');
+          Tone.SetSoundProfile(SOUND_EQ, 'Sennheiser HD 650', Eq);
+          Result := Tone;
+        end;
   end;
 end;
 {$ENDIF}
@@ -3598,6 +3676,12 @@ begin
       StepLibSize(IfThen(Key in [VK_ADD, VK_OEM_PLUS], 1, -1))
     else
       Exit;
+    Key := 0;
+    Exit;
+  end;
+  if (Shift = [ssCtrl, ssShift]) and (Key = Ord('T')) then
+  begin
+    MnCompare(nil);
     Key := 0;
     Exit;
   end;

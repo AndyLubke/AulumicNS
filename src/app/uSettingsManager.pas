@@ -13,7 +13,7 @@ unit uSettingsManager;
 interface
 
 uses
-  Classes, SysUtils, IniFiles, Forms, uPlaybackManager, uTonePresets;
+  Classes, SysUtils, IniFiles, Forms, uPlaybackManager, uTonePresets, uEqStore;
 
 type
   TWorkAreas = array of TRect;
@@ -169,6 +169,9 @@ type
     PrefsPage           : integer;
     PrefsCards          : string;
     TonePresets         : TTonePresets;  // the saved settings of the tone control
+    // What plays through each output device somebody chose for: nothing,
+    // the tone control, or the equalizer with a profile
+    SoundChoices        : TSoundChoices;
     LastAddDir          : string;    // the folder of the last "Add Files / Folder"
     RGScanThreads       : integer;   // ReplayGain scan: tracks measured at once (1 .. RG_MAX_THREADS)
     AlwaysSaveLog       : boolean;   // AulumicNSLog.txt at every exit (else only after errors)
@@ -275,6 +278,8 @@ const
   SEC_REMOTE            = 'Remote';
   SEC_REMOTE_DEVICES    = 'RemoteDevices';   // Device1 .. : one device per key
   KEY_TONE_PRESET       = 'Preset';
+  SEC_SOUND_CHOICES     = 'SoundChoices';  // Device1 .. : one output device per key
+  KEY_SOUND_CHOICE      = 'Device';
 
   KEY_MOD_VERSION       = 'ModificationVersion';
 
@@ -1153,7 +1158,19 @@ var
   I: Integer;
   P: TTonePreset;
   Key: string;
+  Choice: TSoundChoice;
 begin
+  Data.SoundChoices := nil;
+  for I := 1 to SOUND_CHOICE_MAX do
+  begin
+    Key := KEY_SOUND_CHOICE + IntToStr(I);
+    if not FIniFile.ValueExists(SEC_SOUND_CHOICES, Key) then Break;
+    if SoundChoiceFromText(FIniFile.ReadString(SEC_SOUND_CHOICES, Key, ''), Choice) then
+    begin
+      SetLength(Data.SoundChoices, Length(Data.SoundChoices) + 1);
+      Data.SoundChoices[High(Data.SoundChoices)] := Choice;
+    end;
+  end;
   Data.TonePresets := nil;
   for I := 1 to TONE_PRESET_MAX do
   begin
@@ -1336,6 +1353,7 @@ begin
   if (Data.Audio.ToneHighMidWidth < 0) or (Data.Audio.ToneHighMidWidth > TONE_WIDTH_MAX) then Data.Audio.ToneHighMidWidth := TONE_WIDTH_NORMAL;
 
   SanitizeTonePresets(Data.TonePresets);
+  SanitizeSoundChoices(Data.SoundChoices);
   for I := 0 to High(Data.TonePresets) do
     CheckPresetFreqs(Data.TonePresets[I]);
 
@@ -1509,6 +1527,9 @@ begin
   AIni.EraseSection(SEC_TONE_PRESETS);
   for I := 0 to High(Data.TonePresets) do
     AIni.WriteString(SEC_TONE_PRESETS, KEY_TONE_PRESET + IntToStr(I + 1), TonePresetToText(Data.TonePresets[I]));
+  AIni.EraseSection(SEC_SOUND_CHOICES);
+  for I := 0 to High(Data.SoundChoices) do
+    AIni.WriteString(SEC_SOUND_CHOICES, KEY_SOUND_CHOICE + IntToStr(I + 1), SoundChoiceToText(Data.SoundChoices[I]));
 
   AIni.WriteBool(SEC_LIBRARY, KEY_ACCORDION,       Data.AccordionEnabled);
   AIni.WriteInteger(SEC_LIBRARY, KEY_DBL_CLICK,    Data.DoubleClickAction);

@@ -46,6 +46,7 @@ type
     VolumeFixed: Boolean;     // Preferences: Lock volume to 100 %
     ToDsd: Integer;           // > 0: PCM is converted to DSD at this multiple of 44.1 kHz
     ReplayGain: Boolean;      // ReplayGain on (Track)
+    Eq: Integer;              // the equalizer: 0 off, 1 on with a profile, 2 on with a profile that does nothing
   end;
 
   TTestSignalMatrix = class(TPlaybackTestBase)
@@ -55,7 +56,8 @@ type
     procedure MakeFiles;
     procedure MakeRows;
     procedure AddRow(const AName: string; AKind: TMatrixFile; AUseDoP, AResample: Boolean;
-      ATarget44, ATarget48, AVolume: Integer; AVolumeFixed: Boolean; AToDsd: Integer = 0; AReplayGain: Boolean = False);
+      ATarget44, ATarget48, AVolume: Integer; AVolumeFixed: Boolean; AToDsd: Integer = 0; AReplayGain: Boolean = False;
+      AEq: Integer = 0);
     function Describe(const ARow: TMatrixRow): string;
     function ExpectedFile: string;
   published
@@ -67,7 +69,7 @@ type
 implementation
 
 uses
-  Math, uAppConsts, TestHelpers, ALMetadata, AuSignalPath, uSignalText, uSettingsManager;
+  Math, uAppConsts, TestHelpers, ALMetadata, AuSignalPath, uSignalText, uSettingsManager, AuParamEq, uOSUtils;
 
 const
   FILE_NAMES: array[TMatrixFile] of string = ('wav 16/44.1', 'wav 24/48', 'wav 24/96', 'flac 16/44.1',
@@ -113,7 +115,7 @@ begin
 end;
 
 procedure TTestSignalMatrix.AddRow(const AName: string; AKind: TMatrixFile; AUseDoP, AResample: Boolean;
-  ATarget44, ATarget48, AVolume: Integer; AVolumeFixed: Boolean; AToDsd: Integer; AReplayGain: Boolean);
+  ATarget44, ATarget48, AVolume: Integer; AVolumeFixed: Boolean; AToDsd: Integer; AReplayGain: Boolean; AEq: Integer);
 var
   N: Integer;
 begin
@@ -129,6 +131,7 @@ begin
   FRows[N].VolumeFixed := AVolumeFixed;
   FRows[N].ToDsd := AToDsd;
   FRows[N].ReplayGain := AReplayGain;
+  FRows[N].Eq := AEq;
 end;
 
 procedure TTestSignalMatrix.MakeRows;
@@ -188,6 +191,20 @@ begin
   Base := FILE_NAMES[mfDsf64] + ', ReplayGain on, ' + VOL_NAMES[0] + ', ';
   AddRow(Base + 'DSD as DoP', mfDsf64, True, False, 0, 0, 1000, False, 0, True);
   AddRow(Base + 'DSD to PCM, resampling on, converted to DSD256', mfDsf64, False, True, -1, -1, 1000, False, 256, True);
+  { the parametric equalizer: with and without a resampler, on the way to
+    DSD, with a DSD file as DSD (not applied) and as PCM, and switched on
+    with a profile that does nothing }
+  Base := FILE_NAMES[mfWav1644] + ', equalizer on, ' + VOL_NAMES[0] + ', ';
+  AddRow(Base + 'resampling off', mfWav1644, False, False, 0, 0, 1000, False, 0, False, 1);
+  AddRow(Base + 'resampled to 176.4 / 192 kHz', mfWav1644, False, True, 176400, 192000, 1000, False, 0, False, 1);
+  AddRow(Base + 'converted to DSD64', mfWav1644, False, True, -1, -1, 1000, False, 64, False, 1);
+  AddRow(FILE_NAMES[mfWav1644] + ', equalizer on, ' + VOL_NAMES[2] + ', resampling off', mfWav1644, False, False,
+    0, 0, 1000, True, 0, False, 1);
+  AddRow(FILE_NAMES[mfWav1644] + ', equalizer on with a profile that does nothing, ' + VOL_NAMES[0] + ', resampling off',
+    mfWav1644, False, False, 0, 0, 1000, False, 0, False, 2);
+  Base := FILE_NAMES[mfDsf64] + ', equalizer on, ' + VOL_NAMES[0] + ', ';
+  AddRow(Base + 'DSD as DoP', mfDsf64, True, False, 0, 0, 1000, False, 0, False, 1);
+  AddRow(Base + 'DSD to PCM, resampling off or DSD excluded', mfDsf64, False, False, 0, 0, 1000, False, 0, False, 1);
 end;
 
 { plays the row until two buffers are out and writes down what the program
@@ -216,6 +233,14 @@ begin
   C.ToneBassHz := 100;
   C.ToneMidHz := 1000;
   C.ToneTrebleHz := 10000;
+  C.EqOn := ARow.Eq > 0;
+  C.EqProfile := EqFlatProfile;
+  if ARow.Eq = 1 then
+  begin
+    C.EqProfile.PreampDB := -4.5;
+    EqAdd(C.EqProfile.Left, EqFilter(ekLowShelf, 105, 4.5, 0.7));
+    EqAdd(C.EqProfile.Left, EqFilter(ekPeak, 3200, -3.0, 2.0));
+  end;
   C.DsdGainDB := 6;
   C.DsdLowPassFilter := True;
   C.ResamplePCM := ARow.Resample and not ARow.UseDoP;
@@ -250,6 +275,14 @@ begin
   if not FRecorder.WaitUntilHeld(8000) then
     Exit('NOT PLAYED: ' + FThread.ErrorMessage);
   Si := FThread.GetSignalInfo;
+  { what the playback manager adds: the equalizer as it was asked for }
+  Si.EqWanted := C.EqOn;
+  if C.EqOn then
+  begin
+    Si.EqName := 'Test profile';
+    Si.EqFilters := EqFilterCount(C.EqProfile);
+    Si.EqPreampDB := C.EqProfile.PreampDB;
+  end;
   O := FRecorder.Opens(FRecorder.OpenCount - 1);
   Meta := ReadTrackMetadata(FFiles[ARow.Kind], False);
   Result := Format('line "%s" | badge %s | device %d Hz %d bit%s | DSD as DSD: %s | ',
@@ -294,7 +327,8 @@ begin
   Want := TStringList.Create;
   try
     for I := 0 to High(FRows) do
-      Got.Add(FRows[I].Name + '  =>  ' + Describe(FRows[I]));
+      { (the table is written with a point; what is shown follows the PC) }
+      Got.Add(FRows[I].Name + '  =>  ' + PointNotation(Describe(FRows[I])));
     if SysUtils.GetEnvironmentVariable('AULUMIC_WRITE_MATRIX') = '1' then
     begin
       Got.SaveToFile(ExpectedFile);

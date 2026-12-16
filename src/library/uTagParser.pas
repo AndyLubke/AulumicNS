@@ -342,6 +342,9 @@ begin
 
             if SubStr <> '' then
             begin
+              { a resolution may be typed in the PC's notation (44,1): it is
+                compared with a value written with a point }
+              if Cond.TagID = tiResolution then SubStr := PointNotation(SubStr);
               SetLength(Cond.SubValues, SubCount + 1);
               Cond.SubValues[SubCount].RawStr     := SubStr;
               Cond.SubValues[SubCount].LowerStr   := LowerCase(SubStr);

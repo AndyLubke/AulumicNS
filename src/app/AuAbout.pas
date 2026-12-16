@@ -68,13 +68,13 @@ const
   CHECK_TOP = PAGE_TOP + 122;
   CHECK_W   = 170;
   CHECK_POLL_MS = 100;
-  ROW_COUNT = 6;
+  ROW_COUNT = 7;
 
-  { the program is called Aulumic, its file AulumicNS.exe (the name it was
-    developed under): what the NS stands for }
-  NS_MEANING = 'NS stands for Native Sound';
 
-  { the project's page: the releases, the source, the README }
+  { the website, and the project's page on GitHub: the releases, the source,
+    the README }
+  WEBSITE_URL       = 'https://aulumic.nl/';
+  WEBSITE_TEXT      = 'aulumic.nl';
   PROJECT_PAGE_URL  = 'https://github.com/Aulumic/AulumicNS';
   PROJECT_PAGE_TEXT = 'github.com/Aulumic/AulumicNS';
 
@@ -112,6 +112,7 @@ type
     procedure CheckNote(const AText: string; ARole: TAuRole);
     function Row(AIndex: Integer; const AName, AValue: string): TAuLabel;
     procedure WebClick(Sender: TObject);
+    procedure SourceClick(Sender: TObject);
     procedure DataClick(Sender: TObject);
   public
     constructor CreateAbout(AOwner: TComponent; ADemo: Boolean; ATab: Integer);
@@ -146,6 +147,11 @@ begin
 end;
 
 procedure TAboutForm.WebClick(Sender: TObject);
+begin
+  OpenURL(WEBSITE_URL);
+end;
+
+procedure TAboutForm.SourceClick(Sender: TObject);
 begin
   OpenURL(PROJECT_PAGE_URL);
 end;
@@ -260,16 +266,23 @@ begin
   L.ShowHint := True;
   L.OnClick := @DataClick;
   L.FitWidth;
-  Row(3, 'Program file', ExtractFileName(ParamStr(0)) + ' - ' + NS_MEANING);
-  { the project's page as a link }
-  L := Row(4, 'Website', PROJECT_PAGE_TEXT);
+  Row(3, 'Program file', ExtractFileName(ParamStr(0)));
+  { the website and the project's page as links }
+  L := Row(4, 'Website', WEBSITE_TEXT);
   L.TextRole := crAccent;
   L.Link := True;
-  L.Hint := 'Open the project page in the browser.';
+  L.Hint := 'Open the Aulumic website in the browser.';
   L.ShowHint := True;
   L.OnClick := @WebClick;
   L.FitWidth;          // only the text is the link, not the whole row
-  Row(5, 'Copyright', Copyright);
+  L := Row(5, 'Source code', PROJECT_PAGE_TEXT);
+  L.TextRole := crAccent;
+  L.Link := True;
+  L.Hint := 'Open the source code and the releases on GitHub.';
+  L.ShowHint := True;
+  L.OnClick := @SourceClick;
+  L.FitWidth;
+  Row(6, 'Copyright', Copyright);
 
   Y := ROWS_TOP + ROW_COUNT * ROW_H + 24;
   L := AddLabel(Self, CREDITS, MARGIN, Y, ABOUT_W - 2 * MARGIN, True);

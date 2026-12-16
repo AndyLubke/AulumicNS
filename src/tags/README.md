@@ -11,19 +11,19 @@ describes the changes.
 
 |File format|Notes|
 |-----|-----|
-|wav | read and save ID3v2 tags in the RIFF `id3 ` chunk (classic RIFF up to 4 GB) |
+|wav | read and save ID3v2 tags in the RIFF `id3 ` chunk |
+|aiff | read and save ID3v2 tags in the `ID3 ` chunk |
 |flac | read and save Vorbis comments and pictures |
 |dsf (DSD) | read and save the ID3v2 tag at the end of the file (new in AulumicTag) |
 |dff (DSDIFF) | read and save the ID3v2 tag in the `ID3 ` chunk (new in AulumicTag) |
-|mp3 | read ID3v1 and ID3v2 (any version), save ID3v2 |
-|mp4 (m4a, aac) | read and save atom tags for m4a, only durations for aac |
-|wma | read and save ASF tags |
-|ogg / opus | read and save Vorbis comments |
-|ape (Monkey's Audio) | read APE, ID3v1 or ID3v2 tags, save APE tags |
+|mp3, aac | read ID3v1 and ID3v2, save ID3v2 (new in AulumicTag) |
+|m4a (Apple Lossless, AAC) | read and save the iTunes tag list (new in AulumicTag) |
+|ape (Monkey's Audio) | read and save APE tags (new in AulumicTag) |
+|ogg, oga, opus (Vorbis, Opus) | read and save Vorbis comments and pictures (new in AulumicTag) |
 
-Aulumic itself uses the WAV, FLAC, DSF and DFF readers, and only these are
-compiled into it (`registerallreader.pas`). The other formats are inherited
-from OvoTag, essentially unchanged and not tested with Aulumic.
+Aulumic compiles all of these readers (`registerallreader.pas`). The OvoTag
+readers for other formats (MP4, WMA, Opus and Monkey's Audio as OvoTag had
+them) were removed; the new readers replace them.
 
 ## Changes compared to OvoTag
 

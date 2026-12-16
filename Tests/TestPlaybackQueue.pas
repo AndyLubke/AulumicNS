@@ -21,7 +21,7 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, uPlaybackManager,
   uAppConsts, uAppStrings, uAudioUtils, AuAudioTypes, uLibraryTypes, AuDebugQueue,
-  uFileLockRegistry, uPlaybackIOWorker, ALSourceFactory, TestHelpers, TestMemoryOutput;
+  uFileLockRegistry, uPlaybackIOWorker, ALSourceFactory, TestHelpers, TestMemoryOutput, AuParamEq, ALAudioTypes;
 
 type
   TTestPlaybackQueue = class(TTestCase)
@@ -88,6 +88,40 @@ type
   published
     procedure TheNextTrackIsPreparedAgainWhenItsFileIsLetGo;
     procedure TheIOWorkerLeavesABusyFileAlone;
+  end;
+
+  { TTestLeadSilenceAcrossStreams: tracks started one by one through the
+    manager (each a stream of its own): the silence at a new sample rate
+    knows what the device played in the stream before }
+  TTestLeadSilenceAcrossStreams = class(TTestCase)
+  private
+    FManager: TPlaybackManager;
+    FRecorder: TMemoryOutputRecorder;
+    FDir: string;
+    procedure PlayToTheEnd(AIndex: Integer);
+    function ZeroBytes(const AData: TBytes; AFrom, ATo: Int64): Boolean;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure ATrackStartedByHandHasSilenceOnlyAtANewRate;
+  end;
+
+  { The parametric equalizer through the playback manager: it takes the
+    tone control's place while it is on, and the Signal Path hears what was
+    asked for }
+  TTestEqualizerInManager = class(TTestCase)
+  private
+    FManager: TPlaybackManager;
+    FRecorder: TMemoryOutputRecorder;
+    FDir: string;
+    function PumpUntilHeld: Boolean;
+    function PumpUntil(AEqActive, AToneActive: Boolean; AMs: Cardinal): Boolean;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure TheEqualizerTakesTheToneControlsPlace;
   end;
 
   { TTestSampleRateFamily }
@@ -808,8 +842,216 @@ begin
   end;
 end;
 
-{ TTestGaplessBusyFile }
+{ TTestLeadSilenceAcrossStreams }
 
+procedure TTestLeadSilenceAcrossStreams.SetUp;
+begin
+  FDir      := CreateTestDir;
+  FRecorder := TMemoryOutputRecorder.Create;
+  FManager  := TPlaybackManager.Create;
+  FManager.Engine.OutputFactory := @FRecorder.CreateOutput;
+end;
+
+procedure TTestLeadSilenceAcrossStreams.TearDown;
+begin
+  FreeAndNil(FManager);
+  FreeAndNil(FRecorder);
+  RemoveTestTree(FDir);
+end;
+
+{ the track of the queue at AIndex, as a click starts it, to its end and no further }
+procedure TTestLeadSilenceAcrossStreams.PlayToTheEnd(AIndex: Integer);
+var
+  T: QWord;
+begin
+  FManager.StopAfterCurrent := True;
+  FManager.StartQueue(AIndex);
+  { the manager opens the file on a worker first }
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Sleep(2);
+  until (FManager.State <> psStopped) or (GetTickCount64 - T > 5000);
+  AssertTrue(Format('Track %d began', [AIndex + 1]), FManager.State <> psStopped);
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Sleep(2);
+  until (FManager.State = psStopped) or (GetTickCount64 - T > 10000);
+  AssertTrue(Format('Track %d played to its end', [AIndex + 1]), FManager.State = psStopped);
+end;
+
+function TTestLeadSilenceAcrossStreams.ZeroBytes(const AData: TBytes; AFrom, ATo: Int64): Boolean;
+var
+  I: Int64;
+begin
+  Result := ATo <= Length(AData);
+  if Result then
+    for I := AFrom to ATo - 1 do
+      if AData[I] <> 0 then Exit(False);
+end;
+
+procedure TTestLeadSilenceAcrossStreams.ATrackStartedByHandHasSilenceOnlyAtANewRate;
+const
+  FRAMES = 4096 * 6;
+  LEAD_MS = 250;
+var
+  C: TManagerConfig;
+  D: TBytes;
+  A, B, CC: Int64;
+  Lead44, Lead48: Int64;
+begin
+  WritePatternFlac(FDir + 'one.flac', FRAMES, 44100, 1000);
+  WritePatternFlac(FDir + 'two.flac', FRAMES, 44100, 100000);
+  WritePatternFlac(FDir + 'three.flac', FRAMES, 48000, 200000);
+  C := FManager.Config;
+  C.PCMBufferMs    := 20;
+  C.ToneBassHz     := 100;
+  C.ToneMidHz      := 1000;
+  C.ToneTrebleHz   := 10000;
+  C.StartSilenceMs := LEAD_MS;
+  FManager.Config := C;
+  FManager.AddToQueue(FDir + 'one.flac', 'Album', 1, 'Test Playlist');
+  FManager.AddToQueue(FDir + 'two.flac', 'Album', 2, 'Test Playlist');
+  FManager.AddToQueue(FDir + 'three.flac', 'Album', 3, 'Test Playlist');
+
+  PlayToTheEnd(0);
+  PlayToTheEnd(1);
+  PlayToTheEnd(2);
+  AssertEquals('Three streams', 3, FRecorder.OpenCount);
+  D := FRecorder.Data;
+  A := FRecorder.Opens(0).DataStart;
+  B := FRecorder.Opens(1).DataStart;
+  CC := FRecorder.Opens(2).DataStart;
+  { 32-bit stereo in the memory output: 8 bytes a frame }
+  Lead44 := Int64(44100) * LEAD_MS div 1000 * 8;
+  Lead48 := Int64(48000) * LEAD_MS div 1000 * 8;
+  AssertTrue('The first stream begins with the silence', ZeroBytes(D, A, A + Lead44));
+  AssertFalse('and its music follows it', ZeroBytes(D, A + Lead44, B));
+  { started by hand at the rate the device played last: the music at once }
+  AssertFalse('A track at the same rate begins with its music', ZeroBytes(D, B, B + 882 * 8));
+  { started by hand at another rate: silence again }
+  AssertTrue('A track at another rate begins with the silence', ZeroBytes(D, CC, CC + Lead48));
+  AssertFalse('and its music follows it', ZeroBytes(D, CC + Lead48, Length(D)));
+end;
+
+{ TTestEqualizerInManager }
+procedure TTestEqualizerInManager.SetUp;
+begin
+  FDir      := CreateTestDir;
+  FRecorder := TMemoryOutputRecorder.Create;
+  FManager  := TPlaybackManager.Create;
+  FManager.Engine.OutputFactory := @FRecorder.CreateOutput;
+end;
+
+procedure TTestEqualizerInManager.TearDown;
+begin
+  FreeAndNil(FManager);
+  FreeAndNil(FRecorder);
+  RemoveTestTree(FDir);
+end;
+
+function TTestEqualizerInManager.PumpUntilHeld: Boolean;
+var
+  T: QWord;
+begin
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Result := FRecorder.WaitUntilHeld(5);
+  until Result or (GetTickCount64 - T > 8000);
+end;
+
+function TTestEqualizerInManager.PumpUntil(AEqActive, AToneActive: Boolean; AMs: Cardinal): Boolean;
+var
+  T: QWord;
+  Si: TSignalInfo;
+begin
+  T := GetTickCount64;
+  repeat
+    FManager.Update;
+    Si := FManager.GetSignalInfo;
+    Result := (Si.EqActive = AEqActive) and (Si.ToneActive = AToneActive);
+    if not Result then Sleep(2);
+  until Result or (GetTickCount64 - T > AMs);
+end;
+
+procedure TTestEqualizerInManager.TheEqualizerTakesTheToneControlsPlace;
+var
+  C: TManagerConfig;
+  P: TEqProfile;
+  Si: TSignalInfo;
+begin
+  WritePatternFlac(FDir + 'long.flac', 44100 * 20);
+  C := FManager.Config;
+  C.PCMBufferMs  := 20;
+  C.ToneDirect   := False;
+  C.ToneBassHz   := 100;
+  C.ToneMidHz    := 1000;
+  C.ToneTrebleHz := 10000;
+  C.ToneTrebleDB := 60;
+  FManager.Config := C;
+  FManager.AddToQueue(FDir + 'long.flac', 'Album', 1, 'Test Playlist');
+
+  { the tone control alone }
+  FRecorder.HoldAfterBuffers(3);
+  FManager.StartQueue(0);
+  AssertTrue('Plays', PumpUntilHeld);
+  Si := FManager.GetSignalInfo;
+  AssertTrue('The tone control works', Si.ToneActive);
+  AssertFalse('The equalizer does not', Si.EqActive);
+  AssertFalse('And was not asked for', Si.EqWanted);
+
+  { the equalizer switched on while the track plays: it moves in, the tone
+    control glides out }
+  P := EqFlatProfile;
+  P.PreampDB := -6.2;
+  EqAdd(P.Left, EqFilter(ekLowShelf, 105, 6.5, 0.7));
+  EqAdd(P.Left, EqFilter(ekPeak, 3200, -3.4, 2.5));
+  P.Left.Filters[1].Enabled := False;
+  FManager.SetEqualizer(P, True, 'HD 650');
+  FRecorder.GoOn;
+  AssertTrue('The equalizer works, the tone control is out', PumpUntil(True, False, 5000));
+  Si := FManager.GetSignalInfo;
+  AssertTrue(Si.EqWanted);
+  AssertEquals('HD 650', Si.EqName);
+  AssertEquals('The filters switched on', 1, Si.EqFilters);
+  { a filter beyond the stream's reach is not counted (44.1 kHz) }
+  EqAdd(P.Left, EqFilter(ekPeak, 25000, 3, 1));
+  FManager.SetEqualizer(P, True, 'HD 650');
+  AssertEquals('Only those that work at the rate', 1, FManager.GetSignalInfo.EqFilters);
+  AssertEquals(-6.2, Si.EqPreampDB, 1e-9);
+  AssertTrue(FManager.EqualizerOn);
+  AssertFalse('The tone control''s own switch is kept', FManager.Config.ToneDirect);
+  AssertEquals(60, FManager.Config.ToneTrebleDB);
+
+  { a tone setting changed meanwhile does not bring the tone control back }
+  FManager.SetToneControl(Default(TToneState));
+  C := FManager.Config;
+  AssertTrue('(that state was: off)', C.ToneDirect or (C.ToneTrebleDB = 0));
+
+  { a new start of the track: the equalizer is there from the first block }
+  FManager.Stop;
+  C := FManager.Config;
+  C.ToneDirect   := False;
+  C.ToneTrebleDB := 60;
+  FManager.Config := C;
+  FRecorder.HoldAfterBuffers(3);
+  FManager.StartQueue(0);
+  AssertTrue('Plays again', PumpUntilHeld);
+  Si := FManager.GetSignalInfo;
+  AssertTrue('The equalizer from the start', Si.EqActive);
+  AssertFalse('No tone control beside it', Si.ToneActive);
+
+  { switched off: the tone control comes back with its settings }
+  FManager.SetEqualizer(P, False, 'HD 650');
+  FRecorder.GoOn;
+  AssertTrue('The tone control is back, the equalizer out', PumpUntil(False, True, 5000));
+  AssertFalse(FManager.GetSignalInfo.EqWanted);
+  FManager.Stop;
+end;
+
+{ TTestGaplessBusyFile }
 procedure TTestGaplessBusyFile.SetUp;
 begin
   FDir      := CreateTestDir;
@@ -991,6 +1233,8 @@ end;
 initialization
   RegisterTest(TTestPlaybackQueue);
   RegisterTest(TTestGaplessBusyFile);
+  RegisterTest(TTestLeadSilenceAcrossStreams);
+  RegisterTest(TTestEqualizerInManager);
   RegisterTest(TTestSampleRateFamily);
 
 end.

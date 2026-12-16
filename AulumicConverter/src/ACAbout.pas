@@ -43,14 +43,17 @@ const
   TABS_H    = 38;
   PAGE_TOP  = TABS_TOP + TABS_H;   // where the content of a tab begins
   ROWS_TOP  = PAGE_TOP + 140;
-  ROW_COUNT = 5;
+  ROW_COUNT = 6;
 
   PRODUCT = 'Aulumic Converter';
-  { the project's page: the releases, the source, the README }
+  { the website, and the project's page on GitHub: the releases, the source,
+    the README }
+  WEBSITE_URL       = 'https://aulumic.nl/';
+  WEBSITE_TEXT      = 'aulumic.nl';
   PROJECT_PAGE_URL  = 'https://github.com/Aulumic/AulumicNS';
   PROJECT_PAGE_TEXT = 'github.com/Aulumic/AulumicNS';
 
-  TAGLINE = 'Converts music files to FLAC, WAV, AIFF and DSF';
+  TAGLINE = 'Converts music files to FLAC, WAV, AIFF, DSF and APE';
   CREDITS =
     'Aulumic Converter comes with Aulumic and uses its decoders, its resampler and its tag ' +
     'code. The work of others in this program, with its copyrights and licences, is listed ' +
@@ -74,6 +77,7 @@ type
     procedure TabChange(Sender: TObject);
     procedure CopyClick(Sender: TObject);
     procedure WebClick(Sender: TObject);
+    procedure SourceClick(Sender: TObject);
     function Row(AIndex: Integer; const AName, AValue: string): TAuLabel;
   public
     constructor CreateAbout(AOwner: TComponent; ATab: Integer);
@@ -107,6 +111,11 @@ begin
 end;
 
 procedure TConverterAbout.WebClick(Sender: TObject);
+begin
+  OpenURL(WEBSITE_URL);
+end;
+
+procedure TConverterAbout.SourceClick(Sender: TObject);
 begin
   OpenURL(PROJECT_PAGE_URL);
 end;
@@ -201,15 +210,22 @@ begin
   Row(0, 'Built', GetAppBuildDate);
   Row(1, 'Made with', GetCompilerInfo);
   Row(2, 'Program file', ExtractFileName(ParamStr(0)));
-  { the project's page as a link }
-  L := Row(3, 'Website', PROJECT_PAGE_TEXT);
+  { the website and the project's page as links }
+  L := Row(3, 'Website', WEBSITE_TEXT);
   L.TextRole := crAccent;
   L.Link := True;
-  L.Hint := 'Open the project page in the browser.';
+  L.Hint := 'Open the Aulumic website in the browser.';
   L.ShowHint := True;
   L.OnClick := @WebClick;
   L.FitWidth;          // only the text is the link, not the whole row
-  Row(4, 'Copyright', Copyright);
+  L := Row(4, 'Source code', PROJECT_PAGE_TEXT);
+  L.TextRole := crAccent;
+  L.Link := True;
+  L.Hint := 'Open the source code and the releases on GitHub.';
+  L.ShowHint := True;
+  L.OnClick := @SourceClick;
+  L.FitWidth;
+  Row(5, 'Copyright', Copyright);
 
   Y := ROWS_TOP + ROW_COUNT * ROW_H + 24;
   L := AddLabel(Self, CREDITS, MARGIN, Y, ABOUT_W - 2 * MARGIN, True);

@@ -112,6 +112,7 @@ type
     procedure RowsForAPlaylistAreParsed;
     procedure TheSettingsCommands;
     procedure TheStateCarriesTheSettings;
+    procedure TheEqIsChosenFromItsList;
     procedure SeveralRowsInOneCommand;
     procedure SeveralRowsKeepTheirLimits;
     procedure AllOfAListButSomeRows;
@@ -1056,7 +1057,7 @@ begin
   AssertEquals('{"t":"state","track":false,"playing":false,"title":"","artist":"","album":"","source":"","path":"",'
     + '"signal":0,"rating":0,"fav":false,"pos":0,"dur":0,"vol":0,"muted":false,"volfixed":false,"cover":0,'
     + '"qver":0,"qpos":0,"qnext":0,"qcount":0,"qsec":0,"qname":"","qauto":false,"lver":0,'
-    + '"libver":0,"canadd":false,"cannext":false,"tone":false,"tonedsd":false,"preset":"","presets":[],"pver":0,'
+    + '"libver":0,"canadd":false,"cannext":false,"tone":false,"tonedsd":false,"preset":"","presets":[],"pver":0,"eq":0,"eqname":"","eqver":0,'
     + '"rg":0,"shuffle":0,"repeat":0,"stopafter":false}',
     RemoteStateJson(N));
   N.HasTrack := True;
@@ -2177,7 +2178,39 @@ begin
   N.StopAfter := True;
   S := RemoteStateJson(N);
   AssertTrue(Pos('"tone":true,"tonedsd":true,"preset":"Late \"night\"","presets":["Evening","Late \"night\""],'
-    + '"pver":7,"rg":2,"shuffle":1,"repeat":2,"stopafter":true}', S) > 0);
+    + '"pver":7,"eq":0,"eqname":"","eqver":0,"rg":2,"shuffle":1,"repeat":2,"stopafter":true}', S) > 0);
+end;
+
+{ What plays through the EQ is chosen from one list: off, the 5-band EQ, the
+  parametric EQ's profiles. The page asks for the names ("eqs") and chooses
+  by the list's version and a place ("eq <version> <place>": 0 off, 1 the
+  5-band EQ, 2 on the profiles in the list's order); the state says what
+  plays and the version of the list. }
+procedure TTestRemoteLink.TheEqIsChosenFromItsList;
+const
+  BAD: array[0..7] of string = ('eq', 'eq 3', 'eq 3 1 2', 'eq x 1', 'eq 3 -1', 'eqs 1', 'Eq 1 1', 'eqs x');
+var
+  C: TRemoteCommand;
+  N: TRemoteNow;
+  I: Integer;
+  S: string;
+begin
+  AssertTrue(ParseRemoteCommand('eqs', C)); AssertTrue(C.Kind = rcEqList);
+  AssertTrue(ParseRemoteCommand('eq 4 0', C)); AssertTrue(C.Kind = rcEq);
+  AssertEquals(4, C.Value); AssertEquals(0, C.Value2);
+  AssertTrue(ParseRemoteCommand('eq 4 17', C)); AssertEquals(17, C.Value2);
+  for I := Low(BAD) to High(BAD) do
+    AssertFalse('"' + BAD[I] + '"', ParseRemoteCommand(BAD[I], C));
+  N := Default(TRemoteNow);
+  N.EqMode := 2;
+  N.EqName := 'HD "650" <b>';
+  N.EqVer := 9;
+  S := RemoteStateJson(N);
+  AssertTrue('In the state: ' + S, Pos('"eq":2,"eqname":"HD \"650\" \u003cb\u003e","eqver":9,', S) > 0);
+  AssertEquals('{"t":"eqs","ver":9,"names":["Room","HD \"650\""]}', RemoteEqListJson(9, ['Room', 'HD "650"']));
+  AssertEquals('{"t":"eqs","ver":1,"names":[]}', RemoteEqListJson(1, []));
+  { the place a profile has in the command, and back }
+  AssertEquals(REMOTE_EQ_FIRST_PROFILE, 2);
 end;
 
 procedure TTestRemoteSite.ACoverPictureIsOnlyGivenByItsName;

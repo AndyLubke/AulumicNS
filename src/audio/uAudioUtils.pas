@@ -27,6 +27,7 @@ const
   EXT_OGG     = '.ogg';   // Ogg Vorbis, or Ogg Opus under this name
   EXT_OGA     = '.oga';
   EXT_OPUS    = '.opus';  // Ogg Opus
+  EXT_WMA     = '.wma';   // Windows Media Audio; only WMA Lossless is played
   EXT_FLAC    = '.flac';
   EXT_DSF     = '.dsf';
   EXT_DFF     = '.dff';   // DSDIFF
@@ -61,6 +62,14 @@ type
     OutValidBits   : Integer;   //   and valid bits (24 in 32)
     Channels       : Integer;
     ToneActive     : Boolean;
+    // The parametric equalizer: EqActive = it changes the samples now (the
+    // engine's answer); EqWanted = it is switched on, with its profile's
+    // name, the filters in use and its preamp (the playback manager's)
+    EqActive       : Boolean;
+    EqWanted       : Boolean;
+    EqName         : string;
+    EqFilters      : Integer;
+    EqPreampDB     : Double;
     VolumeDisabled : Boolean;   // Preferences: volume fixed at 100 %
     Volume         : Integer;   // 0 .. 1000 (1000 = 100 %)
     RGFactor       : Double;    // the linear ReplayGain factor applied (1 = none)
@@ -136,6 +145,7 @@ function IsAacFile(const FileName: string): boolean; inline;
 // An Ogg file with Vorbis or Opus (.ogg, .oga, .opus)
 function IsOggFile(const FileName: string): boolean; inline;
 // A format that leaves out part of the sound to make the file smaller
+function IsWmaFile(const FileName: string): boolean; inline;
 function IsLossyFile(const FileName: string): boolean; inline;
 // The format of a file as it is shown and asked for (%codec%): its
 // extension in capitals, AIFF for every AIFF extension
@@ -231,6 +241,7 @@ begin
             EndsText(EXT_OGG, FileName) or
             EndsText(EXT_OGA, FileName) or
             EndsText(EXT_OPUS, FileName) or
+            EndsText(EXT_WMA, FileName) or
             EndsText(EXT_AAC, FileName);
 end;
 
@@ -308,6 +319,11 @@ end;
 function IsOggFile(const FileName: string): boolean; inline;
 begin
   Result := EndsText(EXT_OGG, FileName) or EndsText(EXT_OGA, FileName) or EndsText(EXT_OPUS, FileName);
+end;
+
+function IsWmaFile(const FileName: string): boolean; inline;
+begin
+  Result := EndsText(EXT_WMA, FileName);
 end;
 
 function IsLossyFile(const FileName: string): boolean; inline;

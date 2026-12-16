@@ -37,6 +37,16 @@ type
     FTotalBatchCount : Integer;
     FProcessedCount  : Integer;
     FUIStatusStr     : string;
+    // The file being saved, guarded by FQueueLock: its number in the batch
+    // (0 = none), its size, what its new file has taken so far, and whether
+    // the save has run long enough for a percentage to be shown
+    FSaveNumber      : Integer;
+    FSaveSize        : Int64;
+    FSaveDone        : Int64;
+    FSavePctShown    : Boolean;
+    // Worker only: when that save began and when the status was last sent
+    FSaveStart       : QWord;
+    FSaveUITick      : QWord;
     // Files of the current batch that could not be updated
     // (worker thread only) and the totals handed to SyncBatchCompleted
     FFailedCount       : Integer;
@@ -71,6 +81,9 @@ type
     procedure LogSafe(const Msg: string; IsError: Boolean = False);
 
     procedure ProcessNextJob(Job: PMetadataJob);
+    procedure BeginSave(Job: PMetadataJob);
+    procedure EndSave;
+    procedure SaveWritten(ABytes: Int64);
     procedure RecordFailedJob(Job: PMetadataJob);
     procedure SyncProgressTicker;
     procedure SyncBatchCompleted;
@@ -93,10 +106,19 @@ type
 
     procedure EnqueueBatch(AJobList: TList);
     procedure StrangleAndStop;
+    { What the status line shows now: the text, and how far the whole batch
+      is in per cent (-1 = no batch). While a file is saved the text names
+      its number, and the share of it that is written counts in both. }
+    procedure StatusNow(out AText: string; out APct: Double);
 
     property LibraryManager: TLibraryManager read FLibraryManager write FLibraryManager;
     property PlaybackManager: TPlayBackManager read FPlaybackManager write FPlaybackManager;
   end;
+
+var
+  { A save that has taken this long shows how much of the file is written;
+    a shorter one shows the file's number alone. }
+  SavePercentAfterMs: QWord = 1000;
 
 { Writes ARaw, a tag as it stood in AFile before a repair, into AFolder as
   "<file name>.<date-time>.id3" and adds a line (time, copy, the file's path)
@@ -210,7 +232,7 @@ begin
       FS.Free;
     end;
     // the list of the copies: which file each one belongs to
-    Line := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now) + #9 + ExtractFileName(ABackupFile) + #9 + AFile + LineEnding;
+    Line := FormatDateTime('yyyy-mm-dd hh":"nn":"ss', Now) + #9 + ExtractFileName(ABackupFile) + #9 + AFile + LineEnding;
     if FileExists(LongPath(Dir + 'index.txt')) then
       FS := TFileStream.Create(LongPath(Dir + 'index.txt'), fmOpenReadWrite or fmShareDenyWrite)
     else
@@ -454,30 +476,108 @@ begin
     FWakeEvent.SetEvent;
 end;
 
+const
+  // the most a file counts while it is being saved: the last of it is
+  // written when Windows has put the new file on the disk
+  SAVE_SHARE_MAX = 0.99;
+
+procedure TMetadataCustodian.StatusNow(out AText: string; out APct: Double);
+var
+  SafeTotal, SafeProcessed, SafeNumber: Integer;
+  SafeSize, SafeDone: Int64;
+  SafeShown: Boolean;
+  Share: Double;
+begin
+  FQueueLock.Enter;
+  try
+    SafeTotal     := FTotalBatchCount;
+    SafeProcessed := FProcessedCount;
+    SafeNumber    := FSaveNumber;
+    SafeSize      := FSaveSize;
+    SafeDone      := FSaveDone;
+    SafeShown     := FSavePctShown;
+    AText         := FUIStatusStr;
+  finally
+    FQueueLock.Leave;
+  end;
+
+  Share := 0;
+  if (SafeNumber > 0) and (SafeSize > 0) then
+  begin
+    Share := SafeDone / SafeSize;
+    if Share > SAVE_SHARE_MAX then Share := SAVE_SHARE_MAX;
+  end;
+
+  APct := -1;
+  if SafeTotal > 0 then
+    APct := ((SafeProcessed + Share) / SafeTotal) * 100.0;
+
+  if SafeNumber > 0 then
+  begin
+    if SafeShown and (SafeSize > 0) then
+      AText := SafeFormat(FMT_STATUS_SAVING_METADATA_PCT, [SafeNumber, SafeTotal, Trunc(Share * 100)])
+    else
+      AText := SafeFormat(FMT_STATUS_SAVING_METADATA, [SafeNumber, SafeTotal]);
+  end;
+end;
+
 procedure TMetadataCustodian.SyncProgressTicker;
 var
   Pct: Double;
-  SafeTotal, SafeProcessed: Integer;
   SafeStatus: string;
 begin
   if Assigned(AppStateManager) then
   begin
-    Pct := -1;
-
-    FQueueLock.Enter;
-    try
-      SafeTotal     := FTotalBatchCount;
-      SafeProcessed := FProcessedCount;
-      SafeStatus    := FUIStatusStr;
-    finally
-      FQueueLock.Leave;
-    end;
-
-    if SafeTotal > 0 then
-      Pct := (SafeProcessed / SafeTotal) * 100.0;
-
+    StatusNow(SafeStatus, Pct);
     AppStateManager.UpdateStatusUI(SafeStatus, Pct);
   end;
+end;
+
+{ The save of a job begins: the status line names its file's number at once }
+procedure TMetadataCustodian.BeginSave(Job: PMetadataJob);
+var
+  FileTime, FileSize: Int64;
+begin
+  if not GetScanStamp(CueRealFile(Job^.FilePath), FileTime, FileSize) then
+    FileSize := 0;
+  FQueueLock.Enter;
+  try
+    FSaveNumber   := FProcessedCount + 1;
+    FSaveSize     := FileSize;
+    FSaveDone     := 0;
+    FSavePctShown := False;
+  finally
+    FQueueLock.Leave;
+  end;
+  FSaveStart  := GetTickCount64;
+  FSaveUITick := FSaveStart;
+  if not Terminated then
+    TThread.Queue(Self, @SyncProgressTicker);
+end;
+
+procedure TMetadataCustodian.EndSave;
+begin
+  FQueueLock.Enter;
+  try
+    FSaveNumber := 0;
+  finally
+    FQueueLock.Leave;
+  end;
+end;
+
+{ AuWriteCounter of this thread: the new file of the save has taken ABytes }
+procedure TMetadataCustodian.SaveWritten(ABytes: Int64);
+begin
+  FQueueLock.Enter;
+  try
+    Inc(FSaveDone, ABytes);
+    if GetTickCount64 - FSaveStart >= SavePercentAfterMs then
+      FSavePctShown := True;
+  finally
+    FQueueLock.Leave;
+  end;
+  if not Terminated then
+    RateLimitThreadUI(Self, FSaveUITick, @SyncProgressTicker);
 end;
 
 procedure TMetadataCustodian.SyncBatchCompleted;
@@ -1876,6 +1976,8 @@ begin
 
         // Shield ProcessNextJob with try..except so an unexpected
         // error in Synchronize can never terminate the custodian worker thread!
+        BeginSave(ActiveJob);
+        AuWriteCounter := @SaveWritten;
         try
           try
             ProcessNextJob(ActiveJob);
@@ -1884,6 +1986,8 @@ begin
               LogSafe(SafeFormat(FMT_LOG_META_WORKER_FAULT, [E.Message]), True);
           end;
         finally
+          AuWriteCounter := nil;
+          EndSave;
           Dispose(ActiveJob);
         end;
 

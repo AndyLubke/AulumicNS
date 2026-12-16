@@ -119,6 +119,7 @@ const
   STATUS_CLEANING_CACHE       = 'Cleaning cache...';
   STATUS_PREPARING_TRACK_UPDATES = 'Preparing track updates...';
   FMT_STATUS_SAVING_METADATA  = 'Saving track metadata (%d / %d)...';
+  FMT_STATUS_SAVING_METADATA_PCT = 'Saving track metadata (%d / %d), %d %%...';
   STATUS_FINALIZING_UPDATES   = 'Finalizing updates...';
   FMT_STATUS_SCAN_FOUND       = '%s (%d found)';
   FMT_STATUS_SCAN_TRACKS      = '%s (Tracks: %d / %d)';
@@ -378,7 +379,7 @@ const
   // General open / save dialog filters
   // ===========================================================================
   DIALOG_FILTER_PLAYLISTS     = 'Playlists (*.m3u;*.m3u8)|*.m3u;*.m3u8';
-  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.dsf;*.dff;*.cue';
+  DIALOG_FILTER_AUDIO_FILES   = 'Audio Files (*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.wma;*.dsf;*.dff;*.cue)|*.flac;*.wav;*.aiff;*.aif;*.aifc;*.m4a;*.ape;*.aac;*.mp3;*.ogg;*.oga;*.opus;*.wma;*.dsf;*.dff;*.cue';
 
   // ===========================================================================
   // ARTIST INFO & COVER ART POPUP HINTS (AuArtistInfo / AuCoverViewer)

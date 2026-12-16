@@ -22,7 +22,7 @@ unit ALSourceFactory;
 interface
 
 uses
-  ALReaders, ALReaderOpus, ALAudioTypes;
+  ALReaders, ALReaderOpus, ALAudioTypes, AuParamEq;
 
 const
   // Above every rate a source can have (DSD1024 as DoP is 2.8 MHz)
@@ -113,6 +113,9 @@ type
     ToneLowMidWidth   : integer;   // TONE_WIDTH_*
     ToneMidWidth      : integer;
     ToneHighMidWidth  : integer;
+    // The parametric equalizer: on or not, and its profile
+    EqOn              : Boolean;
+    EqProfile         : TEqProfile;
   end;
 
   // Everything needed to build the next track's source away from
@@ -445,6 +448,9 @@ begin
     Result := TAacSource.Create(Filename)
   else if IsApeFile(Filename) then
     Result := TApeSource.Create(Filename)
+  else if IsWmaFile(Filename) then
+    // only WMA Lossless; the reader refuses anything else by name
+    Result := TWmaSource.Create(Filename)
   else if IsMp3File(Filename) then
     Result := TMp3Source.Create(Filename)
   else if IsOggFile(Filename) then
@@ -576,6 +582,12 @@ begin
   begin
     if ToDsd > 0 then FinalRate := PCM_TO_DSD_INPUT_RATE
     else FinalRate := CalcTargetRate(ACfg, InRate);
+
+    // Mono becomes stereo in front of a resampler: the gain stage behind it
+    // (tone control, equalizer) then works on two channels, so an equalizer
+    // with its own filters for each speaker reaches both
+    if (FinalRate > 0) and (FinalRate <> InRate) and (Res.GetChannels = 1) then
+      Res := TMonoToStereoSource.Create(Res);
 
     // =========================================================================
     // THE BIT-PERFECT GATEKEEPER

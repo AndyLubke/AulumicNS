@@ -29,9 +29,9 @@ type
   private
     FScroll: TAuScrollBox;
     FFoot: TAuPanel;
-    FTabs, FFormat: TAuSegmented;
+    FTabs: TAuTabs;
     FFormatLabel, FRateLabel, FBitsLabel, FLevelLabel, FApeLabel, FDsdLabel, FPlaceLabel, FFolderText, FSubLabel: TAuLabel;
-    FRate, FBits, FLevel, FApe, FDsd, FPlace: TAuCombo;
+    FFormat, FRate, FBits, FLevel, FApe, FDsd, FPlace: TAuCombo;
     FSubName: TAuEdit;
     FChoose, FStart: TAuButton;
     FClip, FTags, FStereo: TAuSwitch;
@@ -55,11 +55,15 @@ type
     procedure SetRunning(V: Boolean);
     procedure SetFolder(const V: string);
     function Target: TConvertTarget;
+    function StoredFormat: Integer;
+    procedure ShowFormat(AStored: Integer);
   public
     constructor Create(AOwner: TComponent); override;
     procedure Layout;
     { the settings as they stand; False with AWhy when they cannot be used yet }
     function JobSettings(out ASettings: TJobSettings; out AWhy: string): Boolean;
+    { the options of the conversion as the column shows them (also before a folder was chosen) }
+    function Options: TConvertOptions;
     procedure LoadFrom(AIni: TCustomIniFile);
     procedure SaveTo(AIni: TCustomIniFile);
     { for pictures of the window: a format (0 FLAC .. 3 DSF), the Options tab
@@ -69,6 +73,10 @@ type
     function ChooseFolder: Boolean;
     { the height the longer tab needs, with the Start button (unscaled) }
     function NeededHeight: Integer;
+    { what the new files of these sources will be and where they go, as one
+      sentence, with a second one when some of them will get a number in
+      their name ('' for no sources) }
+    function Summary(const APaths: array of string): string;
     property Running: Boolean read FRunning write SetRunning;
     property Folder: string read FFolder write SetFolder;
     property StartButton: TAuButton read FStart;
@@ -79,18 +87,26 @@ type
   end;
 
 const
-  { the rates the boxes offer, after "Same as original file" }
-  PANE_RATES: array[0..7] of Integer = (44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000);
+  { the rates the boxes offer, after "Same as original file" - stored by
+    position: a new rate goes at the end }
+  PANE_RATES: array[0..9] of Integer = (44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000);
   PANE_DSD: array[0..3] of Integer = (64, 128, 256, 512);
   { the choices of "Save the new files", as they are stored }
   PLACE_BESIDE = 0;
   PLACE_FOLDER = 1;
   PLACE_SUB = 2;
 
+{ The theme a start uses: --theme and --accent of the command line (Aulumic
+  hands over its own; the mode in TAuThemeMode's order) win over the stored
+  ones; a value out of range is passed over, and nothing valid at all gives
+  the standard look (dark, the first accent). }
+procedure ChooseStartTheme(const AThemeOpt, AAccentOpt: string; AStoredMode, AStoredAccent: Integer;
+  out AMode, AAccent: Integer);
+
 implementation
 
 uses
-  AuFolderPicker;
+  AuAudioTypes, AuFolderPicker;
 
 const
   SEC = 'Convert';
@@ -100,16 +116,52 @@ const
   LABEL_H = 20;
   BOX_H = 32;
   SWITCH_H = 28;
+  { a switch with a line of description under it }
+  CLIP_H = 80;
   FOOT_H = 68;
+  TABS_H = 38;
   BTN_H = 40;
   SCROLL_ROOM = 12;
   TAB_FORMAT = 0;
   TAB_OPTIONS = 1;
   { stored by position: a new format goes at the end }
   FORMATS: array[0..4] of TConvertTarget = (ctFlac, ctWav, ctAiff, ctDsf, ctApe);
-  APE_LEVELS: array[0..3] of Integer = (APE_LEVEL_FAST, APE_LEVEL_NORMAL, APE_LEVEL_HIGH, APE_LEVEL_EXTRA_HIGH);
+  { the rows of the box Convert to, as positions of FORMATS: the two lossless
+    formats that compress first }
+  FORMAT_ROWS: array[0..4] of Integer = (0, 4, 1, 2, 3);
+  FORMAT_TEXTS: array[0..4] of string = ('FLAC (lossless, smaller files)', 'APE (lossless, smallest files)',
+    'WAV (uncompressed)', 'AIFF (uncompressed)', 'DSF (DSD)');  APE_LEVELS: array[0..3] of Integer = (APE_LEVEL_FAST, APE_LEVEL_NORMAL, APE_LEVEL_HIGH, APE_LEVEL_EXTRA_HIGH);
   APE_STANDARD = 1;
+  { Ultra high (32-bit precision): measured about 2 % slower than High, as the
+    long filters run as FFTs - the best costs next to nothing in a converter }
+  QUALITY_STANDARD = 0;
   DSD_GAINS: array[0..2] of Integer = (0, 3, 6);
+
+procedure ChooseStartTheme(const AThemeOpt, AAccentOpt: string; AStoredMode, AStoredAccent: Integer;
+  out AMode, AAccent: Integer);
+
+  function ModeOk(M: Integer): Boolean;
+  begin
+    Result := (M >= Ord(Low(TAuThemeMode))) and (M <= Ord(High(TAuThemeMode)));
+  end;
+
+  function AccentOk(A: Integer): Boolean;
+  begin
+    Result := (A >= 0) and (A < AccentCount);
+  end;
+
+var
+  M, A: Integer;
+begin
+  M := StrToIntDef(AThemeOpt, -1);
+  if not ModeOk(M) then M := AStoredMode;
+  if not ModeOk(M) then M := Ord(tmDark);
+  A := StrToIntDef(AAccentOpt, -1);
+  if not AccentOk(A) then A := AStoredAccent;
+  if not AccentOk(A) then A := 0;
+  AMode := M;
+  AAccent := A;
+end;
 
 function RateText(ARate: Integer): string;
 begin
@@ -151,18 +203,16 @@ begin
   FScroll.Align := alClient;
   FScroll.BackRole := crBg;
 
-  FTabs := TAuSegmented.Create(Self);
+  FTabs := TAuTabs.Create(Self);
   FTabs.Parent := FScroll.Content;
-  FTabs.SetItems(['Format', 'Options']);
-  FTabs.ItemIndex := TAB_FORMAT;
+  FTabs.AddTab('Format');
+  FTabs.AddTab('Options');
+  FTabs.TabIndex := TAB_FORMAT;
   FTabs.OnChange := @TabChanged;
 
   { ---- Format ---- }
   FFormatLabel := NewLabel('Convert to');
-  FFormat := TAuSegmented.Create(Self);
-  FFormat.Parent := FScroll.Content;
-  FFormat.SetItems(['FLAC', 'WAV', 'AIFF', 'DSF', 'APE']);
-  FFormat.ItemIndex := 0;
+  FFormat := NewCombo(FORMAT_TEXTS);
   FFormat.OnChange := @FormatChanged;
 
   Items := nil;
@@ -182,7 +232,7 @@ begin
   FApe.ItemIndex := APE_STANDARD;
   FApe.Hint := 'Only the size and the time change; the sound is the same at every level.';
   FDsdLabel := NewLabel('DSD rate');
-  FDsd := NewCombo(['Same as original file (PCM: DSD64)', 'DSD64', 'DSD128', 'DSD256', 'DSD512']);
+  FDsd := NewCombo(['DSD files: same rate, PCM: DSD64', 'DSD64', 'DSD128', 'DSD256', 'DSD512']);
 
   FPlaceLabel := NewLabel('Save the new files');
   { stored by position: a new choice goes at the end }
@@ -208,7 +258,9 @@ begin
 
   { ---- Options ---- }
   FClip := NewSwitch('Prevent clipping');
-  FClip.Hint := 'A file that would go above full scale is made again, lowered by what it needs.';
+  { said under the switch: the second pass is seen in the list and takes time }
+  FClip.Description := 'A file or album that clips is converted a second time, a little quieter. That takes extra time.';
+  FClip.Hint := 'A file or album that would go above full scale is made a second time, lowered by what it needs.';
   FTags := NewSwitch('Copy tags and pictures');
   FStereo := NewSwitch('Mix more channels to stereo');
   FStereo.Hint := 'Off: files with more than two channels keep them where nothing is resampled.';
@@ -220,18 +272,18 @@ begin
   FQualityLabel := NewLabel('Resampler quality');
   FQuality := NewCombo(['Ultra high (32-bit precision)', 'Very high (28-bit precision)', 'High (24-bit precision)',
     'Medium (20-bit precision)', 'Standard (16-bit precision)']);
-  FThreadsLabel := NewLabel('Files converted at the same time');
+  FThreadsLabel := NewLabel('Processor cores');
   SetLength(Items, MAX_JOB_THREADS + 1);
   Items[0] := Format('Automatic (%d)', [DefaultJobThreads]);
   for I := 1 to MAX_JOB_THREADS do Items[I] := IntToStr(I);
   FThreads := NewCombo(Items);
-  FThreads.Hint := 'More is faster, but the PC is busier.';
+  FThreads.Hint := 'Each core converts one file, or one album as one stream. More is faster, but the PC is busier.';
 
   { the standard settings }
   FClip.Checked := True;
   FTags.Checked := True;
   FDsdGain.ItemIndex := 2;
-  FQuality.ItemIndex := DefaultResamplerConfig.Quality;
+  FQuality.ItemIndex := QUALITY_STANDARD;
   FillBits;
 
   OnResize := @PaneResize;
@@ -269,7 +321,26 @@ end;
 
 function TConvertSettingsPane.Target: TConvertTarget;
 begin
-  Result := FORMATS[EnsureRange(FFormat.ItemIndex, 0, High(FORMATS))];
+  Result := FORMATS[StoredFormat];
+end;
+
+{ The chosen format as its position in FORMATS - what the settings file holds }
+function TConvertSettingsPane.StoredFormat: Integer;
+begin
+  Result := FORMAT_ROWS[EnsureRange(FFormat.ItemIndex, 0, High(FORMAT_ROWS))];
+end;
+
+procedure TConvertSettingsPane.ShowFormat(AStored: Integer);
+var
+  R: Integer;
+begin
+  for R := 0 to High(FORMAT_ROWS) do
+    if FORMAT_ROWS[R] = AStored then
+    begin
+      FFormat.ItemIndex := R;
+      Exit;
+    end;
+  FFormat.ItemIndex := 0;
 end;
 
 { FLAC and APE hold 16 or 24 bits; WAV and AIFF also 32 }
@@ -397,8 +468,9 @@ end;
 
 function TConvertSettingsPane.NeededHeight: Integer;
 begin
-  { the Options tab: the tabs, three switches, four boxes with their names }
-  Result := 4 + BOX_H + ROW_GAP + 3 * (SWITCH_H + GAP + 2) + ROW_GAP +
+  { the Options tab: the tabs, three switches (the first with its description),
+    four boxes with their names }
+  Result := 4 + TABS_H + ROW_GAP + CLIP_H + 2 * SWITCH_H + 3 * (GAP + 2) + ROW_GAP +
     4 * (LABEL_H + 2 + BOX_H + ROW_GAP) + FOOT_H;
 end;
 
@@ -421,10 +493,10 @@ var
     Put(C, BOX_H, ROW_GAP);
   end;
 
-  procedure Single(C: TControl; AOn: Boolean; AAfter: Integer);
+  procedure Single(C: TControl; AOn: Boolean; AAfter: Integer; AHeight: Integer = SWITCH_H);
   begin
     C.Visible := AOn;
-    Put(C, SWITCH_H, AAfter);
+    Put(C, AHeight, AAfter);
   end;
 
 var
@@ -436,14 +508,14 @@ begin
   { room at the right for the scroll bar }
   W := Math.Max(S(120), FScroll.Content.Width - S(PAD) - S(PAD + SCROLL_ROOM));
   Y := S(4);
-  Fmt := FTabs.ItemIndex = TAB_FORMAT;
+  Fmt := FTabs.TabIndex = TAB_FORMAT;
   Opt := not Fmt;
   Pcm := Target <> ctDsf;
   InFolder := Fmt and (FPlace.ItemIndex = PLACE_FOLDER);
   InSub := Fmt and (FPlace.ItemIndex = PLACE_SUB);
 
-  FTabs.SetBounds(X, Y, W, S(BOX_H));
-  Inc(Y, S(BOX_H) + S(ROW_GAP));
+  FTabs.SetBounds(X, Y, W, S(TABS_H));
+  Inc(Y, S(TABS_H) + S(ROW_GAP));
 
   Pair(FFormatLabel, FFormat, Fmt);
   Pair(FRateLabel, FRate, Fmt and Pcm);
@@ -470,7 +542,7 @@ begin
   Put(FSubLabel, LABEL_H, 2);
   Put(FSubName, BOX_H, ROW_GAP);
 
-  Single(FClip, Opt, GAP + 2);
+  Single(FClip, Opt, GAP + 2, CLIP_H);
   Single(FTags, Opt, GAP + 2);
   Single(FStereo, Opt, ROW_GAP);
   Pair(FDsdGainLabel, FDsdGain, Opt);
@@ -488,9 +560,9 @@ procedure TConvertSettingsPane.ShowAs(AFormat: Integer; AOptions: Boolean; const
 begin
   FSetting := True;
   try
-    FFormat.ItemIndex := EnsureRange(AFormat, 0, High(FORMATS));
+    ShowFormat(EnsureRange(AFormat, 0, High(FORMATS)));
     FillBits;
-    if AOptions then FTabs.ItemIndex := TAB_OPTIONS else FTabs.ItemIndex := TAB_FORMAT;
+    if AOptions then FTabs.TabIndex := TAB_OPTIONS else FTabs.TabIndex := TAB_FORMAT;
     if AFolder <> '' then
     begin
       Folder := IncludeTrailingPathDelimiter(AFolder);
@@ -548,6 +620,89 @@ begin
   Result := AWhy = '';
 end;
 
+function TConvertSettingsPane.Options: TConvertOptions;
+var
+  Settings: TJobSettings;
+  Why: string;
+begin
+  JobSettings(Settings, Why);
+  Result := Settings.Options;
+end;
+
+function TConvertSettingsPane.Summary(const APaths: array of string): string;
+var
+  Fmt, AFmt, What, Where_, Sub, Ext, Dir: string;
+  ACount, Same, I: Integer;
+begin
+  Result := '';
+  ACount := Length(APaths);
+  if ACount <= 0 then Exit;
+  case Target of
+    ctWav: Fmt := 'WAV';
+    ctAiff: Fmt := 'AIFF';
+    ctDsf: Fmt := 'DSF';
+    ctApe: Fmt := 'APE';
+  else
+    Fmt := 'FLAC';
+  end;
+  if Target in [ctAiff, ctApe] then AFmt := 'an ' + Fmt else AFmt := 'a ' + Fmt;
+  if ACount = 1 then
+    Result := '1 file becomes ' + AFmt + ' file'
+  else
+    Result := Format('%d files become %s files', [ACount, Fmt]);
+  if Target = ctDsf then
+  begin
+    if FDsd.ItemIndex <= 0 then What := 'same rate for DSD files, DSD64 for PCM files'
+    else What := Format('DSD%d', [PANE_DSD[FDsd.ItemIndex - 1]]);
+  end
+  else if (FRate.ItemIndex <= 0) and (FBits.ItemIndex <= 0) then
+    What := 'same sample rate and bit depth'
+  else
+  begin
+    if FRate.ItemIndex <= 0 then What := 'same sample rate'
+    else What := RateText(PANE_RATES[FRate.ItemIndex - 1]);
+    if FBits.ItemIndex <= 0 then What := What + ', same bit depth'
+    else What := What + ', ' + FBits.Items[FBits.ItemIndex];
+  end;
+  case FPlace.ItemIndex of
+    PLACE_FOLDER:
+      if FFolder = '' then Where_ := 'in a folder still to be chosen'
+      else Where_ := 'in ' + ExcludeTrailingPathDelimiter(FFolder);
+    PLACE_SUB:
+      begin
+        Sub := CleanFolderName(FSubName.Text);
+        if ACount = 1 then Where_ := Format('in a sub folder "%s" next to the original', [Sub])
+        else Where_ := Format('in a sub folder "%s" next to each original', [Sub]);
+      end;
+  else
+    if ACount = 1 then Where_ := 'next to the original'
+    else Where_ := 'next to the originals';
+  end;
+  Result := Result + ', ' + What + ', ' + Where_ + '.';
+  { a new file never takes the name of an original: one of the same format
+    that would land in the original's folder gets " (2)" }
+  Same := 0;
+  if FPlace.ItemIndex <> PLACE_SUB then
+  begin
+    Ext := TargetExtension(Target);
+    for I := 0 to High(APaths) do
+    begin
+      if IsCuePath(APaths[I]) or not SameText(ExtractFileExt(APaths[I]), Ext) then Continue;
+      Dir := ExtractFilePath(APaths[I]);
+      if (FPlace.ItemIndex = PLACE_BESIDE) or
+         ((FFolder <> '') and SameText(IncludeTrailingPathDelimiter(FFolder), Dir)) then
+        Inc(Same);
+    end;
+  end;
+  if Same = 1 then
+  begin
+    if ACount = 1 then Result := Result + Format(' It is %s file already, so the new one gets "(2)" in its name.', [AFmt])
+    else Result := Result + Format(' One of them is %s file already: its new file gets "(2)" in its name.', [AFmt]);
+  end
+  else if Same > 1 then
+    Result := Result + Format(' %d of them are %s files already: their new files get "(2)" in their names.', [Same, Fmt]);
+end;
+
 procedure TConvertSettingsPane.LoadFrom(AIni: TCustomIniFile);
 
   procedure Pick(C: TAuCombo; const AKey: string; ADefault: Integer);
@@ -566,7 +721,7 @@ begin
   try
   F := AIni.ReadInteger(SEC, 'Format', 0);
   if (F < 0) or (F > High(FORMATS)) then F := 0;
-  FFormat.ItemIndex := F;
+  ShowFormat(F);
   FillBits;
   Pick(FRate, 'Rate', 0);
   Pick(FBits, 'Bits', 0);
@@ -582,7 +737,7 @@ begin
   FStereo.Checked := AIni.ReadBool(SEC, 'Stereo', False);
   Pick(FDsdGain, 'DsdGain', 2);
   Pick(FExists, 'IfExists', 0);
-  Pick(FQuality, 'Quality', DefaultResamplerConfig.Quality);
+  Pick(FQuality, 'Quality', QUALITY_STANDARD);
   Pick(FThreads, 'Threads', 0);
   finally
     FSetting := False;
@@ -592,7 +747,7 @@ end;
 
 procedure TConvertSettingsPane.SaveTo(AIni: TCustomIniFile);
 begin
-  AIni.WriteInteger(SEC, 'Format', FFormat.ItemIndex);
+  AIni.WriteInteger(SEC, 'Format', StoredFormat);
   AIni.WriteInteger(SEC, 'Rate', FRate.ItemIndex);
   AIni.WriteInteger(SEC, 'Bits', FBits.ItemIndex);
   AIni.WriteInteger(SEC, 'FlacLevel', FLevel.ItemIndex);

@@ -44,6 +44,7 @@ begin
   FPlayback.OnStopAfterChange := @ManagerStopAfterChange;
   FPlayback.OnStoppedAfter := @ManagerStoppedAfter;
   if HandleAllocated then FPlayback.NotifyHandle := Handle;
+  FEqStore := TEqStore.Create(AppEqDir);
   UpdateManagerConfig;
   InitCustodian;
   { the shuffle / repeat modes of the last session }
@@ -84,6 +85,8 @@ begin
   if FPlayback = nil then Exit;
   AppSettings.SyncOutputDevice;
   FPlayback.Config := AppSettings.Data.Audio;
+  { another device: what was chosen to play through it }
+  if CurrentSoundKey <> FSoundKey then ApplySoundForDevice;
   SetPowerThrottlingOptOut(AppSettings.Data.Audio.UseHighResTimer);
   UpdateVolumeUI;
 end;
@@ -999,16 +1002,28 @@ end;
 
 { ---- tone control ---- }
 
+const
+  TONE_BUTTON_HINT = 'EQ (Ctrl+T)';
+
 procedure TMainForm.UpdateToneButton;
 var
   A: TManagerConfig;
+  EqOn: Boolean;
 begin
   A := AppSettings.Data.Audio;
   { not lit while DSD goes out as DSD (it does not apply), and
-    the Tone Control window follows }
-  FTransport.BtnTone.Active := (not A.ToneDirect) and (not FIsCurrentDoP) and
-    ((A.ToneBassDB <> 0) or (A.ToneLowMidDB <> 0) or (A.ToneMidDB <> 0) or (A.ToneHighMidDB <> 0) or
-     (A.ToneTrebleDB <> 0));
+    the Tone Control window follows; lit by the equalizer as by the tone
+    control, and its hint names the profile }
+  EqOn := (FPlayback <> nil) and FPlayback.EqualizerOn;
+  FTransport.BtnTone.Active := (not FIsCurrentDoP) and
+    ((EqOn and not EqDoesNothing(FPlayback.EqualizerProfile, 48000)) or
+     ((not A.ToneDirect) and not EqOn and
+      ((A.ToneBassDB <> 0) or (A.ToneLowMidDB <> 0) or (A.ToneMidDB <> 0) or (A.ToneHighMidDB <> 0) or
+       (A.ToneTrebleDB <> 0))));
+  { the button opens the window; the arrow beside it says what plays }
+  FTransport.BtnTone.Hint := TONE_BUTTON_HINT;
+  FTransport.BtnToneMenu.Hint := SoundHintText(FCompareMode >= 0, EqOn, (not A.ToneDirect) and not EqOn,
+    FPlayback.EqualizerName);
   if FTone <> nil then FTone.SetDsdNote(FIsCurrentDoP);
   UpdateToneHeadroom;
 end;
@@ -1034,6 +1049,7 @@ end;
 procedure TMainForm.ShowTone;
 var
   T: TToneState;
+  C: TSoundChoice;
   Si: TSignalInfo;
   TL, TT, TW, TH: Integer;
 begin
@@ -1042,6 +1058,9 @@ begin
     FTone := TAuToneForm.CreateTone(Self);
     FTone.OnChange := @ToneChanged;
     FTone.OnPresetsChange := @TonePresetsChanged;
+    FTone.OnSoundChange := @ToneSoundChanged;
+    FTone.OnProfileRenamed := @ToneProfileRenamed;
+    FTone.Store := FEqStore;
     FTone.SetPresets(AppSettings.Data.TonePresets);
     if AppSettings.Data.ToneWinLeft <> VAL_UNINITIALIZED_POS then
     begin
@@ -1064,6 +1083,9 @@ begin
   end;
   T := ToneStateFromSettings;
   FTone.SetValues(T);
+  C := ShownSoundChoice;
+  FTone.SetDeviceName(CurrentDeviceName);
+  FTone.SetSound(C.Mode, C.Profile);
   FTone.SetDsdNote(FIsCurrentDoP);
   Si := FPlayback.GetSignalInfo;
   if Si.Valid and (Si.OutRate > 0) and (FPlayback.State <> psStopped) and not (Si.DoP or Si.NativeDsd) then
@@ -1110,7 +1132,21 @@ end;
   glides there), the tone button follows. The Tone Control window is told
   when the change did not come from it (the remote control). }
 procedure TMainForm.ApplyToneState(const T: TToneState; AFromOutside: Boolean);
+var
+  C: TSoundChoice;
+  NewMode: Integer;
 begin
+  { the tone control switched on (the remote control) takes the equalizer's
+    place; switched off it leaves the equalizer alone }
+  C := CurrentSoundChoice;
+  NewMode := SoundModeAfterTone(C.Mode, not T.DirectMode);
+  if NewMode <> C.Mode then
+  begin
+    SetSoundChoice(AppSettings.Data.SoundChoices, CurrentSoundKey, NewMode, '');
+    if (C.Mode = SOUND_EQ) and (FPlayback <> nil) then
+      FPlayback.SetEqualizer(FPlayback.EqualizerProfile, False, FPlayback.EqualizerName);
+    if AFromOutside and (FTone <> nil) then FTone.SetSound(NewMode, CurrentSoundChoice.Profile);
+  end;
   if AFromOutside and (FTone <> nil) then FTone.SetValues(T);
   AppSettings.Data.Audio.ToneDirect := T.DirectMode;
   AppSettings.Data.Audio.ToneBassDB := T.BassDB;
@@ -1132,6 +1168,217 @@ begin
     FPlayback.Config := AppSettings.Data.Audio;
   end;
   UpdateToneButton;
+end;
+
+{ ---- what plays through the device: off, tone control or equalizer ---- }
+
+function TMainForm.CurrentSoundKey: string;
+begin
+  Result := SoundDeviceKey(AppSettings.Data.OutputApi, AppSettings.Data.Audio.DeviceID);
+end;
+
+{ the device's remembered choice; a device nobody chose for has the tone
+  control as its own switch says }
+function TMainForm.CurrentSoundChoice: TSoundChoice;
+begin
+  Result := SoundChoiceFor(AppSettings.Data.SoundChoices, CurrentSoundKey, not AppSettings.Data.Audio.ToneDirect);
+end;
+
+{ AMode with the profile into the engine (the tone control is off unless it
+  is the mode; its own settings are kept), the tone button follows.
+  ARecord: remembered for the device in use. }
+procedure TMainForm.ApplySound(AMode: Integer; const AProfileName: string; const AProfile: TEqProfile;
+  ARecord: Boolean);
+var
+  T: TToneState;
+begin
+  if ARecord then
+  begin
+    SetSoundChoice(AppSettings.Data.SoundChoices, CurrentSoundKey, AMode, AProfileName);
+    FCompareMode := -1;
+  end;
+  T := ToneStateFromSettings;
+  T.DirectMode := AMode <> SOUND_TONE;
+  AppSettings.Data.Audio.ToneDirect := T.DirectMode;
+  if FPlayback <> nil then
+  begin
+    FPlayback.SetToneControl(T);
+    FPlayback.Config := AppSettings.Data.Audio;
+    FPlayback.SetEqualizer(AProfile, AMode = SOUND_EQ, AProfileName);
+  end;
+  UpdateToneButton;
+end;
+
+{ the device in use changed (or the program starts): its choice, with its
+  profile read from the store - a profile that cannot be read plays nothing }
+procedure TMainForm.ApplySoundForDevice;
+var
+  C: TSoundChoice;
+  P: TEqProfile;
+  Why: string;
+begin
+  FSoundKey := CurrentSoundKey;
+  FCompareMode := -1;
+  C := CurrentSoundChoice;
+  P := EqFlatProfile;
+  if (C.Mode = SOUND_EQ) and ((C.Profile = '') or (FEqStore = nil) or not FEqStore.Load(C.Profile, P, Why)) then
+  begin
+    if C.Profile <> '' then AddLog('[Equalizer] The profile "' + C.Profile + '" cannot be read: ' + Why);
+    P := EqFlatProfile;
+  end;
+  ApplySound(C.Mode, C.Profile, P, False);
+  if (FTone <> nil) and FTone.Visible then
+  begin
+    FTone.SetDeviceName(CurrentDeviceName);
+    FTone.SetSound(C.Mode, C.Profile);
+  end;
+end;
+
+{ the mode, the profile or its filters changed in the Tone Control }
+procedure TMainForm.ToneSoundChanged(Sender: TObject);
+begin
+  if FTone = nil then Exit;
+  ApplySound(FTone.SoundMode, FTone.ProfileName, FTone.Profile, True);
+end;
+
+{ a profile was renamed or deleted: the devices that chose it follow }
+procedure TMainForm.ToneProfileRenamed(Sender: TObject; const AOld, ANew: string);
+begin
+  RenameInSoundChoices(AppSettings.Data.SoundChoices, AOld, ANew);
+end;
+
+{ ---- the quick choice ---- }
+
+{ what plays now: the device's choice, or Off while it is compared with off }
+function TMainForm.ShownSoundChoice: TSoundChoice;
+begin
+  Result := CurrentSoundChoice;
+  if FCompareMode >= 0 then Result.Mode := SOUND_OFF;
+end;
+
+{ Off, Tone control, the profiles of the store (the one that plays ticked),
+  Compare with off; AWithWindow: the Tone Control window last }
+procedure TMainForm.FillSoundMenu(M: TAuMenu; AWithWindow: Boolean);
+var
+  C: TSoundChoice;
+  I: Integer;
+  It: TAuMenuItem;
+begin
+  if M = nil then Exit;
+  M.Clear;
+  C := ShownSoundChoice;
+  It := M.Add('Off', @SoundPickOff);
+  It.Checked := C.Mode = SOUND_OFF;
+  It := M.Add('5-band EQ', @SoundPickTone);
+  It.Checked := C.Mode = SOUND_TONE;
+  M.AddSeparator;
+  FSoundNames.Clear;
+  if FEqStore <> nil then FEqStore.List(FSoundNames);
+  for I := 0 to FSoundNames.Count - 1 do
+  begin
+    It := M.Add(FSoundNames[I], @SoundPickProfile, icNone, '', I);
+    It.Checked := (C.Mode = SOUND_EQ) and SameText(FSoundNames[I], C.Profile);
+  end;
+  if FSoundNames.Count = 0 then
+  begin
+    It := M.Add('No parametric EQ profiles yet', nil);
+    It.Enabled := False;
+  end;
+  M.AddSeparator;
+  It := M.Add('Compare with off', @MnCompare, icNone, 'Ctrl+Shift+T');
+  It.Checked := FCompareMode >= 0;
+  It.Enabled := (FCompareMode >= 0) or (C.Mode <> SOUND_OFF);
+  if AWithWindow then M.Add('EQ...', @ToneClick, icSliders, 'Ctrl+T');
+end;
+
+procedure TMainForm.ToneMenuClick(Sender: TObject);
+begin
+  FreeAndNil(FToneMenu);
+  FToneMenu := TAuMenu.Create;
+  FillSoundMenu(FToneMenu, True);
+  FToneMenu.PopupBelow(FTransport.BtnToneMenu, True);
+end;
+
+{ a right-click on the Tone Control button (or the menu key while it has the
+  focus): the same menu }
+procedure TMainForm.ToneContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled := True;
+  FreeAndNil(FToneMenu);
+  FToneMenu := TAuMenu.Create;
+  FillSoundMenu(FToneMenu, True);
+  if (MousePos.X < 0) and (MousePos.Y < 0) then FToneMenu.PopupBelow(FTransport.BtnTone)
+  else FToneMenu.PopupAtCursor;
+end;
+
+procedure TMainForm.SoundPickOff(Sender: TObject);
+begin
+  SoundPicked(SOUND_OFF, '');
+end;
+
+procedure TMainForm.SoundPickTone(Sender: TObject);
+begin
+  SoundPicked(SOUND_TONE, '');
+end;
+
+procedure TMainForm.SoundPickProfile(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := TAuMenuItem(Sender).Tag;
+  if (I < 0) or (I >= FSoundNames.Count) then Exit;
+  SoundPicked(SOUND_EQ, FSoundNames[I]);
+end;
+
+{ a choice from a menu: remembered for the device, heard at once, and the
+  Tone Control window shows it }
+procedure TMainForm.SoundPicked(AMode: Integer; const AProfileName: string);
+var
+  P: TEqProfile;
+  Why: string;
+begin
+  P := EqFlatProfile;
+  if AMode = SOUND_EQ then
+    if (FEqStore = nil) or not FEqStore.Load(AProfileName, P, Why) then
+    begin
+      AuMessage('The profile "' + AProfileName + '" cannot be read: ' + Why, amError, abOK, 'Parametric EQ');
+      Exit;
+    end;
+  ApplySound(AMode, AProfileName, P, True);
+  if (FTone <> nil) and FTone.Visible then FTone.SetSound(AMode, CurrentSoundChoice.Profile);
+end;
+
+{ Ctrl+Shift+T: what plays is switched off for a moment, and on again - to
+  hear what it does. Nothing is remembered as the device's choice; any other
+  choice ends the comparison. }
+procedure TMainForm.MnCompare(Sender: TObject);
+var
+  C: TSoundChoice;
+  M: Integer;
+  N, Why: string;
+  P: TEqProfile;
+begin
+  if FCompareMode >= 0 then
+  begin
+    M := FCompareMode;
+    N := FCompareProfile;
+    FCompareMode := -1;
+    P := EqFlatProfile;
+    if (M = SOUND_EQ) and ((FEqStore = nil) or not FEqStore.Load(N, P, Why)) then P := EqFlatProfile;
+    ApplySound(M, N, P, False);
+  end
+  else
+  begin
+    C := CurrentSoundChoice;
+    if C.Mode = SOUND_OFF then Exit;
+    { (remembered first: a device nobody chose for keeps its tone control
+      across a restart in the middle of a comparison) }
+    SetSoundChoice(AppSettings.Data.SoundChoices, CurrentSoundKey, C.Mode, C.Profile);
+    FCompareMode := C.Mode;
+    FCompareProfile := C.Profile;
+    ApplySound(SOUND_OFF, C.Profile, EqFlatProfile, False);
+  end;
+  if (FTone <> nil) and FTone.Visible then FTone.SetSound(ShownSoundChoice.Mode, CurrentSoundChoice.Profile);
 end;
 
 { ---- shuffle / repeat ---- }

@@ -54,6 +54,7 @@ type
     procedure SixChannelsAreCopiedWhenNothingElseChanges;
     procedure SixChannelsAreMixedWhenAskedOrResampled;
     procedure ANewRateGivesThatRate;
+    procedure TheHighestRatesInEveryFormat;
     procedure FewerBitsAreRoundedWithDither;
     procedure MoreBitsHoldTheSameSamples;
     procedure ATargetThatIsThereIsLeft;
@@ -72,6 +73,7 @@ type
     procedure ATrackOfACueSheetIsItsPartOfTheFile;
     procedure AVorbisFileBecomesALosslessFileOfItsSamples;
     procedure AnOpusFileBecomesALosslessFileOfItsSamples;
+    procedure AWmaLosslessFileBecomesAFileOfItsSamples;
   end;
 
 implementation
@@ -81,6 +83,7 @@ uses
 
 {$I ..\..\Tests\VorbisFixtures.inc}
 {$I ..\..\Tests\OpusFixtures.inc}
+{$I ..\..\Tests\WmaFixtures.inc}
 
 {$push}{$R-}{$Q-}
 function NextSeed(ASeed: Cardinal): Cardinal;
@@ -428,6 +431,37 @@ begin
   AssertEquals(22050, R);
   AssertEquals(24, B);
   AssertTrue('about half the frames: ' + IntToStr(FRes.Frames), Abs(FRes.Frames - 22050) < 200);
+end;
+
+{ 705.6 and 768 kHz, the highest rates offered, in every PCM format: a FLAC
+  frame cannot name such a rate in its header and refers to the STREAMINFO
+  block's }
+procedure TTestConvert.TheHighestRatesInEveryFormat;
+const
+  TARGETS: array[0..3] of TConvertTarget = (ctWav, ctAiff, ctFlac, ctApe);
+  RATES: array[0..1] of Integer = (705600, 768000);
+var
+  T, K, R, C, B, Want: Integer;
+  S: TByteArray;
+  Name: string;
+begin
+  MakeWav('in.wav', 44100, 2, 16, 4410);
+  for T := 0 to High(TARGETS) do
+    for K := 0 to High(RATES) do
+    begin
+      FOpt.Target := TARGETS[T];
+      FOpt.SampleRate := RATES[K];
+      Name := Format('out%d_%d%s', [T, RATES[K], TargetExtension(TARGETS[T])]);
+      AssertTrue(Name + ': ' + FRes.Message, Convert('in.wav', Name));
+      S := Decode(Name, R, C, B);
+      AssertEquals(Name + ': the rate', RATES[K], R);
+      AssertEquals(Name + ': the channels', 2, C);
+      AssertEquals(Name + ': the bit depth', 16, B);
+      Want := (4410 * Int64(RATES[K]) + 44099) div 44100;
+      AssertEquals(Name + ': the length', Want, FRes.Frames);
+      AssertEquals(Name + ': the samples', Want * 4, Length(S));
+    end;
+  AssertEquals('Nothing else is left', 0, Leftovers);
 end;
 
 procedure TTestConvert.FewerBitsAreRoundedWithDither;
@@ -817,6 +851,43 @@ begin
   AssertTrue(FRes.Message, Convert('in.opus', 'out.flac'));
   B := Decode('out.flac', Rate, Channels, Bits);
   AssertEquals(24, Bits);
+  AssertSame('FLAC', A, B);
+  AssertEquals('Nothing else is left', 0, Leftovers);
+end;
+
+procedure TTestConvert.AWmaLosslessFileBecomesAFileOfItsSamples;
+var
+  S: RawByteString;
+  F: TFileStream;
+  A, B: TByteArray;
+  Rate, Channels, Bits, I: Integer;
+begin
+  F := TFileStream.Create(FDir + 'in.wma', fmCreate);
+  try
+    for I := 0 to High(WMA_A_B64) do
+    begin
+      S := DecodeStringBase64(WMA_A_B64[I]);
+      F.WriteBuffer(S[1], Length(S));
+    end;
+  finally
+    F.Free;
+  end;
+  A := Decode('in.wma', Rate, Channels, Bits);
+  AssertEquals('two seconds at 44.1 kHz in 16 bit', WMA_A_FRAMES * 4, Length(A));
+  AssertEquals(16, Bits);
+
+  FOpt.Target := ctWav;
+  AssertTrue(FRes.Message, Convert('in.wma', 'out.wav'));
+  B := Decode('out.wav', Rate, Channels, Bits);
+  AssertEquals(44100, Rate);
+  AssertEquals(2, Channels);
+  AssertEquals(16, Bits);
+  AssertSame('WAV', A, B);
+
+  FOpt.Target := ctFlac;
+  AssertTrue(FRes.Message, Convert('in.wma', 'out.flac'));
+  B := Decode('out.flac', Rate, Channels, Bits);
+  AssertEquals(16, Bits);
   AssertSame('FLAC', A, B);
   AssertEquals('Nothing else is left', 0, Leftovers);
 end;

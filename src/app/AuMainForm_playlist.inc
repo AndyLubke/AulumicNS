@@ -885,10 +885,14 @@ begin
   RO := FPl.ReadOnly;
   FCtxMenu.Free;
   FCtxMenu := TAuMenu.Create;
-  { what it acts on, from the selected tracks to the whole playlist; the
-    windows last, Properties at the very end }
+  { the groups in the order of the library's menus: play, the track, the
+    files, what changes something, the view, the whole playlist, the
+    windows with Properties at the very end }
   It := FCtxMenu.Add('Play', @MnPlaySelected, icPlay, 'Enter');
   It.Enabled := HasSel;
+  Sub := FCtxMenu.AddSub('Add to playlist', icPlaylist);
+  AddToPlaylistMenu(Sub, @MnPlAddTo);
+  FCtxMenu.AddSeparator;
   { the movements of the work the clicked track belongs to (work headings) }
   FCtxPlEntry := FPl.EntryOfRow(Row);
   It := FCtxMenu.Add('Select work', @MnPlSelectWork, icNote);
@@ -905,8 +909,6 @@ begin
   It := FCtxMenu.Add('Favourite', @MnPlFavourite, icHeart);
   It.Enabled := HasSel;
   It.Checked := SelectionIsFavourite;
-  Sub := FCtxMenu.AddSub('Add to', icPlaylist);
-  AddToPlaylistMenu(Sub, @MnPlAddTo);
   FCtxMenu.AddSeparator;
   It := FCtxMenu.Add('Open folder...', @MnShowInExplorer, icFolder);
   It.Enabled := HasSel;
@@ -933,6 +935,7 @@ begin
   AddSizeLine(FCtxMenu, True);
   It := FCtxMenu.Add('Jump to Now Playing', @JumpClick, icLocate, 'Ctrl+J');
   It.Enabled := FPlayingPath <> '';
+  FCtxMenu.AddSeparator;
   FCtxMenu.Add('Refresh', @MnRefresh, icRefresh, 'F5');
   It := FCtxMenu.Add('Remove dead items', @MnRemoveDead, icTrash);
   It.Enabled := (FPl.EntryCount > 0) and not RO;

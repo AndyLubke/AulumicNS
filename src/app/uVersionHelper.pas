@@ -127,7 +127,7 @@ var
 begin
   // When the program file was written (see the unit header)
   if FileAge(AppExePath, Age) then
-    Result := FormatDateTime('yyyy-mm-dd hh:nn', Age)
+    Result := FormatDateTime('yyyy-mm-dd hh":"nn', Age)
   else
     Result := 'unknown';
 end;

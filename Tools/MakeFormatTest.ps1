@@ -187,7 +187,7 @@ function Get-CheckSource($Layout, [int]$Rate) {
 
 if ($Only -ne '') {
   # one format: its folder alone is made again
-  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64', 'Layouts', 'APE')
+  $known = @($Formats | ForEach-Object { $_.Name }) + @($Lossy | ForEach-Object { $_.Name }) + @('Cue', 'WAV RF64', 'Layouts', 'APE', 'WMA Lossless')
   if ($known -notcontains $Only) { throw "-Only: no such format '$Only' ($($known -join ', '))" }
   $one = Join-Path $Out $Only
   if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -Confirm:$false }
@@ -292,6 +292,52 @@ if (($Only -eq '') -or ($Only -eq 'APE')) {
           }
           if (($LASTEXITCODE -ne 0) -or -not (Test-Path -LiteralPath $file)) { $failed.Add("not made: $what") } else { $made++ }
         }
+      }
+    }
+  }
+}
+# ---- WMA Lossless ----------------------------------------------------------------
+# ffmpeg reads WMA Lossless but cannot write it: the files are made by
+# Windows' own encoder (lib\WmaRefs\tool\MakeWma.exe) from WAV files made
+# here, and tagged by WmaTag.exe. The encoder offers lossless only for stereo
+# at 44.1 kHz in 16 and 24 bit and at 48, 88.2 and 96 kHz in 24 bit, and for
+# 5.1 at 48, 88.2 and 96 kHz in 24 bit. Without those tools the folder is
+# left out.
+
+if (($Only -eq '') -or ($Only -eq 'WMA Lossless')) {
+  $wmaMake = Join-Path $Root 'lib\WmaRefs\tool\MakeWma.exe'
+  $wmaTag  = Join-Path $Root 'lib\WmaRefs\tool\WmaTag.exe'
+  if (-not ((Test-Path -LiteralPath $wmaMake) -and (Test-Path -LiteralPath $wmaTag))) {
+    "WMA Lossless: left out (lib\WmaRefs with its two tools is not there)"
+  } else {
+    $wmaKinds = @(
+      @{ Layout = 'stereo'; Rate = 44100; Bits = 16 }, @{ Layout = 'stereo'; Rate = 44100; Bits = 24 },
+      @{ Layout = 'stereo'; Rate = 48000; Bits = 24 }, @{ Layout = 'stereo'; Rate = 88200; Bits = 24 },
+      @{ Layout = 'stereo'; Rate = 96000; Bits = 24 },
+      @{ Layout = '5.1'; Rate = 48000; Bits = 24 }, @{ Layout = '5.1'; Rate = 88200; Bits = 24 },
+      @{ Layout = '5.1'; Rate = 96000; Bits = 24 })
+    foreach ($layName in 'stereo', '5.1') {
+      $lay = $Layouts | Where-Object { $_.Name -eq $layName }
+      $dir = Join-Path $Out (Join-Path 'WMA Lossless' $layName)
+      New-Item -ItemType Directory -Force $dir | Out-Null
+      $track = 0
+      foreach ($kind in ($wmaKinds | Where-Object { $_.Layout -eq $layName })) {
+        $track++
+        $rate = $kind.Rate; $bits = $kind.Bits
+        $what = "WMA Lossless $bits/$(Get-RateText $rate) $layName"
+        $file = Join-Path $dir ("{0:00} WMA Lossless {1}-{2} {3}.wma" -f $track, $bits, (Get-RateText $rate), $layName)
+        $wav = Join-Path $dir 'source.wav'
+        $plain = Join-Path $dir 'plain.wma'
+        & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i (Get-CheckSource $lay $rate) -c:a "pcm_s${bits}le" $wav
+        if (Test-Path -LiteralPath $wav) {
+          & $wmaMake $wav $plain | Out-Null
+          Remove-Item -LiteralPath $wav -Force -Confirm:$false
+        }
+        if (Test-Path -LiteralPath $plain) {
+          & $wmaTag $plain $file "TITLE=$what" "ALBUM=Format test - WMA Lossless $layName" 'ARTIST=Aulumic format test' "TRACKNUMBER=$track" | Out-Null
+          Remove-Item -LiteralPath $plain -Force -Confirm:$false
+        }
+        if (Test-Path -LiteralPath $file) { $made++ } else { $failed.Add("not made: $what") }
       }
     }
   }

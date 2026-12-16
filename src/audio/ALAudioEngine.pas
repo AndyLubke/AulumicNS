@@ -18,7 +18,7 @@ unit ALAudioEngine;
 interface
 
 uses
-  Classes, SysUtils, Windows, ActiveX, ComObj, ALReaders, ALAudioThread,
+  Classes, SysUtils, Windows, ActiveX, ComObj, ALReaders, ALAudioThread, AuParamEq,
   ALWasapiApi,      // the device list's COM declarations
   ALSourceFactory,  // TPlayThreadConfig, TPreparedNext
   ALOutputAsio,     // the ASIO driver list
@@ -107,6 +107,9 @@ type
     FToneLowMidWidth    : Integer;   // TONE_WIDTH_*
     FToneMidWidth       : Integer;
     FToneHighMidWidth   : Integer;
+    // The parametric equalizer
+    FEqOn               : Boolean;
+    FEqProfile          : TEqProfile;
 
     class var FLibraryChecked     : boolean;
     class var FResamplerAvailable : boolean;
@@ -142,6 +145,11 @@ type
     function  SetPreparedNext(var APrep: TPreparedNext): Boolean;
     procedure SetVolume(Value: integer);
     procedure SetToneControl(const State: TToneState);
+    // The equalizer's profile and whether it is on: for the stream that
+    // plays (it moves in) and for every stream after it
+    procedure SetEqualizer(const AProfile: TEqProfile; AOn: Boolean);
+    property EqOn: Boolean read FEqOn;
+    property EqProfile: TEqProfile read FEqProfile;
     procedure SetRateMapping(const Maps: array of TRateMap);
     procedure ForceGaplessSwap;
     procedure GetAndClearPeaks(out L, R: double; out cL, cR: boolean);
@@ -614,6 +622,8 @@ begin
   Config.ToneLowMidWidth    := FToneLowMidWidth;
   Config.ToneMidWidth       := FToneMidWidth;
   Config.ToneHighMidWidth   := FToneHighMidWidth;
+  Config.EqOn               := FEqOn;
+  Config.EqProfile          := FEqProfile;
 
   Config.NotifyHandle       := FNotifyHandle;
   Config.StartVolume        := FVolume;
@@ -722,6 +732,14 @@ begin
   FVolume := Value;
   if Assigned(FCurrentThread) then
     FCurrentThread.SetVolume(Value);
+end;
+
+procedure TAudioEngine.SetEqualizer(const AProfile: TEqProfile; AOn: Boolean);
+begin
+  FEqProfile := AProfile;
+  FEqOn      := AOn;
+  if Assigned(FCurrentThread) then
+    FCurrentThread.SetEqualizer(AProfile, AOn);
 end;
 
 procedure TAudioEngine.SetToneControl(const State: TToneState);

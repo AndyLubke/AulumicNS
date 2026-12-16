@@ -86,7 +86,7 @@ const
 implementation
 
 uses
-  uAppConsts, uAppStrings, uSettingsManager, ALReaders, ALReaderOpus, AuAudioTypes, uSignalText, ALPcmToDsdSource;
+  uAppConsts, uAppStrings, uSettingsManager, ALReaders, ALReaderOpus, ALReaderWma, AuAudioTypes, uSignalText, ALPcmToDsdSource;
 
 type
   { TSignalPathPopup }
@@ -338,6 +338,10 @@ begin
   else if (E = '.aiff') or (E = '.aif') or (E = '.aifc') then Result := 'AIFF'
   else if E = '.m4a' then Result := 'ALAC'
   else if E = '.ape' then Result := 'APE'
+  else if E = '.wma' then
+  begin
+    if WmaHoldsLossless(APath) then Result := 'WMA Lossless' else Result := 'WMA';
+  end
   else if E = '.mp3' then Result := 'MP3'
   else if E = '.aac' then Result := 'AAC'
   else if (E = '.ogg') or (E = '.oga') or (E = '.opus') then
@@ -372,6 +376,15 @@ begin
   Result := FormatFloat('+0.0;-0.0;0.0', ATenths / 10, DefaultFormatSettings) + ' dB at ';
   if AHz >= 1000 then Result := Result + FormatFloat('0.#', AHz / 1000, DefaultFormatSettings) + ' kHz'
   else Result := Result + IntToStr(AHz) + ' Hz';
+end;
+
+{ what an equalizer profile holds: its filters in use and its preamp }
+function EqualizerText(AFilters: Integer; APreampDB: Double): string;
+begin
+  if AFilters = 1 then Result := '1 filter'
+  else Result := Format('%d filters', [AFilters]);
+  if Abs(APreampDB) >= 0.05 then
+    Result := Result + ', preamp ' + FormatFloat('+0.0;-0.0', APreampDB, DefaultFormatSettings) + ' dB';
 end;
 
 { the bands of the tone control that are set (all five would not fit a
@@ -533,11 +546,25 @@ begin
     P.AddStage(icSliders, 'Headroom', 'Fixed, not applied  ·  the volume is locked to 100 %', stTransparent);
   { tone control }
   if AInfo.ToneActive and not DsdOut then
-    P.AddStage(icEqualizer, 'Tone control', ToneBandsText, stModified)
+    P.AddStage(icEqualizer, '5-band EQ', ToneBandsText, stModified)
+  else if AInfo.EqWanted then
+    { the equalizer has the tone control's place }
   else if (not AppSettings.Data.Audio.ToneDirect) and DsdOut then
-    P.AddStage(icEqualizer, 'Tone control', 'Not applied  ·  a DSD stream is passed on unchanged', stTransparent)
+    P.AddStage(icEqualizer, '5-band EQ', 'Not applied  ·  a DSD stream is passed on unchanged', stTransparent)
   else if not AppSettings.Data.Audio.ToneDirect then
-    P.AddStage(icEqualizer, 'Tone control', 'Flat  ·  bypassed', stTransparent);
+    P.AddStage(icEqualizer, '5-band EQ', 'Flat  ·  bypassed', stTransparent);
+  { equalizer }
+  if AInfo.EqWanted or AInfo.EqActive then
+  begin
+    S2 := AInfo.EqName;
+    if S2 = '' then S2 := 'Profile';
+    if AInfo.EqActive and not DsdOut then
+      P.AddStage(icEqualizer, 'Parametric EQ', S2 + '  ·  ' + EqualizerText(AInfo.EqFilters, AInfo.EqPreampDB), stModified)
+    else if DsdOut then
+      P.AddStage(icEqualizer, 'Parametric EQ', 'Not applied  ·  a DSD stream is passed on unchanged', stTransparent)
+    else
+      P.AddStage(icEqualizer, 'Parametric EQ', S2 + '  ·  nothing to change, bypassed', stTransparent);
+  end;
   { resampler }
   if AInfo.Resampled then
   begin
@@ -573,12 +600,12 @@ begin
     if AInfo.HeadroomDB <= -0.005 then
       P.AddStage(icSliders, 'Headroom', GainText(AInfo.HeadroomDB) +
         '  ·  automatic, for the highest peak of this album', stModified)
-    else if AInfo.Resampled or AInfo.DsdToPcm or AInfo.ToneActive then
+    else if AInfo.Resampled or AInfo.DsdToPcm or AInfo.ToneActive or AInfo.EqActive then
       P.AddStage(icSliders, 'Headroom', 'Automatic  ·  nothing to lower so far', stTransparent);
   end;
   { bit depth: dither when the signal is processed, padding is lossless }
   PcmWork := (not DsdOut) and (not AInfo.PcmToDsd) and not AInfo.BitPerfect;
-  if PcmWork and (AInfo.Resampled or AInfo.ToneActive or AInfo.DsdToPcm or (AInfo.DownmixFrom > 0) or
+  if PcmWork and (AInfo.Resampled or AInfo.ToneActive or AInfo.EqActive or AInfo.DsdToPcm or (AInfo.DownmixFrom > 0) or
     ((not AInfo.VolumeDisabled) and ((AInfo.Volume < 1000) or (Abs(RgDb + AInfo.PreampDB) >= 0.005)))) then
     P.AddStage(icSliders, 'Dither', Format('TPDF to %d bit', [AInfo.OutValidBits]), stModified)
   else if AInfo.PcmToDsd then
@@ -658,7 +685,7 @@ begin
   P.AddStage(icDocument, 'Source file', 'DSF  ·  DSD64  ·  1 bit  ·  2.8224 MHz  ·  stereo', stNeutral);
   P.AddStage(icDisc, 'DSD to PCM', 'Decimation to 176.4 kHz  ·  +6.00 dB (SACD reference)  ·  low-pass', stModified);
   P.AddStage(icSliders, 'ReplayGain', 'Album gain -3.20 dB', stModified);
-  P.AddStage(icEqualizer, 'Tone control', 'Bass ' + ToneText(30, 120) + '  ·  Mid ' + ToneText(0, 1000) + '  ·  Treble ' + ToneText(-20, 10000), stModified);
+  P.AddStage(icEqualizer, '5-band EQ', 'Bass ' + ToneText(30, 120) + '  ·  Mid ' + ToneText(0, 1000) + '  ·  Treble ' + ToneText(-20, 10000), stModified);
   P.AddStage(icWave, 'Resampler', '176.4 -> 352.8 kHz  ·  Linear phase  ·  Very high (28-bit precision)', stModified);
   P.AddStage(icVolume1, 'Volume', 'Digital -6.0 dB  (71 %)', stModified);
   P.AddStage(icSliders, 'Dither', 'TPDF to 24 bit', stModified);

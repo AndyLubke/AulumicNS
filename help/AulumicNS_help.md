@@ -20,7 +20,7 @@ Aulumic is a free music player for Windows. It sends the music straight to the D
 
 With the volume at 100 % and nothing else switched on, the DAC gets the audio exactly as it's stored in the file (bit-perfect). The Signal path badge in the top banner is green with a tick when that's the case right now and amber with a dot when it isn't; click it to see the whole signal path. See *Configuring bit-perfect playback*.
 
-When something does change the audio, such as the volume, ReplayGain, the tone control or the resampler, it is calculated in 64-bit floating point and rounded once, at the very end. The figures are in Audio concepts.
+When something does change the audio, such as the volume, ReplayGain, the EQ or the resampler, it is calculated in 64-bit floating point and rounded once, at the very end. The figures are in Audio concepts.
 
 ![The main window while an album plays](02-dark-playing)
 
@@ -51,12 +51,12 @@ Both skip the Windows mixer, so neither changes the audio.
 
 - **Bit-perfect output:** WASAPI exclusive mode and ASIO skip the Windows mixer, so Windows doesn't resample or change anything. Over ASIO, DSD can go to the DAC as native DSD.
 - **Sample rate switching:** The DAC is switched to the sample rate of each track (from 44.1 kHz to 192 kHz, for example), so Windows never has to convert it.
-- **File formats:** FLAC, WAV, AIFF, Apple Lossless, Monkey's Audio, DSD (DSF and DFF), MP3, AAC, Ogg Vorbis and Opus, and albums split by a cue file. The details are in Supported files.
+- **File formats:** FLAC, WAV, AIFF, Apple Lossless, Monkey's Audio, WMA Lossless, DSD (DSF and DFF), MP3, AAC, Ogg Vorbis and Opus, and albums split by a cue file. The details are in Supported files.
 - **Gapless playback:** No pauses or clicks between tracks that run into each other, as on live albums, concept albums or classical works.
 - **Volume:** Leave the volume to the DAC for bit-perfect playback, or use the built-in volume control.
 - **Library:** Browse by folder, artist, album, genre or composer, in a tree or as album tiles. Search, edit tags and covers, and combine folders with Virtual Folders. New and changed files show up by themselves.
 - **Classical music:** The movements of a work are grouped under the name of the work, and the library can be browsed by composer.
-- **Tools:** A ReplayGain scanner (EBU R128), a check of the tags for things that don't agree, a booklet viewer, a cover viewer, artist biographies and pictures, and a five-band tone control.
+- **Tools:** A ReplayGain scanner (EBU R128), a check of the tags for things that don't agree, a booklet viewer, a cover viewer, artist biographies and pictures, and an EQ: a 5-band EQ and a parametric EQ that reads headphone and room correction profiles.
 - **Converter:** Aulumic Converter, a separate program that comes with Aulumic, converts music files into FLAC, WAV, AIFF, DSF or APE.
 - **Resampling:** Optional, with linear, intermediate or minimum phase filters. With Headroom set to Automatic, an album whose peaks wouldn't fit after resampling is lowered just far enough.
 - **PCM to DSD:** Optional. PCM files, and DSD files converted to PCM, can go to the DAC as DSD64 to DSD512.
@@ -76,6 +76,7 @@ Aulumic plays music files from local and network drives; there's no internet rad
 
 - **Lossless:** FLAC (.flac), WAV (.wav), AIFF (.aiff, .aif, .aifc) and Apple Lossless (ALAC, in .m4a files), up to the highest resolutions, DXD included. AIFF files must be uncompressed (the usual kind). WAV files of more than 4 GB (RF64) play too; their tags can't be edited.
 - **Monkey's Audio:** APE files (.ape) made with Monkey's Audio 3.99 or later: 8, 16 and 24 bit, mono and stereo.
+- **WMA Lossless:** Windows Media Audio Lossless files (.wma), 16 and 24 bit, from mono up to eight channels. An album plays without gaps, and Properties edits the tags. Other kinds of .wma file (WMA, WMA Pro, WMA Voice) and copy-protected files don't play; such a file is refused with a message.
 - **DSD:** DSF (.dsf) and DFF (.dff) files.
 - **MP3:** .mp3 files, mono and stereo, at every sample rate and bit rate. An album plays without gaps when its files say how much silence the encoder added (files made with LAME do). The banner and the Signal Path show the bit rate where other files show a bit depth; for a variable bit rate it is the average.
 - **AAC:** Plain AAC (AAC-LC), mono and stereo, in M4A files (.m4a) and in raw AAC files (.aac). An M4A file plays without gaps when it says how much silence the encoder added. The bit rate is shown as for MP3, and Properties edits the tags of both kinds of file. HE-AAC files won't play; such a file is refused with a message.
@@ -89,7 +90,7 @@ Aulumic plays music files from local and network drives; there's no internet rad
   - **ReplayGain:** Values in the cue sheet are used; the scanner leaves these tracks out.
   - **DSD:** DSD files aren't split.
 - **M4A files:** Hold Apple Lossless or AAC; both play.
-- **More than two channels:** FLAC, WAV, AIFF, Apple Lossless, Ogg Vorbis and Opus files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
+- **More than two channels:** FLAC, WAV, AIFF, Apple Lossless, WMA Lossless, Ogg Vorbis and Opus files with more channels (5.1, for example) are mixed to stereo; the Signal path badge is then amber. A DSD file with more than two channels is converted to PCM for this, also when Play DSD natively is on.
 - **Low sample rates:** A file below 44.1 kHz (some MP3, AAC and Vorbis files) that the DAC doesn't take is resampled to 44.1 or 48 kHz; the Signal path badge is then amber.
 
 # The main interface
@@ -101,7 +102,7 @@ From top to bottom; the numbers are those in the picture:
 {1} **Main menu:** The button with the three lines at the left of the title bar (or F10 or Alt) opens all main functions and tools:
 
 - **File:** Add files or a folder to the playlist.
-- **Playback:** Play, stop, previous and next, the shuffle and repeat modes, the Tone Control and Jump to Now Playing. Stop after current track stops playback when the playing track ends; the Stop button is marked until then, and Play goes on with the next track.
+- **Playback:** Play, stop, previous and next, the shuffle and repeat modes, the EQ, and Jump to Now Playing. Stop after current track stops playback when the playing track ends; the Stop button is marked until then, and Play goes on with the next track.
 - **Now playing:** The Cover Art Viewer, Artist Info, the Booklet Viewer, the Signal Path and Favourite for the playing track: what a click in the Now Playing banner does, without the mouse.
 - **Library:** Search, refresh, rescan and the library folders.
 - **Playlist:** New playlist, the Playlist Manager, import and export, expand or collapse all albums, remove dead items and clear the playlist.
@@ -166,7 +167,7 @@ Remove dead items (right-click menu) takes out the tracks whose files are gone. 
 
 {12} **Transport controls:** Shuffle, Stop, Previous, Play/Pause, Next, Jump to Now Playing and Repeat, with the position bar above them.
 
-**Output & audio controls:** Click the device name to choose the output device, the sliders icon to open the Tone Control, or the speaker icon to change or mute the volume.
+**Output & audio controls:** Click the device name to choose the output device, the sliders icon to open the EQ (the arrow beside it chooses between off, the 5-band EQ and the parametric EQ's profiles), or the speaker icon to change or mute the volume.
 
 ![Searching the library](09-library-search)
 
@@ -181,7 +182,7 @@ While typing in the search bar, the library shows only what matches, with the al
 - **Order:** Two buttons at the right end of the line above the tiles, as above the playlist. The button with the name chooses the order: Artist, Composer, Album, Year (the oldest first), Added to library (the newest first) or Folder (as in the tree). The arrow next to it reverses the order.
 - **Buttons on a tile:** One plays the album, the one with the three dots opens the tile's menu. With several tiles selected, they act on all of them.
 - **Size:** Tile size in the right-click menu of a tile, `Ctrl + Plus` and `Ctrl + Minus`, or Preferences > Appearance.
-- **Using a tile:** A tile stands for all tracks of its album. Double-click plays it (or shows it in the tree, as set for the double click in Preferences), drag it onto the playlist to add it, right-click for the menu: Play, Add to and Replace current playlist, Show in tree, Open folder, Tools (ReplayGain and the tag consistency check) and Properties. Several tiles can be selected with Ctrl and Shift.
+- **Using a tile:** A tile stands for all tracks of its album. Double-click plays it (or shows it in the tree, as set for the double click in Preferences), drag it onto the playlist to add it, right-click for the menu: Play, Add to and Replace current playlist, Add to playlist, Open folder, Show in tree, Tools (ReplayGain, the tag consistency check and the conversion), Tile size and Properties. Several tiles can be selected with Ctrl and Shift.
 - **Search:** The search bar fills the tiles with the albums found. For an album found by some of its tracks, the menu entry Show in tree shows those tracks.
 - **Typing a letter:** Jumps to the next tile that starts with it - the artist when the tiles are sorted by artist, the composer when sorted by composer, else the album.
 ![The works of a classical album in the playlist](12-playlist-works)
@@ -241,7 +242,7 @@ A phone, a tablet or another computer on the home network controls Aulumic in it
 - **Stars and heart:** The sheet a tap on a track opens - in the queue, a playlist or the tracks of the library's list - shows the track's rating and heart and changes them as on the Playing tab. The heart is the album's, as in Aulumic: on, it gives the track five stars, and the album's tracks without a rating too. The sheet of an album's heading does the same for every track of the album in the library; while the tracks have different ratings it says Mixed, and setting stars then asks first. An album whose tracks all have a rating of 1 to 4 stars can't take the heart without one of them changing, so the heart stays off there.
 - **Find:** The magnifier at the top of the Queue tab and of a playlist opens a line for a text. The list goes to the first track whose title, artist or album holds it and marks it, with the number of matches beside the text; the arrows go to the next and the previous match (Enter and Shift+Enter with a keyboard). The list itself stays complete. The cross or Escape closes the line.
 - **Playlists:** The playlists, then the auto-playlists. A tap shows the tracks of one, under album headings as in the queue; Play plays it from the start, a tap on a track plays it from there, a tap on an album's heading plays it from that album, and Aulumic shows that playlist.
-- **Settings:** The Tone Control and its presets, ReplayGain, shuffle, repeat and Stop after current track. Theme and accent colour belong to the phone or tablet alone. The last line names the version of Aulumic that answers.
+- **Settings:** The EQ (off, the 5-band EQ or a parametric EQ profile), the 5-band EQ's presets, ReplayGain, shuffle, repeat and Stop after current track. Theme and accent colour belong to the phone or tablet alone. The last line names the version of Aulumic that answers.
 - **Layout:** On a phone held upright the tabs are at the bottom. On its side, and on a tablet or a computer, they are at the left; on a wide screen Playing stays in view beside the other tabs.
 - **Keys:** In the browser of a computer, Space plays and pauses, N and P go to the next and the previous track, the left and right arrow keys move 10 seconds and the up and down arrow keys change the volume. 1 to 5 show the five tabs, and / goes to the library's search or opens the find line of the queue or the playlist shown.
 
@@ -260,10 +261,10 @@ Click the Signal path badge in the banner to see every stage between the file an
 ![The signal path of a processed DSD stream](44-signal-path)
 
 - **Green:** The stage passes the signal on unchanged (for example "Resampler: Bypassed").
-- **Amber:** The stage changes the signal (for example ReplayGain, the tone control, the resampler or a volume below 100 %).
+- **Amber:** The stage changes the signal (for example ReplayGain, the EQ, the resampler or a volume below 100 %).
 - **Grey:** The source file and the output device.
 
-The stages are the source file, the decoder or the DSD transport (DoP, native DSD or DSD to PCM), the downmix of a file with more than two channels, ReplayGain, the tone control, the resampler, the conversion of PCM to DSD, the volume, dither or the bit depth, warnings such as clipping or dropouts, and the output format the device accepted. When the summary at the top says **Bit-perfect**, the DAC gets the file's samples unchanged.
+The stages are the source file, the decoder or the DSD transport (DoP, native DSD or DSD to PCM), the downmix of a file with more than two channels, ReplayGain, the 5-band EQ, the parametric EQ, the resampler, the conversion of PCM to DSD, the volume, dither or the bit depth, warnings such as clipping or dropouts, and the output format the device accepted. When the summary at the top says **Bit-perfect**, the DAC gets the file's samples unchanged.
 
 # Keyboard shortcuts
 
@@ -299,7 +300,8 @@ All shortcuts are also listed in Preferences > Shortcuts.
 - **Preferences:** `Ctrl + P`
 - **Playlist Manager:** `Alt + P`
 - **Properties (tag editor):** `Alt + Enter`
-- **Tone Control:** `Ctrl + T`
+- **EQ:** `Ctrl + T`
+- **Compare the EQ with off:** `Ctrl + Shift + T`
 - **Refresh library and playlist:** `F5`
 - **Rescan library:** `Ctrl + F5`
 - **Show log:** `Ctrl + L`
@@ -423,7 +425,7 @@ Open Preferences from the main menu, with the gear in the title bar, or with Ctr
 
 - **Output interface:** WASAPI exclusive (every DAC with a Windows driver) or ASIO (the DAC's own ASIO driver).
 - **Output device:** The DAC or sound card to play to. If this device is switched off or unplugged, it stays selected: playback stops with a message and never jumps to another device on its own. If the DAC drops out briefly while playing, Aulumic waits up to 20 seconds and then carries on.
-- **PCM buffer size:** How much PCM audio is buffered ahead, in milliseconds, over WASAPI and ASIO alike; DSD converted to PCM uses it too. Make it larger against stutters or dropouts. The price: volume and tone control changes are heard a little later.
+- **PCM buffer size:** How much PCM audio is buffered ahead, in milliseconds, over WASAPI and ASIO alike; DSD converted to PCM uses it too. Make it larger against stutters or dropouts. The price: volume and EQ changes are heard a little later.
 - **Silence at a new sample rate:** Some DACs need a moment to switch to another sample rate and miss the first note of the next track. With 0.25 s, 0.5 s or 1 s chosen, Aulumic plays that much silence first whenever the sample rate changes, also for the first track after the start. Tracks of the same sample rate still follow each other without a gap. Off is the default.
 - **Related settings:** The DSD button opens the DSD page, and Audio thread opens that card on the System page (priority, timer and CPU core of the audio thread, which matter when there are dropouts).
 
@@ -451,7 +453,7 @@ With DSD64, DSD128, DSD256 or DSD512 as the target rate, PCM is resampled to 352
 
 - **What it is for:** A DAC that treats DSD differently from PCM then gets all music as DSD. The conversion adds no detail and is never bit-perfect; whether it sounds different depends on the DAC. The figures are in Audio concepts.
 - **Level:** PCM at full scale comes out 6 dB below the highest DSD level, as on an SACD. Peaks up to 1.5 dB above PCM full scale reach the DSD stream whole: the converter has room for them. Headroom set to Automatic lowers an album only when its peaks go higher.
-- **Volume, ReplayGain and tone control:** Work as for PCM; they are applied before the conversion.
+- **Volume, ReplayGain and EQ:** Work as for PCM; they are applied before the conversion.
 - **Excluded rates:** Sample rates under Exclude stay PCM.
 - **DSD files:** With Play DSD natively and Exclude DSD from resampling both off, a DSD file is converted to PCM and on to the DSD rate chosen. The banner then says "DSD to DSD".
 - **A rate the DAC refuses:** The next lower DSD rate is tried, then PCM. The status line says so.
@@ -582,7 +584,7 @@ An auto-playlist has the general settings of every playlist ({1}, {2}, {3} and {
 ### Text tags
 
 - **Title, Artist, Album artist, Album, Genre, Composer, Performer, Comment:** The tags of the track.
-- **Codec:** The file format: FLAC, WAV, AIFF, M4A, APE, AAC, MP3, OGG, OPUS, DSF or DFF.
+- **Codec:** The file format: FLAC, WAV, AIFF, M4A, APE, WMA, AAC, MP3, OGG, OPUS, DSF or DFF.
 - **Resolution:** The audio quality as shown in the program, for example "24-bit / 96 kHz".
 - **Date:** The release date as stored in the file, usually YYYY or YYYY-MM-DD.
 - **File name / File path:** The name of the file and the folder where it is stored. Useful to include or exclude certain drives or folders, for example File path `HAS` "\High-Res Audio\".
@@ -655,23 +657,75 @@ Open it for a selection with Tools > Check tag consistency in the right-click me
 - **Open folder:** Shows the folder of the selected line in Explorer; also in the right-click menu.
 - **Check again:** Reads the same part of the library anew.
 
-# Tone Control
+# EQ
 
-The Tone Control shapes the sound in five bands. Open it with Ctrl+T or the sliders icon next to the speaker icon.
+The EQ window changes the sound with the 5-band EQ or the parametric EQ. Open it with Ctrl+T or the sliders icon next to the speaker icon.
 
-![The Tone Control](46-tone-control){1=33,11.6 2=71,11.6 3=88,21.5 4=22,38.8 5=4.2,43.5 6=78.5,54.6 7=6,72}
+![The EQ window with the 5-band EQ](46-tone-control){1=6,10.1 2=36,17 3=71.3,36.7 4=78,46.5 5=2,55.3 6=80,60.3 7=6,80}
 
-Each of the five bands (bass, low mid, mid, high mid and treble) has its own frequency and gain. Bass and treble raise or lower everything below or above their frequency; the three middle bands work around theirs.
-
-- {1} **Presets:** Shows the preset in use: its name, "Flat" when all bands are at 0 dB, or "Custom" for a setting that isn't saved. Click it to choose a preset or Flat, or to save, rename or delete a preset. A preset doesn't switch the tone control on or off.
-- {2} **Enable:** Turns the tone control on or off. When it's off, it's out of the signal path completely and playback stays bit-perfect.
-- {3} **The curve:** Shows what the five bands do together, from 20 Hz to 20 kHz, with a dot for each band that is set.
+- {1} **What plays:** Off, 5-band EQ or Parametric EQ; only one of the two works at a time. Off takes both out of the signal path, so playback stays bit-perfect, and the window then shows the last choice greyed. The choice belongs to the output device named at the right and comes back whenever that device is chosen.
+- {2} **Presets:** Shows the 5-band EQ's preset in use: its name, "Flat" when all bands are at 0 dB, or "Custom" for a setting that isn't saved. Click it to choose a preset or Flat, or to save, rename or delete a preset.
+- {3} **The curve:** Shows what the five bands do together, from 20 Hz to 20 kHz, with a numbered point for each band (see Points on the curve).
 - {4} **Level line:** A boost raises the peaks of the music. With Headroom set to Automatic (Preferences > Volume), the level is lowered just enough to keep them from clipping, and this line says by how much: "Level lowered by 1.4 dB to avoid clipping".
 - {5} **Frequency:** The centre frequency of each band.
 - {6} **Width:** How wide a middle band works around its frequency; click the word under the frequency to change it: Narrow (about one octave), Normal (about two) or Wide (about three). Bass and treble have no width.
 - {7} **Gain:** Up to ±10.0 dB per band; 0 dB leaves a band out. Scroll the mouse wheel over a slider, or use the arrow keys when it has the focus.
 
-When a DSD file goes out as DSD, the tone control and the volume control don't apply. They do apply to music converted to DSD (Preferences > Resampler).
+The 5-band EQ has five bands (bass, low mid, mid, high mid and treble), each with its own frequency and gain. Bass and treble raise or lower everything below or above their frequency; the three middle bands work around theirs.
+
+When a DSD file goes out as DSD, the EQ and the volume control don't apply. They do apply to music converted to DSD (Preferences > Resampler).
+
+## Parametric EQ
+
+![The parametric EQ](58-equalizer){1=36,17 2=95,17 3=71.3,36.7 4=26.5,60.4 5=29.5,88.7 6=95.5,88.7}
+
+The parametric EQ has up to 20 filters for each channel, for example to correct a pair of headphones or a room. It reads the profile files of Equalizer APO, AutoEq, Room EQ Wizard (REW) and the tools that write the same form (see Profile files).
+
+- {1} **Profile:** The profile in use. Click it to choose another one, or to import, export, make, duplicate, rename or delete a profile. A profile file can also be dropped on the window. Restore imported version puts an imported profile back as it was in its file.
+- {2} **Preamp:** Lowers the level before the filters, to make room for a boost.
+- {3} **The curve:** What the filters do together. With left and right apart, the right channel is a second, thinner line, and each line is marked L or R.
+- {4} **Filters:** One row per filter: on or off, the type (peak, low shelf, high shelf, low-pass, high-pass or notch), the frequency, the gain and the Q, which says how narrow the filter is (a higher Q is narrower). Type a value, or step it with the arrow keys or the mouse wheel; Ctrl gives larger steps for the gain and finer ones for the frequency and the Q. The bin deletes a filter.
+- {5} **Add filter:** Adds a peak at 1 kHz and 0 dB, which does nothing until its gain is set.
+- {6} **Left and right separately:** Gives each channel its own filters; Left and Right beside it choose the channel the table shows. The profile menu then has Import for the left channel and Import for the right channel, for a room correction that comes as one file for each speaker; the lower of the two preamps is used for both. When it's turned off again, both channels take the left channel's filters.
+
+Every change is saved to the profile at once and heard straight away.
+
+## Profile files
+
+A profile is a plain text file in the form Equalizer APO reads: one line for the preamp and one for each filter, such as
+
+`Preamp: -6.2 dB`
+
+`Filter 1: ON PK Fc 105 Hz Gain 6.5 dB Q 0.70`
+
+`Filter 2: ON HSC Fc 10000 Hz Gain -2.5 dB Q 0.70`
+
+- **Where to find one:** AutoEq (autoeq.app, or the AutoEq project on GitHub) has profiles for thousands of headphones and in-ears; take the parametric file for Equalizer APO, the one whose name ends in ParametricEQ. The graph sites built on squig.link export the same text from their equalizer panel. Room EQ Wizard (REW) exports its filters as such a text file: Export filter settings as text, with the equaliser set to Generic. Settings published only as a list of values, as oratory1990's are, can be typed into the table.
+- **Filter types:** PK (peak; also PEQ, Modal and PA), LSC and HSC (low and high shelf), LS and HS (shelves set by their corner frequency), LP or LPQ (low-pass), HP or HPQ (high-pass) and NO (notch). A shelf may give a slope in dB instead of a Q, and a peak a width in octaves (BW Oct) or in sixtieths of an octave (BW/60); these become a Q, as in Equalizer APO.
+- **Left and right:** A line `Channel: L` or `Channel: R` gives the filters after it to that channel alone, `Channel: all` to both.
+- **Numbers:** A frequency in Hz or kHz, a gain in dB. A decimal comma is read as a point, so files from PCs set to another language work too.
+- **Passed over:** Comments (lines that start with #), empty lines, Device lines, the header lines of a room correction's export and its unused filters (the type None). A filter marked OFF is kept, switched off.
+- **Not applied:** All-pass filters (AP) and Delay lines change the phase or the timing, not the level. The rest of the file is imported, and a message names the lines that were left out.
+- **Refused:** A filter type that isn't in the list (a band-pass, a first-order filter, raw coefficients), more than 20 filters for a channel, and what the parametric EQ can't hold: GraphicEQ, Convolution, Include, Copy, Stage, If and Eval. Files that aren't such a text are refused too: coefficient lists for a DSP box, REW's own .req files, impulse responses. A message names the line and the reason. AutoEq's GraphicEQ files are refused for this reason; its ParametricEQ file of the same headphone works.
+- **Name:** An imported profile takes the file's name, without the ending ParametricEQ. The file itself is kept as it was, so Restore imported version can put the profile back.
+- **Export:** Writes the profile in the same form, with a decimal point in every number, so Equalizer APO and other programs read it as it is. A profile with left and right apart gets its two Channel lines.
+
+## Points on the curve
+
+Each band of the 5-band EQ and each filter of the parametric EQ that is switched on has a numbered point on the curve: the bands are numbered from the left, the filters as their rows in the table.
+
+- **Drag:** Left and right change the frequency, up and down the gain. A band moves to the nearest of its frequencies and in steps of 0.5 dB (Ctrl: 0.1 dB). Hold Shift to change only the gain.
+- **Mouse wheel:** Over a point, the wheel makes a filter narrower (up) or wider (down), Ctrl in smaller steps, and steps a middle band through Narrow, Normal and Wide.
+- **Double-click:** Puts the point back to 0 dB.
+- **Values:** The point under the pointer shows its values beside it.
+
+A low-pass, high-pass or notch filter has no gain: its point sits on the curve and moves only left and right. The points can be dragged with a finger too; the sliders and the table do the same with the keyboard.
+
+## Quick choice
+
+In the main window, the arrow next to the sliders icon, a right-click on the sliders icon and Main menu > Playback > EQ all show the same menu: Off, 5-band EQ, the parametric EQ's profiles and Compare with off.
+
+- **Compare with off:** Switches the 5-band EQ or the parametric EQ off, so the difference can be heard. Ctrl+Shift+T, or the same entry, switches it on again; choosing anything else from the menu ends the comparison.
 
 # ReplayGain scanner
 
@@ -679,7 +733,7 @@ The ReplayGain scanner measures the loudness of music files with the built-in EB
 
 ## The scanning process
 
-![The ReplayGain scanner at work](37-replaygain-scan){1=33.3,31.9 2=33.3,45.7 3=41,59.2 4=64.4,81 5=85.9,81}
+![The ReplayGain scanner at work](37-replaygain-scan){1=34.4,36.3 2=34.4,53.2 3=42,63.3 4=64.4,81 5=85.9,81}
 
 Before it starts, the scanner asks whether to scan only the files without ReplayGain values, or all of them. The scan reads all the audio, so a large library or DSD albums can take a while; Tracks at the same time in Preferences > Volume lets it measure several tracks of an album at the same time. A file with more than two channels is measured as the stereo mix that is played.
 
@@ -772,7 +826,7 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 - **Bit-perfect:** The audio reaches the DAC exactly as it is stored in the file, without any change.
 - **PCM (pulse code modulation):** The basis of almost all digital audio, including CD, WAV and FLAC. PCM stores the sound wave as a series of measurements (samples). The sample rate is how many samples are taken per second (for example 44.1 kHz); the bit depth is how precise each sample is (for example 16 or 24 bits).
-- **FLAC, Apple Lossless (ALAC) and Monkey's Audio (APE):** All three make files smaller without losing anything: when played, every sample is exactly the original, bit for bit, whatever compression level the file was made with. WAV and AIFF store the same audio uncompressed.
+- **FLAC, Apple Lossless (ALAC), Monkey's Audio (APE) and WMA Lossless:** All four make files smaller without losing anything: when played, every sample is exactly the original, bit for bit, whatever compression level the file was made with. WAV and AIFF store the same audio uncompressed.
 - **MP3, AAC, Ogg Vorbis and Opus (lossy):** A lossy format makes files much smaller by leaving out sound that is hard to hear; it can't be brought back. Such a file has no bit depth of its own: it's decoded to 24 bit, and what the decoder gives reaches the DAC unchanged. The Signal Path names it as a lossy source.
 - **DSD (Direct Stream Digital):** A 1-bit format, used for SACD (DSF and DFF files). DSD can be sent unchanged to a DAC that supports it; volume control and processing such as ReplayGain are then not applied. If the DAC doesn't support DSD, turn off Play DSD natively; DSD is then converted to PCM during playback.
 - **DoP (DSD over PCM):** DoP packs the unchanged DSD data into 24-bit PCM frames, so connections that only handle PCM can carry it. The DAC unpacks it and plays it as native DSD, without any loss.
@@ -801,12 +855,12 @@ When the playing album has a PDF booklet (in its folder, in a sub folder such as
 
 ## What the processing adds
 
-- **Decoding:** FLAC, Apple Lossless, Monkey's Audio, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better. The Vorbis decoder gives the samples of the reference decoder to within the last of 24 bits, and the Opus decoder passes the official test files of the format.
+- **Decoding:** FLAC, Apple Lossless, Monkey's Audio, WMA Lossless, WAV and AIFF give exactly the samples that were stored. The MP3 and AAC decoders agree with a widely used one to -114 dB or better. The Vorbis decoder gives the samples of the reference decoder to within the last of 24 bits, and the Opus decoder passes the official test files of the format.
 - **Rounding:** Once, at the end, with dither, and only when a stage changed the samples.
-- **Resampler:** Measured with test tones, images and aliasing stay below -150 dB at 24-bit precision, and below -200 dB at 32-bit precision. The level in the pass band is right to within 0.001 dB.
+- **Resampler:** Measured with test tones, images and aliasing stay below -154 dB with the default quality (High). With Ultra high they stay below -203 dB for what the player does, a conversion up within a rate family; between the rate families, intermediate and minimum phase come to -188 and -198 dB. The level in the pass band is right to within 0.0012 dB.
 - **DSD to PCM:** What the conversion folds back into the audible range lies below -165 dBFS, measured on recordings.
 - **PCM to DSD:** The converter's noise between 20 Hz and 20 kHz lies at -118 dB for DSD64, at -168 dB for DSD128 and below -200 dB for DSD256 and DSD512, relative to PCM at full scale. For comparison, 16-bit audio has its noise at -98 dB and 24-bit audio at -146 dB. No harmonics and no idle tones rise above that noise.
-- **Tone control:** The error of its filters lies below -230 dBFS. For comparison, the last bit of a 32-bit DAC is at -186 dBFS.
+- **5-band EQ:** The error of its filters lies below -230 dBFS. For comparison, the last bit of a 32-bit DAC is at -186 dBFS.
 - **Automatic headroom:** Lowers the level; never clips and never limits.
 
 # Configuring bit-perfect playback
@@ -818,7 +872,7 @@ Out of the box the output is bit-perfect as long as the volume is at 100 %. To m
 - **Lock the volume:** In Preferences > Volume, turn on Lock volume to 100%, so it can't be turned down by accident.
 - **ReplayGain off:** Keep ReplayGain turned off, so the level of the tracks is not changed.
 - **Resampling off:** Keep PCM resampling turned off.
-- **Tone control off:** Keep the tone control disabled (Ctrl+T).
+- **EQ off:** Keep the EQ at Off (Ctrl+T), so neither the 5-band EQ nor the parametric EQ is in the signal path.
 - **DSD natively:** Keep Play DSD natively turned on, so DSF and DFF files reach the DAC as DSD.
 - **Two channels:** A file with more than two channels is mixed to stereo, so it is never bit-perfect.
 
@@ -834,7 +888,7 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 - **How much is shown:** The box above the list chooses between All (detailed), Normal, Warnings and errors, and Errors only. All (detailed) adds measurements: how well the buffer kept up for every stream, pauses, and how long the start and saving the library took. Copy copies the lines shown; a saved log always holds every line.
 - **Saved log:** If errors were logged, the log is saved as `AulumicNSLog_<date>.txt` in the Data folder at exit. If there were no errors, nothing is saved, unless the setting Always save the log is on (Preferences > System): then `AulumicNSLog.txt` is written at every exit.
 - **Dropouts:** If the music cuts out for a moment, the Signal Path shows a Dropouts line with their number, and the log has a line "Dropout at about m:ss in the track". A larger buffer size (Preferences > Output for PCM, Preferences > DSD for DSD sent as DSD) helps. If the log shows no dropout, the cause lies outside Aulumic: the driver, USB or the DAC.
-- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, an APE file that is very old, 32 bit or has more than two channels, an Ogg file with FLAC or Speex inside, or a damaged file.
+- **A file that won't play:** The message says why. The usual cases: an HE-AAC file, a compressed AIFF file, a DFF file with DST compression, an APE file that is very old, 32 bit or has more than two channels, a WMA file that isn't WMA Lossless or is copy-protected, an Ogg file with FLAC or Speex inside, or a damaged file.
 - **Black or flickering areas in a window:** Turn off the setting Use the graphics card (Preferences > System), and please report the graphics card and its driver version.
 - **Debug Play Queue (Ctrl+D):** The tracks in the order they will play, also with shuffle on. A triangle marks the playing track and the next sign the track that follows. Useful when reporting a problem.
 - **ShutdownTraceLog.txt:** Only written next to the program when an error occurs while it closes. Please include it and the log when reporting a problem.
@@ -844,7 +898,7 @@ Aulumic keeps a log of each session: library scans, playback errors, files that 
 
 ![Aulumic in the light theme](04-light-small-banner)
 
-Everything lives in a Data folder next to the program: the library, the play statistics (ratings, play counts, favourites), the playlists, the peaks remembered by the automatic headroom, the artist information and the settings (`AulumicNS.ini`). Album thumbnails are kept in a Cache folder. If the program folder can't be written to (for example in *Program Files*), `%APPDATA%\AulumicNS` is used instead.
+Everything lives in a Data folder next to the program: the library, the play statistics (ratings, play counts, favourites), the playlists, the parametric EQ's profiles, the peaks remembered by the automatic headroom, the artist information and the settings (`AulumicNS.ini`). Album thumbnails are kept in a Cache folder. If the program folder can't be written to (for example in *Program Files*), `%APPDATA%\AulumicNS` is used instead.
 
 **Library update:** After a new version that keeps more about each track, Aulumic asks at start whether to update the library. This reads the tags of all music files once and can take a while; music can go on playing. With No, the question comes again at the next start.
 
@@ -877,7 +931,7 @@ The library and the playlists are saved at once after every change, so a crash o
 
 Aulumic is free software: it may be used, shared and changed under the terms of the GNU General Public License, version 3. It comes without any warranty. The source code is on GitHub.
 
-Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the Monkey's Audio decoder follows the Monkey's Audio SDK, the MP3 decoder minimp3 (public domain), the AAC decoder FAAD2, the Vorbis decoder the Vorbis specification with stb_vorbis and libvorbis, and the Opus decoder libopus (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
+Developed with Lazarus and Free Pascal (FPC). The FLAC and Apple Lossless decoders, the resampler, the EBU R128 loudness meter and the user interface are Aulumic's own code; the Monkey's Audio decoder follows the Monkey's Audio SDK, the MP3 decoder minimp3 (public domain), the AAC decoder FAAD2, the Vorbis decoder the Vorbis specification with stb_vorbis and libvorbis, the Opus decoder libopus, and the WMA Lossless decoder FFmpeg (the notices are on the Licences tab of the About window); the interface is drawn with Direct2D and DirectWrite, and PDF booklets are shown with the PDF engine of Windows.
 
 ## Third-party acknowledgements
 

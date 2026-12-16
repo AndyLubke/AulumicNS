@@ -46,9 +46,15 @@ program AudioSim;
                              filter
     tonecheck <rate>         how clean the tone control is: its own error on
                              sines, silence after music, the time of five bands
+    eqcheck <rate>           the parametric equalizer: its curve against sines,
+                             silence after music, the time of 10 and of 20
+                             filters a side
     waitdevice               shows when a WASAPI endpoint is listed (device=)
     devrates                 the PCM rates a WASAPI endpoint takes in exclusive
                              mode (device=<part of its name>)
+    resmeasure [up|cross|down|all]  the resampler measured with test tones (ResMeasure.inc):
+                             pass band, images and aliasing, noise; q=0,2 (the qualities)
+                             phase=-1 (all three) bw=91.3 aa=100
     dsdmod <64|128|256|512>  PCM to DSD at that DSD rate, measured (DsdMeasure.inc):
                              the noise in and above the audio band, distortion,
                              idle tones on silence, the highest level that stays
@@ -68,7 +74,8 @@ program AudioSim;
     up=1 down=2      phase: 0 linear, 1 intermediate, 2 minimum
     bw=91.3 aa=100   bandwidth / anti-aliasing (% of Nyquist)
     simd=auto        the resampler's inner loop: auto | pascal | sse2 | avx (the output
-                     is the same bit for bit; bench prints the one used: simd=)
+                     is the same bit for bit; bench prints the one used: simd=);
+                     also the equalizer's loop of two channels (pascal, else sse2)
     dop=1            DSD as DoP (0: DSD to PCM); dsdresample=0; lpf=1 (the 30 kHz DSD low-pass)
     todsd=0          64 | 128 | 256 | 512: PCM files are converted to DSD at that rate
     vol=1000         0..1000 (1000 = 100 %, untouched)
@@ -103,7 +110,7 @@ uses
   ALAudioTypes, ALSourceFactory, ALReaders, ALAudioThread, ALAudioEngine, ALOutputRing, ALOutputAsio, ALOutputWasapi,
   AuDemoLibrary, AuLog, SimOutputs, AuResample, uAppConsts, AuLoudness, ALReaderFLAC, ALReaderWAV,
   uAudioUtils, ALMetadata, uMetaUtils, RegExpr, uToneControl, uReplayGainScan, uReplayGainThread,
-  AuDsdModulator;
+  AuDsdModulator, AuParamEq;
 
 function Opt(const AName, ADefault: string): string;
 var
@@ -2094,6 +2101,153 @@ begin
   end;
 end;
 
+{ eqcheck <rate>: the parametric equalizer at that rate. A profile of twenty
+  filters a side (every kind among them, left and right different) takes
+  sines of 40 Hz .. 15 kHz at -12 dBFS; printed per tone: the level that
+  comes out against the curve the equalizer itself gives (curve_err_db).
+  Then silence after music: what is left at the output, and that it takes no
+  longer than music. Then the time of ten filters (a headphone profile) and
+  of twenty filters a side in stereo, in ms per second of sound. }
+procedure EqCheck(ARate: Integer);
+const
+  TONES: array[0..7] of Integer = (40, 100, 315, 1000, 3150, 6300, 10000, 15000);
+  KINDS: array[0..5] of TEqKind = (ekPeak, ekPeak, ekLowShelf, ekPeak, ekHighShelf, ekPeak);
+
+  function Profile(AFilters: Integer): TEqProfile;
+  var
+    I: Integer;
+    Hz, G: Double;
+  begin
+    Result := EqFlatProfile;
+    Result.PreampDB := -7.0;
+    Result.Split := True;
+    for I := 0 to AFilters - 1 do
+    begin
+      Hz := 30.0 * Power(600.0, I / Max(1, AFilters - 1));       // 30 Hz .. 18 kHz
+      G := 6.0 * Sin(1.7 * I + 0.4);
+      EqAdd(Result.Left, EqFilter(KINDS[I mod 6], Hz, G, 0.6 + 0.35 * (I mod 7)));
+      EqAdd(Result.Right, EqFilter(KINDS[(I + 3) mod 6], Hz * 1.1, -G, 0.8 + 0.3 * (I mod 5)));
+    end;
+    if AFilters >= 20 then
+    begin
+      Result.Left.Filters[0] := EqFilter(ekHighPass, 20, 0, 0.7071);
+      Result.Left.Filters[19] := EqFilter(ekLowPass, 19000, 0, 0.7071);
+      Result.Right.Filters[7] := EqFilter(ekNotch, 50, 0, 10);
+    end;
+  end;
+
+  function MsPerSecond(const AProfile: TEqProfile; ASilence: Boolean; out ALeft: Double): Double;
+  var
+    Eq: TParamEq;
+    Buf: array of Double;
+    I, Pass, Frames: Integer;
+    F0, F1, Freq: Int64;
+  begin
+    Frames := ARate;
+    Buf := nil;
+    SetLength(Buf, 2 * Frames);
+    Eq := TParamEq.Create;
+    try
+      Eq.SetSampleRate(ARate);
+      Eq.SetProfile(AProfile, True);
+      for I := 0 to Frames - 1 do
+      begin
+        Buf[2 * I] := 0.3 * Sin(2.0 * Pi * 997.0 * I / ARate) + 0.2 * Sin(2.0 * Pi * 6113.0 * I / ARate);
+        Buf[2 * I + 1] := 0.3 * Sin(2.0 * Pi * 311.0 * I / ARate);
+      end;
+      Eq.ProcessBlock(@Buf[0], Frames, 2);
+      QueryPerformanceFrequency(Freq);
+      QueryPerformanceCounter(F0);
+      for Pass := 1 to 5 do
+      begin
+        for I := 0 to Frames - 1 do
+          if ASilence then
+          begin
+            Buf[2 * I] := 0.0;
+            Buf[2 * I + 1] := 0.0;
+          end
+          else
+          begin
+            Buf[2 * I] := 0.3 * ((I * 7919) mod 2001 - 1000) / 1000.0;
+            Buf[2 * I + 1] := 0.3 * ((I * 104729) mod 2001 - 1000) / 1000.0;
+          end;
+        Eq.ProcessBlock(@Buf[0], Frames, 2);
+      end;
+      QueryPerformanceCounter(F1);
+      ALeft := 0.0;
+      for I := 0 to 2 * Frames - 1 do
+        if Abs(Buf[I]) > ALeft then ALeft := Abs(Buf[I]);
+      Result := (F1 - F0) * 1000.0 / Freq / 5.0;
+    finally
+      Eq.Free;
+    end;
+  end;
+
+var
+  P20, P10: TEqProfile;
+  Eq: TParamEq;
+  T, I, Side, Settle, Window: Integer;
+  L, R, V, SumL, SumR, Got, Want, Err, Worst, Left, Music20, Silent20, Music10: Double;
+begin
+  if ARate < 8000 then
+  begin
+    WriteLn('eqcheck: a sample rate of 8000 or more');
+    Exit;
+  end;
+  P20 := Profile(20);
+  P10 := Profile(10);
+  Worst := 0.0;
+  Settle := ARate * 2;
+  Window := ARate;                 // whole periods of every whole frequency
+  for T := 0 to High(TONES) do
+  begin
+    if TONES[T] >= ARate * 0.45 then Continue;
+    Eq := TParamEq.Create;
+    try
+      Eq.SetSampleRate(ARate);
+      Eq.SetProfile(P20, True);
+      SumL := 0.0;
+      SumR := 0.0;
+      for I := 0 to Settle + Window - 1 do
+      begin
+        V := 0.25 * Sin(2.0 * Pi * TONES[T] * (I mod ARate) / ARate);
+        L := V;
+        R := V;
+        Eq.ProcessStereo(L, R);
+        if I >= Settle then
+        begin
+          SumL := SumL + L * L;
+          SumR := SumR + R * R;
+        end;
+      end;
+    finally
+      Eq.Free;
+    end;
+    for Side := 0 to 1 do
+    begin
+      if Side = 0 then Got := SumL else Got := SumR;
+      Got := 10.0 * Log10(2.0 * Got / Window / (0.25 * 0.25));
+      Want := EqResponseDB(P20, Side = 1, ARate, TONES[T]);
+      Err := Got - Want;
+      if Abs(Err) > Worst then Worst := Abs(Err);
+      WriteLn(Format('TONE hz=%d side=%d curve_db=%s out_db=%s curve_err_db=%s',
+        [TONES[T], Side, FormatFloat('0.0000', Want, DefaultFormatSettings),
+         FormatFloat('0.0000', Got, DefaultFormatSettings), FormatFloat('0.000000', Err, DefaultFormatSettings)]));
+    end;
+  end;
+  Music20 := MsPerSecond(P20, False, Left);
+  Silent20 := MsPerSecond(P20, True, Left);
+  WriteLn(Format('SILENCE left_at_output=%s music_ms_per_s=%s silence_ms_per_s=%s',
+    [FormatFloat('0.0e+00', Left, DefaultFormatSettings), FormatFloat('0.00', Music20, DefaultFormatSettings),
+     FormatFloat('0.00', Silent20, DefaultFormatSettings)]));
+  Music10 := MsPerSecond(P10, False, Left);
+  WriteLn(Format('RESULT mode=eqcheck loop=' + EqSimdName + ' rate=%d worst_curve_err_db=%s ms_per_s_20_a_side=%s cpu_pct_20=%s ' +
+    'ms_per_s_10_a_side=%s cpu_pct_10=%s',
+    [ARate, FormatFloat('0.000000', Worst, DefaultFormatSettings), FormatFloat('0.00', Music20, DefaultFormatSettings),
+     FormatFloat('0.00', Music20 / 10.0, DefaultFormatSettings), FormatFloat('0.00', Music10, DefaultFormatSettings),
+     FormatFloat('0.00', Music10 / 10.0, DefaultFormatSettings)]));
+end;
+
 { tonecheck <rate>: how clean the tone control is at that rate, with all five
   bands working (a narrow and a wide middle band among them). A sine goes
   through it; what comes out is that sine at another level and phase, and
@@ -2331,6 +2485,7 @@ begin
 end;
 
 {$I DsdMeasure.inc}
+{$I ResMeasure.inc}
 
 var
   Mode, F: string;
@@ -2347,6 +2502,7 @@ begin
     F := ParamStr(2);
     { (pascal: also the PCM to DSD loop) }
     SetDsdModSimd(Opt('simd', 'auto') <> 'pascal');
+    SetEqSimd(Opt('simd', 'auto'));
     if Opt('simd', 'auto') = 'pascal' then SetResampleSimd(rsPascal)
     else if Opt('simd', 'auto') = 'sse2' then SetResampleSimd(rsSSE2)
     else if Opt('simd', 'auto') = 'avx' then SetResampleSimd(rsAVX);
@@ -2368,11 +2524,13 @@ begin
       else if Mode = 'devrates' then DevRates
       else if Mode = 'tonebench' then ToneBench(StrToIntDef(F, 705600))
   else if Mode = 'tonecheck' then ToneCheck(StrToIntDef(F, 705600))
+      else if Mode = 'eqcheck' then EqCheck(StrToIntDef(F, 352800))
       else if Mode = 'rgbench' then RgBench(F)
       else if Mode = 'dsdmod' then DsdModMeasure(StrToIntDef(F, 64))
       else if Mode = 'todsd' then PcmToDsdFile(F)
       else if Mode = 'dsdtones' then MakeDsdTones(F)
       else if Mode = 'dsdfile' then AnalyzeDsfFile(F)
+      else if Mode = 'resmeasure' then ResMeasure(F)
       else WriteLn('unknown mode ', Mode);
     except
       on E: Exception do

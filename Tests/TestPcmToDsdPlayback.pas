@@ -42,6 +42,7 @@ type
     procedure DsdFilesAreLeftAsTheyAre;
     procedure ADsdFileToPcmAndResampledGoesOnToDsd;
     procedure TwoTracksJoinWithoutABreak;
+    procedure AfterADsdFileTheConvertedTrackHasItsOwnFilterRate;
     procedure TheNextTrackPlaysAfterARefusedRate;
     procedure AnOddJoinAtDsd64IsTheOneStream;
     procedure TheSnapshotSaysPcmToDsd;
@@ -446,6 +447,37 @@ begin
   { the tone across the join (at 70560 frames) as strong as anywhere }
   Level := ToneLevel(D, 60000, 82000, 2822400, TONE_HZ);
   AssertEquals('the tone goes on over the join', TONE_LEVEL, Level, TONE_LEVEL * 0.04);
+end;
+
+{ A DSD64 file sent as DoP and a PCM file converted to DSD64 have the same
+  device format (176.4 kHz), so the second joins the first without a new
+  open - but its gain stage works at 352.8 kHz, where the DSD file's stood at
+  176.4 kHz. The tone control must be made for the new rate: the mid band
+  raises 1 kHz by 6 dB, as in a stream of its own. }
+procedure TTestPcmToDsdPlayback.AfterADsdFileTheConvertedTrackHasItsOwnFilterRate;
+var
+  D: TBytes;
+  Total: Integer;
+  Level, Want: Double;
+begin
+  WriteTestDsf(FDir + 'a.dsf', 40000);
+  WriteToneWav(FDir + 'b.wav', TONE_HZ, -12, 0.5, 44100);
+  FToneMidDB := 60;
+  FRecorder.HoldAfterBuffers(1);
+  PlayToDsd(FDir + 'a.dsf', 64, 1000, True);
+  AssertTrue('held after one buffer', FRecorder.WaitUntilHeld(5000));
+  AssertTrue('next track queued', FThread.SetNextFile(FDir + 'b.wav'));
+  FRecorder.GoOn;
+  AssertTrue('ends after the second track', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  AssertEquals('not reopened: the same device format', 1, FRecorder.OpenCount);
+  D := FRecorder.Data;
+  Total := Length(D) div 8;
+  AssertTrue('both tracks are there', Total >= 20000 + 88000);
+  { the DSD file is 20000 frames; the converted track follows it }
+  Level := ToneLevel(D, 20000 + 16000, 20000 + 80000, 2822400, TONE_HZ);
+  Want := PCM_TO_DSD_LEVEL * Power(10, -6 / 20);
+  AssertEquals('the tone 6 dB up', Want, Level, Want * 0.04);
 end;
 
 { The device refuses the DSD rate chosen; the next track was prepared with

@@ -1,0 +1,106 @@
+===============================================================================
+                   AulumicNS - the resampler, measurements
+===============================================================================
+The resampler is src\audio\AuResample.pas; the measuring is done by the
+AudioSim tool (Tools\AudioSim\ResMeasure.inc).
+
+How to repeat:  Tools\AudioSim\bin\AudioSim-Release.exe resmeasure all
+                --q=0,1,2,3,4          (about 40 seconds)
+                [up | cross | down in place of "all": one kind of conversion;
+                 --phase=0|1|2 one phase; bw=91.3 aa=100 as in Preferences]
+
+What is measured: test tones at -1 dBFS go through the resampler exactly as
+the player uses it, in 64-bit floating point. Nothing is rounded to a word
+length: the numbers are those of the resampler alone, not of the DAC's word
+length or the dither that the player adds at the very end.
+The output is analysed with one FFT of 262,144 points. Every tone lies
+exactly on a bin of that FFT ("coherent sampling"), so no window is needed
+and the analysis itself sees down to about -305 dB: an ideal sine through it
+shows nothing above -305 dB. All levels are relative to a full-scale sine.
+
+For each conversion, phase and quality:
+  images     the strongest single line in the whole output that is not the
+             tone: the images of a conversion up, what a conversion down
+             folds back into the band, distortion
+  noise      everything except the tone between 20 Hz and 20 kHz
+  stop       conversions down only: a tone between the new and the old
+             Nyquist frequency (it must not come through) - the strongest
+             line it leaves anywhere in the output
+  flat       how far the level of a tone differs between input and output
+The tones are 20 Hz, 1 kHz, 10 kHz and 20 kHz (for 32 kHz, 14 kHz in place of
+20 kHz). The worst of the four is given. The worst case for images is always
+the 20 kHz tone: its first image lands right where the stop band begins.
+
+The settings are those of Preferences > Resampler:
+  quality    Ultra high (32-bit precision), Very high (28 bit), High (24 bit,
+             the default), Medium (20 bit), Standard (16 bit)
+  phase      linear, intermediate (the default going up), minimum (the
+             default going down)
+  bandwidth 91.3 % and anti-aliasing 100 % (the defaults)
+
+1. Up within a rate family: what the player does
+   44.1 kHz to 88.2, 176.4, 352.8 and 705.6 kHz; 48 kHz to 96 and 384 kHz;
+   88.2 kHz to 176.4 kHz; 96 kHz to 192 kHz. The worst of these, in dB:
+
+                    images                              noise in
+                    linear    intermediate   minimum    20 Hz - 20 kHz
+   Ultra high       -203.9    -205.9         -204.0     -304 or lower *
+   Very high        -188.0    -186.7         -188.2     -304 or lower *
+   High             -155.2    -156.0         -155.2     -304 or lower *
+   Medium           -138.1    -138.4         -138.0     -303 or lower *
+   Standard         -109.1    -108.6         -109.2     -305 or lower *
+
+   * the floor of the analysis: going up, the resampler adds nothing at all
+     between 20 Hz and 20 kHz; all it leaves lies above the original band
+
+2. Between the rate families
+   44.1 kHz to 48 kHz, 48 kHz to 44.1 kHz, 32 kHz to 44.1 kHz. The player
+   stays inside a rate family; these come up in Aulumic Converter and for
+   files below 44.1 kHz. The worst of images, noise and stop, in dB:
+
+                    linear    intermediate   minimum
+   Ultra high       -200.8    -188.0         -198.4
+   Very high        -176.5    -174.3         -176.4
+   High             -155.7    -154.1         -155.6
+   Medium           -127.6    -129.6         -128.1
+   Standard         -108.9    -108.7         -108.9
+
+3. Down
+   88.2 and 176.4 kHz to 44.1 kHz; 96 kHz to 48 and 44.1 kHz; 192 kHz to
+   48 kHz (Aulumic Converter). In dB, "in the band" is the worst of images
+   and noise for the four tones:
+
+                    in the band                     stop
+                    linear  intermediate  minimum   linear  intermediate  minimum
+   Ultra high       -222.9  -205.2        -202.9    -217.4  -198.0        -210.4
+   Very high        -210.9  -203.5        -206.6    -193.6  -199.6        -193.5
+   High             -174.1  -174.5        -173.9    -166.6  -167.2        -166.6
+   Medium           -157.2  -156.0        -155.7    -142.8  -143.1        -142.7
+   Standard         -130.6  -129.7        -129.8    -125.3  -124.9        -125.1
+
+4. Flatness of the pass band
+   The largest difference between a tone's level in and out, over every
+   conversion and quality: 0.0001 dB with linear phase, 0.0004 dB with
+   intermediate phase, 0.0012 dB with minimum phase.
+
+What the numbers say:
+  - For comparison: 16-bit audio has its noise at -98 dB, 24-bit audio at
+    -146 dB.
+  - The quality setting is the precision the filters are designed for; each
+    step of 4 bits is about 24 dB.
+  - With the default (High), nothing the resampler adds rises above
+    -154 dB in any of these conversions: below what 24-bit audio can hold.
+  - With Ultra high, what the player does - a conversion up within a rate
+    family - stays below -203 dB with every phase. Between the rate
+    families and going down, linear phase stays at -200.8 dB or lower;
+    intermediate and minimum phase come to -188 and -198 dB there.
+  - Going up, the band of the original (20 Hz - 20 kHz) comes out exactly
+    as it went in: nothing is added there, down to the limit of what can be
+    measured.
+  - A level difference of 0.0012 dB is far below anything a DAC or a
+    listener could tell; it comes from the shorter filters of minimum
+    phase.
+
+Not covered here: the speed (see "bench" in AudioSim), how the phases
+differ in time (the ringing before and after a transient), and the dither
+and rounding to the device's word length that follow the resampler.

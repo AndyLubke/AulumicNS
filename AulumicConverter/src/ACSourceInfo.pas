@@ -9,7 +9,9 @@ unit ACSourceInfo;
   size and the names from their tags. Each file is opened once, on a thread
   of its own, so a long list or a drive that has to wake up never holds the
   window; the window asks the store what is known so far (Get) and sees by
-  Version when more has come in.
+  Version when more has come in. Once every file's information is read, the
+  same thread opens each file as a conversion does (ACConvert.ReadStreamFacts):
+  what the list needs to say which files will be converted as one stream.
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -17,7 +19,7 @@ unit ACSourceInfo;
 interface
 
 uses
-  Classes, SysUtils, SyncObjs;
+  Classes, SysUtils, SyncObjs, ACConvert;
 
 type
   TSourceInfo = record
@@ -27,6 +29,7 @@ type
     Channels: Integer;
     Kbps: Integer;            // MP3 and AAC
     Length: string;           // '4:32'
+    Seconds: Integer;         // the same in seconds (0: not known)
     Size: Int64;              // of the music file, in bytes
     Title, Artist, Album: string;
   end;
@@ -44,8 +47,14 @@ type
     FWake: TEvent;
     FVersion: Integer;
     FStopping: Boolean;
+    FFactKnown: TStringList;          // the paths whose facts were read, in small letters
+    FFacts: array of TStreamFacts;
+    FFactQueue: TStringList;
+    FFactsVersion: Integer;
     function NextPath(out APath: string): Boolean;
     procedure Store(const APath: string; const AInfo: TSourceInfo);
+    function NextFactPath(out APath: string): Boolean;
+    procedure StoreFacts(const APath: string; const AFacts: TStreamFacts);
   public
     constructor Create;
     destructor Destroy; override;
@@ -53,10 +62,16 @@ type
     procedure Want(const APath: string);
     { True when the file was read (AInfo.Readable says whether it could be) }
     function Get(const APath: string; out AInfo: TSourceInfo): Boolean;
+    { True when the file was opened as a conversion opens it }
+    function GetFacts(const APath: string; out AFacts: TStreamFacts): Boolean;
     { files that still wait to be read }
     function Pending: Integer;
+    { files that still wait to be opened for their facts }
+    function FactsPending: Integer;
     { rises with every file read }
     property Version: Integer read FVersion;
+    { rises with every file opened for its facts }
+    property FactsVersion: Integer read FFactsVersion;
   end;
 
 { what a file is, read now (the thread's work; also for tests) }
@@ -69,6 +84,10 @@ function RateText(const AInfo: TSourceInfo): string;
 function ChannelsText(AChannels: Integer): string;
 { '28.4 MB' }
 function SizeText(ASize: Int64): string;
+{ '4:32', '1:02:10' }
+function LengthText(ASeconds: Integer): string;
+{ the seconds of a text such as '4:32' or '1:02:10' (0: none) }
+function SecondsOf(const ALength: string): Integer;
 { everything on one line, for the file a click chose }
 function DetailsText(const AFormat: string; const AInfo: TSourceInfo): string;
 
@@ -100,6 +119,7 @@ begin
     Result.Channels := M.Channels;
     Result.Kbps := M.BitrateKbps;
     Result.Length := M.DurationStr;
+    Result.Seconds := SecondsOf(M.DurationStr);
     Result.Title := M.Title;
     Result.Artist := M.Artist;
     Result.Album := M.Album;
@@ -133,6 +153,30 @@ begin
   if IsDsd(AInfo) then Result := Format('DSD%d', [AInfo.Rate div DSD_BASE])
   else if AInfo.Rate mod 1000 = 0 then Result := Format('%d kHz', [AInfo.Rate div 1000])
   else Result := FormatFloat('0.0##', AInfo.Rate / 1000, DefaultFormatSettings) + ' kHz';
+end;
+
+function LengthText(ASeconds: Integer): string;
+begin
+  if ASeconds <= 0 then Exit('');
+  if ASeconds >= 3600 then
+    Result := Format('%d:%.2d:%.2d', [ASeconds div 3600, (ASeconds div 60) mod 60, ASeconds mod 60])
+  else
+    Result := Format('%d:%.2d', [ASeconds div 60, ASeconds mod 60]);
+end;
+
+function SecondsOf(const ALength: string): Integer;
+var
+  Parts: TStringArray;
+  I, V: Integer;
+begin
+  Result := 0;
+  Parts := Trim(ALength).Split([':']);
+  if (Length(Parts) < 2) or (Length(Parts) > 3) then Exit;
+  for I := 0 to High(Parts) do
+  begin
+    if not TryStrToInt(Parts[I], V) or (V < 0) then Exit(0);
+    Result := Result * 60 + V;
+  end;
 end;
 
 function ChannelsText(AChannels: Integer): string;
@@ -219,7 +263,9 @@ var
 begin
   while not Terminated do
   begin
+    { what the list shows of a file comes first }
     if FStore.NextPath(Path) then FStore.Store(Path, ReadSourceInfo(Path))
+    else if FStore.NextFactPath(Path) then FStore.StoreFacts(Path, ReadStreamFacts(Path))
     else FStore.FWake.WaitFor(500);
   end;
 end;
@@ -237,6 +283,10 @@ begin
   FAsked := TStringList.Create;
   FAsked.Sorted := True;
   FAsked.Duplicates := dupIgnore;
+  FFactKnown := TStringList.Create;
+  FFactKnown.Sorted := True;
+  FFactKnown.Duplicates := dupIgnore;
+  FFactQueue := TStringList.Create;
   FWake := TEvent.Create(nil, False, False, '');
 end;
 
@@ -251,6 +301,8 @@ begin
     FThread.Free;
   end;
   FWake.Free;
+  FFactQueue.Free;
+  FFactKnown.Free;
   FQueue.Free;
   FAsked.Free;
   FKnown.Free;
@@ -269,6 +321,7 @@ begin
     if FAsked.IndexOf(K) >= 0 then Exit;
     FAsked.Add(K);
     FQueue.Add(APath);
+    FFactQueue.Add(APath);
   finally
     FLock.Leave;
   end;
@@ -321,6 +374,60 @@ begin
     I := FKnown.IndexOf(UTF8LowerCase(APath));
     Result := I >= 0;
     if Result then AInfo := FInfos[PtrInt(FKnown.Objects[I])];
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TSourceInfoStore.NextFactPath(out APath: string): Boolean;
+begin
+  APath := '';
+  FLock.Enter;
+  try
+    Result := FFactQueue.Count > 0;
+    if Result then APath := FFactQueue[0];
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TSourceInfoStore.StoreFacts(const APath: string; const AFacts: TStreamFacts);
+var
+  I: Integer;
+begin
+  FLock.Enter;
+  try
+    I := FFactQueue.IndexOf(APath);
+    if I >= 0 then FFactQueue.Delete(I);
+    SetLength(FFacts, Length(FFacts) + 1);
+    FFacts[High(FFacts)] := AFacts;
+    FFactKnown.AddObject(UTF8LowerCase(APath), TObject(PtrInt(High(FFacts))));
+    Inc(FFactsVersion);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TSourceInfoStore.GetFacts(const APath: string; out AFacts: TStreamFacts): Boolean;
+var
+  I: Integer;
+begin
+  AFacts := Default(TStreamFacts);
+  FLock.Enter;
+  try
+    I := FFactKnown.IndexOf(UTF8LowerCase(APath));
+    Result := I >= 0;
+    if Result then AFacts := FFacts[PtrInt(FFactKnown.Objects[I])];
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TSourceInfoStore.FactsPending: Integer;
+begin
+  FLock.Enter;
+  try
+    Result := FFactQueue.Count;
   finally
     FLock.Leave;
   end;

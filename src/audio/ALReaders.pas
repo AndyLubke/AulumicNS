@@ -16,7 +16,7 @@ unit ALReaders;
 interface
 
 uses
-  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderAPE, ALReaderMP3, ALReaderAAC, ALReaderVorbis, ALReaderOpus, ALReaderFLAC, ALReaderDSF,
+  Classes, SysUtils, Math, ALReaderWAV, ALReaderAIFF, ALReaderALAC, ALReaderAPE, ALReaderMP3, ALReaderAAC, ALReaderVorbis, ALReaderOpus, ALReaderWma, ALReaderFLAC, ALReaderDSF,
   AuResample,      // the built-in resampler
   ALAudioTypes;
 
@@ -100,6 +100,25 @@ type
   TAlacSource = class(TAudioSource)
   private
     FReader: TAlacReader;
+    FDuration: Double;
+  public
+    constructor Create(const f: string);
+    destructor Destroy; override;
+    function GetSampleRate: cardinal; override;
+    function GetChannels: word; override;
+    function GetBitsPerSample: word; override;
+    function GetProgress: double; override;
+    function GetDuration: double; override;
+    function ReadData(B: Pointer; len: integer): integer; override;
+    procedure Seek(Percent: double); override;
+    function ChannelRoles: TChannelRoles; override;
+    function DamagedFrames: Integer;
+  end;
+
+  // WMA Lossless (.wma)
+  TWmaSource = class(TAudioSource)
+  private
+    FReader: TWmaReader;
     FDuration: Double;
   public
     constructor Create(const f: string);
@@ -833,14 +852,81 @@ begin
   if L <> nil then Exit(TAlacSource(L).DamagedFrames);
   L := ASource.FindLayer(TApeSource);
   if L <> nil then Exit(TApeSource(L).DamagedFrames);
+  L := ASource.FindLayer(TWmaSource);
+  if L <> nil then Exit(TWmaSource(L).DamagedFrames);
   L := ASource.FindLayer(TVorbisSource);
   if L <> nil then Exit(TVorbisSource(L).DamagedFrames);
   L := ASource.FindLayer(TOpusSource);
   if L <> nil then Result := TOpusSource(L).DamagedFrames;
 end;
 
-{ TApeSource }
+{ TWmaSource }
 
+constructor TWmaSource.Create(const f: string);
+begin
+  inherited Create;
+  FReader  := TWmaReader.Create(f);
+  FClipped := False;
+  if FReader.SampleRate > 0 then
+    FDuration := FReader.TotalFrames / FReader.SampleRate
+  else
+    FDuration := 0.0;
+end;
+
+destructor TWmaSource.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TWmaSource.GetSampleRate: cardinal;
+begin
+  Result := FReader.SampleRate;
+end;
+
+function TWmaSource.GetChannels: word;
+begin
+  Result := FReader.Channels;
+end;
+
+function TWmaSource.GetBitsPerSample: word;
+begin
+  Result := FReader.BitsPerSample;
+end;
+
+function TWmaSource.GetProgress: double;
+begin
+  Result := FReader.GetProgress;
+end;
+
+function TWmaSource.GetDuration: double;
+begin
+  Result := FDuration;
+end;
+
+function TWmaSource.ReadData(B: Pointer; len: integer): integer;
+begin
+  Result := FReader.ReadData(B, len);
+end;
+
+procedure TWmaSource.Seek(Percent: double);
+begin
+  FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
+end;
+
+{ The speakers the stream names for its channels; without them the count
+  decides }
+function TWmaSource.ChannelRoles: TChannelRoles;
+begin
+  Result := RolesOfChannelMask(FReader.ChannelMask, FReader.Channels);
+end;
+
+function TWmaSource.DamagedFrames: Integer;
+begin
+  Result := FReader.DamagedFrames;
+end;
+
+{ TApeSource }
 constructor TApeSource.Create(const f: string);
 var
   BytesPerSec: Int64;

@@ -175,7 +175,7 @@ begin
     Exit;
   end;
 
-  TimeStamp := FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now) + ' - ';
+  TimeStamp := FormatDateTime('yyyy-mm-dd hh":"nn":"ss"."zzz', Now) + ' - ';
 
   if IsError then
   begin
@@ -203,7 +203,7 @@ end;
 
 procedure WriteShutDownNote(const ANote: string);
 begin
-  WriteErrorLine(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now) + ' - NOTE: ' + Trim(ANote));
+  WriteErrorLine(FormatDateTime('yyyy-mm-dd hh":"nn":"ss"."zzz', Now) + ' - NOTE: ' + Trim(ANote));
 end;
 
 function LogShutdownException(const AContext: string; E: Exception = nil): string;

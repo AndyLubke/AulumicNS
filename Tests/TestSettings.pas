@@ -32,7 +32,7 @@ unit TestSettings;
 interface
 
 uses
-  Classes, SysUtils, IniFiles, Forms, fpcunit, testregistry, uSettingsManager, uTonePresets, uLibraryManager, AuForms,
+  Classes, SysUtils, IniFiles, Forms, fpcunit, testregistry, uSettingsManager, uTonePresets, uEqStore, uLibraryManager, AuForms,
   AuPrefs, TestHelpers;
 
 type
@@ -72,6 +72,7 @@ type
     procedure AFileOfAnEarlierVersionGetsItsBuildKeyFirst;
     procedure AChangeIsSavedOnceItHasSettled;
     procedure TheSilenceAtANewRateIsStoredAndChecked;
+    procedure TheSoundChoicesAreStoredAndChecked;
   end;
 
   { Scan now in Preferences > Library applies the folder list at once: a
@@ -747,6 +748,77 @@ begin
   try
     S.Load;
     AssertEquals('Read back after a restart', 1000, S.Data.Audio.StartSilenceMs);
+  finally
+    S.Free;
+  end;
+end;
+
+{ What plays through each output device: written as a section of its own,
+  read back after a restart, a choice taken out is gone from the file, and
+  lines that are no choice are passed over }
+procedure TTestSettingsStore.TheSoundChoicesAreStoredAndChecked;
+var
+  S: TAppSettings;
+  Ini: TMemIniFile;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('None without a file', 0, Length(S.Data.SoundChoices));
+    SetSoundChoice(S.Data.SoundChoices, SoundDeviceKey(0, '{0.0.0.00000000}.{8d5b}'), SOUND_EQ, 'HD 650');
+    SetSoundChoice(S.Data.SoundChoices, SoundDeviceKey(1, 'FiiO ASIO Driver'), SOUND_TONE, '');
+    SetSoundChoice(S.Data.SoundChoices, SoundDeviceKey(0, 'tv'), SOUND_OFF, '');
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  Ini := TMemIniFile.Create(F);
+  try
+    AssertEquals('2|HD 650|0|{0.0.0.00000000}.{8d5b}', Ini.ReadString('SoundChoices', 'Device1', ''));
+    AssertEquals('1||1|FiiO ASIO Driver', Ini.ReadString('SoundChoices', 'Device2', ''));
+    AssertEquals('0||0|tv', Ini.ReadString('SoundChoices', 'Device3', ''));
+  finally
+    Ini.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('Read back after a restart', 3, Length(S.Data.SoundChoices));
+    AssertEquals('HD 650', SoundChoiceFor(S.Data.SoundChoices, '0|{0.0.0.00000000}.{8d5b}', False).Profile);
+    AssertEquals(SOUND_EQ, SoundChoiceFor(S.Data.SoundChoices, '0|{0.0.0.00000000}.{8d5b}', False).Mode);
+    AssertEquals(SOUND_TONE, SoundChoiceFor(S.Data.SoundChoices, '1|FiiO ASIO Driver', False).Mode);
+    AssertEquals(SOUND_OFF, SoundChoiceFor(S.Data.SoundChoices, '0|tv', True).Mode);
+    { one fewer: its key leaves the file }
+    SetLength(S.Data.SoundChoices, 2);
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  Ini := TMemIniFile.Create(F);
+  try
+    AssertTrue(Ini.ValueExists('SoundChoices', 'Device2'));
+    AssertFalse('The choice that was taken out', Ini.ValueExists('SoundChoices', 'Device3'));
+    { a file changed by hand: nonsense, the same device twice, the equalizer without a profile }
+    Ini.WriteString('SoundChoices', 'Device1', 'nonsense');
+    Ini.WriteString('SoundChoices', 'Device2', '2||0|dac');
+    Ini.WriteString('SoundChoices', 'Device3', '1|x/y|0|dac');
+    Ini.WriteString('SoundChoices', 'Device4', '7|A|0|amp');
+    Ini.WriteString('SoundChoices', 'Device5', '2|Room|0|speakers');
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('The two that are choices', 2, Length(S.Data.SoundChoices));
+    AssertEquals('0|dac', S.Data.SoundChoices[0].Device);
+    AssertEquals('Of two for one device the later one', SOUND_TONE, S.Data.SoundChoices[0].Mode);
+    AssertEquals('Its name cleaned', 'x y', S.Data.SoundChoices[0].Profile);
+    AssertEquals('0|speakers', S.Data.SoundChoices[1].Device);
+    AssertEquals('Room', S.Data.SoundChoices[1].Profile);
   finally
     S.Free;
   end;

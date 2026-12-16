@@ -57,7 +57,7 @@ interface
 
 uses
   Classes, SysUtils, Windows, fpcunit, testregistry, ALAudioThread,
-  ALSourceFactory, ALAudioTypes, ALAudioOutput, TestMemoryOutput;
+  ALSourceFactory, ALAudioTypes, ALAudioOutput, TestMemoryOutput, AuParamEq;
 
 type
   { TPlaybackTestBase: what every playback test needs (not registered) }
@@ -71,6 +71,8 @@ type
     FHeadroom : Boolean;    // TPlayThreadConfig.AutoHeadroom of Play
     FTrackGain: Boolean;    // Play applies the ReplayGain track gain of the file
     FTrebleDB : Integer;    // the tone control's treble of Play, in 0.1 dB (0 = off)
+    FEqOn     : Boolean;    // the parametric equalizer of Play
+    FEqProfile: TEqProfile;
     FLeadMs   : Integer;    // TPlayThreadConfig.LeadSilenceMs of Play (0 = none)
     FLastOutKey: Int64;     // TPlayThreadConfig.LastOutKey of Play (0 = the device played nothing yet)
     procedure SetUp; override;
@@ -257,6 +259,8 @@ begin
   FHeadroom  := False;
   FTrackGain := False;
   FTrebleDB  := 0;
+  FEqOn      := False;
+  FEqProfile := EqFlatProfile;
   FLeadMs    := 0;
   FLastOutKey := 0;
 end;
@@ -289,6 +293,8 @@ begin
   C.LastOutKey   := FLastOutKey;
   C.AutoHeadroom := FHeadroom;
   C.ToneTrebleDB := FTrebleDB;
+  C.EqOn         := FEqOn;
+  C.EqProfile    := FEqProfile;
   if FTrackGain then
   begin
     C.ReplayGainMode  := 1;

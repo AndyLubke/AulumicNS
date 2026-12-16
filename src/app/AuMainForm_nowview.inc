@@ -199,6 +199,11 @@ end;
 function TMainForm.NowViewKey(var Key: Word; Shift: TShiftState): Boolean;
 begin
   Result := True;
+  if (Shift = [ssCtrl, ssShift]) and (Key = Ord('T')) then
+  begin
+    MnCompare(nil);
+    Exit;
+  end;
   if Shift = [ssCtrl] then
     case Key of
       Ord('M'): ToggleMute;

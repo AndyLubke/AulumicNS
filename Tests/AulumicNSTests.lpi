@@ -78,6 +78,26 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="TestParamEq.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestEqText.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestEqStore.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestToneWindow.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestNotation.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestImageLimit.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
@@ -389,6 +409,26 @@
         <Filename Value="TestOpusFile.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestOpusFile"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestAsf.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestAsf"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestWma.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestWma"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestWmaTags.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestWmaTags"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestWmaPlayback.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestWmaPlayback"/>
       </Unit>
       <Unit>
         <Filename Value="TestPlaylistFormat.pas"/>

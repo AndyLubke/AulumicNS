@@ -123,6 +123,16 @@ var
   AuFileExistsHook: TAuFileExistsHook = nil;
   AuDeleteFileHook: TAuDeleteFileHook = nil;
 
+type
+  // Told how many bytes a file being created has just taken
+  TAuWriteCounter = procedure(ABytes: Int64) of object;
+
+threadvar
+  // Set by a thread that wants to know how far its saves got: every file
+  // this thread then creates through AuOpenFile tells it each write. Other
+  // threads are not counted.
+  AuWriteCounter: TAuWriteCounter;
+
 // TFileStream.Create(LongPath(AFileName), AMode), unless a hook takes the name
 function AuOpenFile(const AFileName: string; AMode: Word): TStream;
 // FileExists(LongPath(AFileName)), unless a hook knows the name
@@ -157,10 +167,31 @@ end;
   so one with '/', '\.\' or '\..\' in it, or a relative one, is left alone.
   From 240 bytes on, so the temporary file next to a file (a longer name) and
   a folder (limit 248) are covered too. }
+type
+  { a new file that tells AuWriteCounter what it takes }
+  TAuCountedFileStream = class(TFileStream)
+  private
+    FCounter: TAuWriteCounter;
+  public
+    function Write(const Buffer; Count: Longint): Longint; override;
+  end;
+
+function TAuCountedFileStream.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := inherited Write(Buffer, Count);
+  if (Result > 0) and Assigned(FCounter) then FCounter(Result);
+end;
+
 function AuOpenFile(const AFileName: string; AMode: Word): TStream;
 begin
   if Assigned(AuOpenFileHook) and AuOpenFileHook(CueRealFile(AFileName), AMode, Result) then
     Exit;
+  if ((AMode and fmCreate) = fmCreate) and Assigned(AuWriteCounter) then
+  begin
+    Result := TAuCountedFileStream.Create(LongPath(AFileName), AMode);
+    TAuCountedFileStream(Result).FCounter := AuWriteCounter;
+    Exit;
+  end;
   Result := TFileStream.Create(LongPath(AFileName), AMode);
 end;
 

@@ -36,6 +36,9 @@ type
 
 implementation
 
+uses
+  uOSUtils;
+
 procedure TTestSourceInfo.SetUp;
 begin
   FDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'AulumicConverterTests-info-' +
@@ -97,25 +100,25 @@ var
 begin
   I := Default(TSourceInfo);
   AssertEquals('not read: nothing', '', BitsText(I));
-  AssertEquals('', RateText(I));
+  AssertEquals('', PointNotation(RateText(I)));
   I.Readable := True;
   I.Bits := 24;
   I.Rate := 96000;
   AssertEquals('24 bit', BitsText(I));
-  AssertEquals('96 kHz', RateText(I));
+  AssertEquals('96 kHz', PointNotation(RateText(I)));
   I.Rate := 44100;
-  AssertEquals('44.1 kHz', RateText(I));
+  AssertEquals('44.1 kHz', PointNotation(RateText(I)));
   I.Rate := 22050;
-  AssertEquals('22.05 kHz', RateText(I));
+  AssertEquals('22.05 kHz', PointNotation(RateText(I)));
   I.Rate := 352800;
-  AssertEquals('352.8 kHz', RateText(I));
+  AssertEquals('352.8 kHz', PointNotation(RateText(I)));
   { DSD: one bit, the rate as a multiple of 44.1 kHz }
   I.Bits := 1;
   I.Rate := 2822400;
   AssertEquals('1 bit', BitsText(I));
-  AssertEquals('DSD64', RateText(I));
+  AssertEquals('DSD64', PointNotation(RateText(I)));
   I.Rate := 22579200;
-  AssertEquals('DSD512', RateText(I));
+  AssertEquals('DSD512', PointNotation(RateText(I)));
   { a format without a bit depth: its bit rate }
   I.Bits := 0;
   I.Rate := 44100;
@@ -128,10 +131,10 @@ begin
   AssertEquals('5.1', ChannelsText(6));
   AssertEquals('3 channels', ChannelsText(3));
   AssertEquals('', ChannelsText(0));
-  AssertEquals('', SizeText(0));
-  AssertEquals('1 KB', SizeText(10));
-  AssertEquals('28.4 MB', SizeText(29779558));
-  AssertEquals('1.50 GB', SizeText(Int64(1610612736)));
+  AssertEquals('', PointNotation(SizeText(0)));
+  AssertEquals('1 KB', PointNotation(SizeText(10)));
+  AssertEquals('28.4 MB', PointNotation(SizeText(29779558)));
+  AssertEquals('1.50 GB', PointNotation(SizeText(Int64(1610612736))));
 end;
 
 procedure TTestSourceInfo.AFileIsReadAsItIs;
@@ -146,7 +149,7 @@ begin
   AssertEquals(2, I.Channels);
   AssertTrue('its size', I.Size > 96000 * 3 * 6);
   { then the names: a file without tags has its file name as its title }
-  AssertEquals('WAV, 24 bit, 96 kHz, Stereo, 0:03, 1.6 MB', Copy(DetailsText('WAV', I), 1, 41));
+  AssertEquals('WAV, 24 bit, 96 kHz, Stereo, 0:03, 1.6 MB', Copy(PointNotation(DetailsText('WAV', I)), 1, 41));
 end;
 
 procedure TTestSourceInfo.AFileThatIsNotThereSaysSo;

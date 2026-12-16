@@ -6,6 +6,91 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.32 (16 December 2026)
+-------------------------------------------------------------------------------
+
+General
+  - The About window now has a link to the website, aulumic.nl, beside the
+    one to the source code on GitHub. The same in Aulumic Converter.
+  - The right-click menus of the library, the album tiles and the playlist
+    now list their entries in the same order.
+  - While tags or ReplayGain values are saved, the status line now shows
+    which file is being saved, and a percentage when a large file takes a
+    while.
+  - In the ReplayGain scanner, long album and file names now take a second
+    line instead of being cut off.
+  - Fixed: a playlist rule on the resolution on PCs with a decimal comma.
+  - Fixed: the Log window's filter on PCs with another time notation.
+
+EQ
+  - The Tone Control window is now called EQ. It holds the 5-band EQ, the
+    tone control of before, and a new parametric EQ. Off, 5-band EQ or
+    Parametric EQ is chosen at the top of the window; only one of the two
+    works at a time.
+  - The parametric EQ has up to 20 filters for each channel (peak, low and
+    high shelf, low-pass, high-pass, notch) with a preamp, for both
+    channels together or each on its own.
+  - Profiles of Equalizer APO, AutoEq and Room EQ Wizard are imported from
+    their text files, through the profile menu or by dropping them on the
+    window. With left and right apart, a file can be imported for each
+    channel, for a room correction with a file for each speaker.
+    Profiles can be edited, exported, duplicated, renamed and deleted, and
+    an imported profile can be put back as it was.
+  - The choice between off, the 5-band EQ and a parametric EQ profile is
+    now remembered for each output device.
+  - An arrow next to the EQ button now switches between off, the 5-band EQ
+    and the profiles without opening the window (also a right-click on the
+    button, and Main menu > Playback > EQ); its hint says what plays.
+    Compare with off (Ctrl+Shift+T) switches the EQ off for a moment and
+    back.
+  - The bands of the 5-band EQ and the filters of the parametric EQ now
+    have numbered points on the curve that can be dragged. The mouse wheel
+    over a point changes its width, and a double-click puts it back to
+    0 dB.
+  - The automatic headroom keeps a boost of the parametric EQ from
+    clipping, as it does for the 5-band EQ, and the Signal Path shows the
+    parametric EQ.
+  - The remote control's Settings tab now chooses the EQ: off, the 5-band
+    EQ or one of the parametric EQ's profiles.
+
+File formats
+  - WMA Lossless files (.wma) are now played, with a decoder built into the
+    program: 16 and 24 bit, up to eight channels. They appear in the library
+    with their tags and covers, which Properties can edit, and the
+    ReplayGain scanner measures them. A Rescan (Ctrl+F5) adds the files that
+    are already in the library folders.
+  - Files with more than two channels (5.1, for example) are mixed to
+    stereo.
+  - Other kinds of .wma file (WMA, WMA Pro, WMA Voice) and copy-protected
+    files are refused with a message that says what the file holds.
+
+Aulumic Converter
+  - Now reads WMA Lossless files too.
+  - The format is now chosen from a list that says what kind of file each
+    one makes.
+  - The line at the bottom of the window now says what Start will make of
+    the files and where they go, and when new files will get "(2)" in
+    their names.
+  - The Folder column now shows the end of a long path, where the album's
+    folder is.
+  - The sample rate can now also be 705.6 or 768 kHz, as in Aulumic.
+  - Ultra high is now the standard resampler quality. It takes hardly
+    more time than High.
+  - The list now shows albums: a row with the album's name and the number
+    of tracks, with its tracks below it, and the progress of the whole
+    album while it is converted. Clicking the row selects the album's
+    tracks.
+  - The setting Files converted at the same time is now called Processor
+    cores, and the line at the bottom says on how many cores files are
+    being converted.
+  - When a file or album is made a second time to prevent clipping, the
+    list now shows "pass 2 of 2" and the line at the bottom says how
+    much lower it is made.
+  - Now takes Aulumic's look (light or dark, and the accent colour) when
+    Aulumic starts it, and has a button in its title bar that switches
+    between light and dark.
+
+
 Version 1.1.0.31 (13 December 2026)
 -------------------------------------------------------------------------------
 

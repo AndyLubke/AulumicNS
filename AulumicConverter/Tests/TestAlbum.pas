@@ -30,6 +30,8 @@ type
     FRising: Boolean;
     FCalls: Integer;
     FStopAt: Double;
+    FTracks: array of Double;     // what cgTrack said, in order
+    FAgain: array of Double;      // what cgAgain said, in order
     function Music(AFrames: Integer): TSamples;
     procedure WriteWav(const AName: string; const ASamples: TSamples; AFirst, AFrames: Integer;
       ARate: Integer = 44100);
@@ -58,6 +60,7 @@ type
     procedure AFailureFailsTheWholeStream;
     procedure CancellingLeavesNoFile;
     procedure TwoTracksWithOneTargetAreRefused;
+    procedure TheTracksOfAStreamAreToldOneAfterTheOther;
     procedure ProgressRunsFromStartToEnd;
     procedure AnAlbumBecomesDsdAsOneStream;
     procedure ADsdAlbumBecomesPcmAsOneStream;
@@ -104,6 +107,7 @@ begin
   ForgetCueSheets;
   FOpt := DefaultConvertOptions;
   FRes := nil;
+  FAgain := nil;
   FLast := -1;
   FRising := True;
   FCalls := 0;
@@ -248,12 +252,52 @@ end;
 function TTestAlbum.Watch(AStage: TConvertStage; AFraction: Double): Boolean;
 begin
   Inc(FCalls);
+  if AStage = cgAgain then
+  begin
+    SetLength(FAgain, Length(FAgain) + 1);
+    FAgain[High(FAgain)] := AFraction;
+    Exit(True);
+  end;
+  if AStage = cgTrack then
+  begin
+    SetLength(FTracks, Length(FTracks) + 1);
+    FTracks[High(FTracks)] := AFraction;
+  end;
   if AStage = cgConvert then
   begin
     if AFraction < FLast - 1e-9 then FRising := False;
     FLast := AFraction;
   end;
   Result := not ((AStage = cgConvert) and (AFraction >= FStopAt));
+end;
+
+{ An album as one stream is written one track after the other, and the
+  conversion says which and how far (the job shows the tracks that way) }
+procedure TTestAlbum.TheTracksOfAStreamAreToldOneAfterTheOther;
+var
+  I: Integer;
+  Seen: array[0..2] of Boolean;
+begin
+  WritePieces(Music(132300), LENGTHS);
+  FOpt.SampleRate := 96000;
+  FOpt.PreventClipping := False;
+  FTracks := nil;
+  AssertEquals('three files', 3, Album(['t1.wav', 't2.wav', 't3.wav'], '.wav'));
+  AssertTrue('one stream', FRes[0].Joined);
+  AssertTrue('told', Length(FTracks) > 3);
+  Seen[0] := False;
+  Seen[1] := False;
+  Seen[2] := False;
+  for I := 0 to High(FTracks) do
+  begin
+    AssertTrue(Format('a track of the call: %.3f', [FTracks[I]]), (FTracks[I] >= 0) and (FTracks[I] < 3));
+    if I > 0 then
+      AssertTrue(Format('never back: %.3f after %.3f', [FTracks[I], FTracks[I - 1]]), FTracks[I] >= FTracks[I - 1]);
+    Seen[Trunc(FTracks[I])] := True;
+  end;
+  AssertTrue('the first track', Seen[0]);
+  AssertTrue('the second track', Seen[1]);
+  AssertTrue('the last track', Seen[2]);
 end;
 
 { files in the folder of the test, the sub folder left out }
@@ -508,8 +552,11 @@ begin
   B := Decode('o2.wav');
   Free_ := Top(B, Length(B) div 2);
 
+  AssertEquals('nothing made again without the setting', 0, Length(FAgain));
   FOpt.PreventClipping := True;
   AssertEquals(2, Album(['t1.wav', 't2.wav'], '.wav'));
+  AssertEquals('the second time was told once', 1, Length(FAgain));
+  AssertEquals('with the level it is lowered by', FRes[0].LoweredDB, FAgain[0], 1e-9);
   for I := 0 to 1 do
   begin
     AssertEquals('no sample cut off', 0, FRes[I].ClippedSamples);

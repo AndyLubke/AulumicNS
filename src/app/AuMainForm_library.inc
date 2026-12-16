@@ -435,6 +435,8 @@ begin
   { the menu runs its item after the popup is gone: kept in FCtxMenu }
   FCtxMenu.Free;
   FCtxMenu := TAuMenu.Create;
+  { the groups in the order of the tiles' and the playlist's menus: play,
+    the files, what changes something, the view, Properties last }
   It := FCtxMenu.Add('Play', @MnLibPlay, icPlay, 'Enter');
   It.Enabled := (Node <> nil) and not IsRoot;
   It := FCtxMenu.Add('Add to current playlist', @MnLibAdd, icPlus);
@@ -443,6 +445,36 @@ begin
   It.Enabled := (Node <> nil) and not IsRoot and not FPl.ReadOnly;
   if (Node <> nil) and not IsRoot and (FPlaylists <> nil) then
     AddToPlaylistMenu(FCtxMenu.AddSub('Add to playlist', icPlaylist), @MnLibAddTo);
+  FCtxMenu.AddSeparator;
+  { no disk access here: only whether the drive / share is there }
+  It := FCtxMenu.Add('Open folder...', @MnLibOpenFolder, icFolder);
+  It.Enabled := (Node <> nil) and OneNode and (Node.Path <> '') and
+    FLibrary.IsRootAvailable(Node.Path);
+  { what works on the selection as a whole }
+  Sub := FCtxMenu.AddSub('Tools', icSliders);
+  It := Sub.Add('Calculate ReplayGain...', @MnLibReplayGain, icWave);
+  It.Enabled := (Node <> nil) and not IsRoot;
+  It := Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);
+  It.Enabled := Node <> nil;
+  if ConverterAvailable then
+  begin
+    It := Sub.Add('Convert to another format...', @MnLibConvert, icExport);
+    It.Enabled := (Node <> nil) and not IsRoot;
+  end;
+  FCtxMenu.AddSeparator;
+  if (Node <> nil) and FLib.IsVirtualLink(Node) then
+  begin
+    It := FCtxMenu.Add('Edit Virtual Folder...', @MnVirtualFolder, icLink);
+    It.Enabled := OneNode;
+    It := FCtxMenu.Add('Remove Virtual Folder...', @MnRemoveVirtualFolder, icTrash);
+    It.Enabled := OneNode;
+  end
+  else
+  begin
+    It := FCtxMenu.Add('Create Virtual Folder...', @MnVirtualFolder, icLink);
+    It.Enabled := (Node <> nil) and OneNode and (FLib.NodeType(Node) = lntFolder) and
+      (not IsRoot) and not FLib.IsInsideVirtualLink(Node);
+  end;
   FCtxMenu.AddSeparator;
   if (Node <> nil) and Node.Expanded then
     It := FCtxMenu.Add(LBL_COLLAPSE_NODE, @MnLibToggle, icTriDown)
@@ -463,37 +495,7 @@ begin
   Sub.Add(NODE_ALBUMS, @MnLibShowGroup, icAlbum, '', 2).Checked := AppSettings.Data.ShowLibAlbum;
   Sub.Add(NODE_GENRES, @MnLibShowGroup, icGenre, '', 3).Checked := AppSettings.Data.ShowLibGenre;
   AddSizeLine(FCtxMenu, False);
-  FCtxMenu.AddSeparator;
-  if (Node <> nil) and FLib.IsVirtualLink(Node) then
-  begin
-    It := FCtxMenu.Add('Edit Virtual Folder...', @MnVirtualFolder, icLink);
-    It.Enabled := OneNode;
-    It := FCtxMenu.Add('Remove Virtual Folder...', @MnRemoveVirtualFolder, icTrash);
-    It.Enabled := OneNode;
-  end
-  else
-  begin
-    It := FCtxMenu.Add('Create Virtual Folder...', @MnVirtualFolder, icLink);
-    It.Enabled := (Node <> nil) and OneNode and (FLib.NodeType(Node) = lntFolder) and
-      (not IsRoot) and not FLib.IsInsideVirtualLink(Node);
-  end;
-  FCtxMenu.AddSeparator;
   FCtxMenu.Add('Refresh', @MnRefresh, icRefresh, 'F5');
-  { no disk access here: only whether the drive / share is there }
-  It := FCtxMenu.Add('Open folder...', @MnLibOpenFolder, icFolder);
-  It.Enabled := (Node <> nil) and OneNode and (Node.Path <> '') and
-    FLibrary.IsRootAvailable(Node.Path);
-  { what works on the selection as a whole }
-  Sub := FCtxMenu.AddSub('Tools', icSliders);
-  It := Sub.Add('Calculate ReplayGain...', @MnLibReplayGain, icWave);
-  It.Enabled := (Node <> nil) and not IsRoot;
-  It := Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);
-  It.Enabled := Node <> nil;
-  if ConverterAvailable then
-  begin
-    It := Sub.Add('Convert to another format...', @MnLibConvert, icExport);
-    It.Enabled := (Node <> nil) and not IsRoot;
-  end;
   FCtxMenu.AddSeparator;
   It := FCtxMenu.Add('Properties...', @MnLibProperties, icTag, 'Alt+Enter');
   It.Enabled := Node <> nil;
@@ -535,11 +537,11 @@ begin
   if FPlaylists <> nil then
     AddToPlaylistMenu(FCtxMenu.AddSub('Add to playlist', icPlaylist), @MnLibAddTo);
   FCtxMenu.AddSeparator;
-  It := FCtxMenu.Add('Show in tree', @MnTileShowInTree, icList);
-  It.Enabled := OneTile;
   { no disk access here: only whether the drive / share is there }
   It := FCtxMenu.Add('Open folder...', @MnTileOpenFolder, icFolder);
   It.Enabled := OneTile and (FLibrary <> nil) and FLibrary.IsRootAvailable(FLib.TileFolder(Index));
+  It := FCtxMenu.Add('Show in tree', @MnTileShowInTree, icList);
+  It.Enabled := OneTile;
   Sub := FCtxMenu.AddSub('Tools', icSliders);
   Sub.Add('Calculate ReplayGain...', @MnLibReplayGain, icWave);
   Sub.Add('Check tag consistency...', @MnCheckTags, icDocument);

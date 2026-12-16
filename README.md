@@ -6,13 +6,13 @@
 
 ![The main window of Aulumic](help/shots/02-dark-playing.png)
 
-Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, Monkey's Audio, MP3, AAC, Vorbis, Opus), the resampler, the loudness meter and the whole user interface are part of the program.
+Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It needs no installation and no extra DLLs: the decoders (FLAC, Apple Lossless, Monkey's Audio, WMA Lossless, MP3, AAC, Vorbis, Opus), the resampler, the loudness meter and the whole user interface are part of the program.
 
 ## What it does
 
 **Playback**
 - WASAPI exclusive mode and ASIO, with a badge and a Signal Path window that show whether the output is bit-perfect, and every stage between the file and the DAC when it isn't.
-- Lossless: FLAC (.flac), WAV (.wav), AIFF (.aiff, .aif, .aifc), Apple Lossless (ALAC, .m4a) and Monkey's Audio (APE, .ape), and DSD in DSF (.dsf) and DFF (.dff) files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
+- Lossless: FLAC (.flac), WAV (.wav), AIFF (.aiff, .aif, .aifc), Apple Lossless (ALAC, .m4a), Monkey's Audio (APE, .ape) and WMA Lossless (.wma), and DSD in DSF (.dsf) and DFF (.dff) files. DSD goes out as native DSD over ASIO, as DoP, or converted to PCM.
 - Lossy: MP3 (.mp3), AAC (plain AAC, in .m4a and .aac files), Ogg Vorbis (.ogg, .oga) and Opus (.opus, and inside .ogg files).
 - Lossless, Ogg Vorbis and Opus files with more than two channels (5.1, for example) play as a stereo mix.
 - Cue files (.cue): an album stored as one file plays as its tracks, and never shows twice. The cue sheet may also be a tag inside a FLAC or APE file. Cue files of older rips in Cyrillic, Japanese, Chinese, Korean or other code pages are recognized.
@@ -22,7 +22,7 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - A full screen view and a mini player.
 - A remote control for a phone, tablet or another computer on the home network, in its web browser: what plays, the queue, the library, the playlists and some settings, also several items or a whole list at once. No app to install; off until it is switched on in Preferences > Network.
 - ReplayGain (EBU R128) with a built-in scanner, and automatic headroom against clipping.
-- A five-band tone control that shows its curve.
+- An EQ in two kinds: a 5-band EQ, and a parametric EQ with up to 20 filters a channel that imports Equalizer APO, AutoEq and Room EQ Wizard profiles. Both show their curve, with points to drag.
 
 **Library and playlists**
 - A library of your music folders with a tree (folders, artists, composers, albums, genres), search and virtual folders. Local folders are watched for changes.
@@ -32,7 +32,7 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 - A tag editor, a check of the tags for things that don't agree, a cover viewer, a booklet viewer for PDF booklets and artist information.
 
 **Converter**
-- Aulumic Converter, a second program in the same download, converts music files into FLAC, WAV, AIFF, DSF or APE (Monkey's Audio). FLAC and APE compress without losing anything: a converted file plays back every sample of the original, bit for bit, at every compression level. It reads everything Aulumic plays: FLAC, WAV, AIFF, Apple Lossless, AAC, MP3, Ogg Vorbis, Opus, Monkey's Audio and DSD (DSF and DFF). It can change the sample rate or bit depth, convert PCM to DSD and back, and copies the tags and covers along. Your original files are never touched. It starts from Aulumic's menus, or on its own.
+- Aulumic Converter, a second program in the same download, converts music files into FLAC, WAV, AIFF, DSF or APE (Monkey's Audio). FLAC and APE compress without losing anything: a converted file plays back every sample of the original, bit for bit, at every compression level. It reads everything Aulumic plays: FLAC, WAV, AIFF, Apple Lossless, AAC, MP3, Ogg Vorbis, Opus, Monkey's Audio, WMA Lossless and DSD (DSF and DFF). It can change the sample rate or bit depth, convert PCM to DSD and back, and copies the tags and covers along. Your original files are never touched. It starts from Aulumic's menus, or on its own.
 
 **Look and feel**
 - Dark and light theme (or follow Windows), six accent colours, touch scrolling.
@@ -44,10 +44,10 @@ Aulumic is one program file, `AulumicNS.exe` (NS stands for Native Sound). It ne
 
 Bit-perfect playback is the default, and the program shows when it isn't: the Signal path badge is green with a tick when the output is bit-perfect and amber with a dot when it is processed, and the Signal Path lists every stage that touches the audio.
 
-- **Lossless means identical:** The built-in lossless decoders are tested to give exactly the samples that were stored. Apple Lossless, Monkey's Audio and AIFF files are checked against the same audio as FLAC or WAV, bit for bit.
+- **Lossless means identical:** The built-in lossless decoders are tested to give exactly the samples that were stored. Apple Lossless, Monkey's Audio, WMA Lossless and AIFF files are checked against the same audio as FLAC or WAV, bit for bit.
 - **Lossy files, played as they are:** An MP3, AAC, Vorbis or Opus file is decoded to 24 bit, and what the decoder gives reaches the DAC unchanged; the Signal Path names such a file as a lossy source. Against the decoders of ffmpeg, the MP3 and AAC decoders agree to -114 dB or better and the Vorbis decoder to the last of 24 bits; the Opus decoder passes the official test files of the format.
-- **One calculation, one rounding:** Whatever changes the audio (volume, ReplayGain, tone control, resampler) is calculated in 64-bit floating point and rounded once, at the very end, with dither. A 16-bit file is never rounded back to 16 bits on the way.
-- **The resampler:** Own code, with a choice of linear, intermediate and minimum phase. Measured with test tones, what it adds stays below -150 dB at 24-bit precision and below -200 dB at the highest setting. Against libsoxr, a widely used resampler, the output agrees to within 0.001 dB in level.
+- **One calculation, one rounding:** Whatever changes the audio (volume, ReplayGain, EQ, resampler) is calculated in 64-bit floating point and rounded once, at the very end, with dither. A 16-bit file is never rounded back to 16 bits on the way.
+- **The resampler:** Own code, with a choice of linear, intermediate and minimum phase. Measured with test tones, what it adds stays below -154 dB with the default quality, and below -203 dB with the highest when the player converts up within a rate family (44.1 kHz to 88.2 kHz and higher, 48 kHz to 96 kHz and higher). Going up, the band from 20 Hz to 20 kHz comes out exactly as it went in. How it was measured, and every number for every conversion, phase and quality: [Resampler_Measurements.txt](Resampler_Measurements.txt). Against libsoxr, a widely used resampler, the output agrees to within 0.001 dB in level.
 - **DSD:** Sent to the DAC unchanged, as native DSD or DoP. Converted to PCM only on request.
 - **PCM to DSD, with the numbers:** An option, not a promise of better sound: it adds no detail and is never bit-perfect. What the converter adds between 20 Hz and 20 kHz is measured: noise at -118 dB for DSD64, -168 dB for DSD128 and below -200 dB from DSD256 on (16-bit audio: -98 dB, 24-bit: -146 dB), with no harmonics and no idle tones above it. How it was measured, and every number: [PcmToDsd_Measurements.txt](PcmToDsd_Measurements.txt).
 - **No clipping:** With automatic headroom, an album whose peaks would not fit after resampling is lowered by exactly what it needs. Nothing is clipped and nothing is limited.
@@ -56,14 +56,15 @@ Bit-perfect playback is the default, and the program shows when it isn't: the Si
 
 Aulumic does one thing: it plays your own music files, unchanged, on Windows. Some things are left out on purpose, others follow from how the program is built.
 
-- **Other lossy formats (HE-AAC, WMA):** not played; MP3, plain AAC, Ogg Vorbis and Opus are. Aulumic uses no external DLLs, so every format needs its own decoder inside the program. An HE-AAC file is refused with a message.
-- **Other lossless formats (WavPack, WMA Lossless):** not at present. APE files made before Monkey's Audio 3.99, with 32 bits or with more than two channels are refused with a message.
+- **Other lossy formats (HE-AAC, WMA):** not played; MP3, plain AAC, Ogg Vorbis and Opus are. Aulumic uses no external DLLs, so every format needs its own decoder inside the program. An HE-AAC or WMA file is refused with a message.
+- **Other lossless formats (WavPack):** not at present. APE files made before Monkey's Audio 3.99, with 32 bits or with more than two channels are refused with a message.
 - **SACD ISO images:** not played. DSD plays from DSF and DFF files.
 - **Streaming services (Qobuz, Tidal, Spotify) and internet radio:** no. The services only open their catalogues to programs with a contract, and Aulumic plays files, not streams.
 - **Network playback (UPnP / DLNA):** no. The music has to be in folders the PC can reach; a network share or NAS is fine. A phone or tablet can control Aulumic in its browser, but the sound always comes from the PC.
 - **Remote control from outside the home:** no. The remote control works on the home network only, over plain http.
 - **Multichannel output:** no. Lossless, Ogg Vorbis and Opus files with more than two channels play as a stereo mix; an AAC file with more than two channels is not played.
 - **Shared mode and plugins:** Aulumic takes the audio device exclusively, which is what makes bit-perfect playback possible, so other programs are silent on that device while it plays. There are no VST plugins and no room correction.
+- **Convolution (FIR) room correction:** no. The parametric EQ has up to 20 filters a channel; impulse response files are not read.
 - **Converting to MP3, AAC or other lossy formats:** no. Aulumic Converter writes FLAC, WAV, AIFF, DSF and APE.
 - **Linux and macOS:** Windows 10 and 11 only. The output and the whole user interface are built on Windows itself.
 
@@ -157,4 +158,5 @@ Parts by others, and their licences, are listed in [THIRD-PARTY-NOTICES.md](THIR
 - **The Monkey's Audio decoder** and the converter's APE encoder follow the Monkey's Audio SDK by Matthew T. Ashland (BSD licence).
 - **The Vorbis decoder** follows the Vorbis specification, with stb_vorbis by Sean Barrett (public domain) and libvorbis of the Xiph.Org Foundation (BSD licence) as references.
 - **The Opus decoder** follows libopus (BSD licence, Xiph.Org and others) and RFC 6716.
+- **The WMA Lossless decoder** and the reader of .wma files follow FFmpeg (GNU Lesser General Public License, version 2.1 or later; used under the GPL, version 3).
 - **ASIO** is a trademark and software of Steinberg Media Technologies GmbH.

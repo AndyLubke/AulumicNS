@@ -50,7 +50,7 @@ implementation
 
 uses
   Math, AuDecoder, AuDecFlac, AuAudioTypes, ALMetadata, AuDemoLibrary, uMetaUtils, uAudioUtils, AuSignalPath,
-  uSettingsManager, TestHelpers;
+  uSettingsManager, uOSUtils, TestHelpers;
 
 procedure TTestDemoLibrary.SetUp;
 begin
@@ -364,11 +364,11 @@ begin
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', 'USB DAC', False);
     AssertTrue('The downmix is shown', FindStage(P, 'Downmix', St));
     AssertTrue('As a change of the signal', St.State = stModified);
-    AssertEquals('5.1 to stereo', Copy(St.Detail, 1, 13));
-    AssertTrue('With the level it is lowered by', Pos('so it cannot clip', St.Detail) > 0);
+    AssertEquals('5.1 to stereo', Copy(PointNotation(St.Detail), 1, 13));
+    AssertTrue('With the level it is lowered by', Pos('so it cannot clip', PointNotation(St.Detail)) > 0);
     AssertTrue(FindStage(P, 'Source file', St));
-    AssertTrue('The file as it is: its bits', Pos('24 bit', St.Detail) > 0);
-    AssertTrue('and its channels', Pos('5.1 (6 channels)', St.Detail) > 0);
+    AssertTrue('The file as it is: its bits', Pos('24 bit', PointNotation(St.Detail)) > 0);
+    AssertTrue('and its channels', Pos('5.1 (6 channels)', PointNotation(St.Detail)) > 0);
     Inf.DownmixDB := 0.0;
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', 'USB DAC', False);
     AssertTrue(FindStage(P, 'Downmix', St));
@@ -407,9 +407,10 @@ begin
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', '', False);
     AssertTrue('processed', P.SummaryState = stModified);
     AssertTrue('volume', FindStage(P, 'Volume', St) and (St.State = stModified));
-    AssertTrue('-12 dB at 50 %', Pos('-12.0 dB', St.Detail) > 0);
+    { (what is shown follows the PC's notation: -12,0 on a PC with a comma) }
+    AssertTrue('-12 dB at 50 %', Pos('-12.0 dB', PointNotation(St.Detail)) > 0);
     AssertTrue('resampler', FindStage(P, 'Resampler', St) and (St.State = stModified));
-    AssertTrue('rates', Pos('44.1 -> 88.2 kHz', St.Detail) > 0);
+    AssertTrue('rates', Pos('44.1 -> 88.2 kHz', PointNotation(St.Detail)) > 0);
     AssertTrue('dither', FindStage(P, 'Dither', St) and (Pos('24 bit', St.Detail) > 0));
   finally
     P.Free;
@@ -464,7 +465,7 @@ begin
     AppSettings.Data.Audio.ReplayGainMode := 0;
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', '', False);
     AssertTrue('preamp stage', FindStage(P, 'Headroom', St) and (St.State = stModified));
-    AssertTrue('-3 dB', Pos('-3.00 dB', St.Detail) > 0);
+    AssertTrue('-3 dB', Pos('-3.00 dB', PointNotation(St.Detail)) > 0);
     AssertTrue('ReplayGain off', FindStage(P, 'ReplayGain', St) and (St.Detail = 'Off'));
     AssertTrue('dithered', FindStage(P, 'Dither', St));
     { ReplayGain -6 dB plus the preamp: the factor is -9 dB }
@@ -472,8 +473,8 @@ begin
     Inf.RGFactor := Power(10, -9 / 20);
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', '', False);
     AssertTrue('ReplayGain stage', FindStage(P, 'ReplayGain', St));
-    AssertTrue('its own -6 dB: ' + St.Detail, Pos('-6.00 dB', St.Detail) > 0);
-    AssertTrue('preamp still -3 dB', FindStage(P, 'Headroom', St) and (Pos('-3.00 dB', St.Detail) > 0));
+    AssertTrue('its own -6 dB: ' + St.Detail, Pos('-6.00 dB', PointNotation(St.Detail)) > 0);
+    AssertTrue('preamp still -3 dB', FindStage(P, 'Headroom', St) and (Pos('-3.00 dB', PointNotation(St.Detail)) > 0));
     { no preamp: no stage }
     Inf.PreampDB := 0;
     Inf.RGFactor := 1;
@@ -485,7 +486,7 @@ begin
     Inf.HeadroomDB := -0.8;
     BuildSignalPath(P, Inf, M, 'C:\Music\a.flac', '', False);
     AssertTrue('automatic headroom stage', FindStage(P, 'Headroom', St) and (St.State = stModified));
-    AssertTrue('-0.8 dB, automatic: ' + St.Detail, (Pos('-0.80 dB', St.Detail) > 0) and (Pos('automatic', St.Detail) > 0));
+    AssertTrue('-0.8 dB, automatic: ' + St.Detail, (Pos('-0.80 dB', PointNotation(St.Detail)) > 0) and (Pos('automatic', St.Detail) > 0));
     Inf.HeadroomDB := 0;
     Inf.Resampled := False;
     Inf.DsdToPcm := False;

@@ -98,6 +98,8 @@ var
 const
   SCAN_W = 560;
   SCAN_H = 330;
+  { the album and the file name: room for two lines }
+  LABEL_2_LINES = 44;
   RES_W = 960;
   RES_H = 560;
 
@@ -272,6 +274,14 @@ begin
   begin
     F.FAlbum.Caption := Albums[0];
     F.FTrack.Caption := '03 - The end of calm.flac';
+    {$IFDEF DEBUG}
+    { --shot-rg-long: names too long for one line }
+    if Application.HasOption('shot-rg-long') then
+    begin
+      F.FAlbum.Caption := 'Silence, Noise and Calm: The Complete Recordings of the Northern Lights Sessions, Remastered';
+      F.FTrack.Caption := '03 - The end of calm, a long piece for a late night with the windows open and the city quiet below.flac';
+    end;
+    {$ENDIF}
     F.FStats.Caption := SafeFormat(FMT_STATUS_RG_ANALYZING, [1, 2, 3, 8]);
     F.FBarAlbum.Position := 0.5;
     F.FBarTrack.Position := 0.62;
@@ -314,11 +324,17 @@ begin
   FInfo.WordWrap := True;
   FInfo.VAlign := 0;
   FInfo.Height := S(56);
-  FAlbum := AddLabel(Self, STATUS_RG_INITIALIZING, 24, 84, SCAN_W - 48, False);
+  { a long album or file name takes a second line; one line sits right
+    above its bar, so the bars never move }
+  FAlbum := AddLabel(Self, STATUS_RG_INITIALIZING, 24, 0, SCAN_W - 48, False);
   FAlbum.Bold := True;
+  FAlbum.WordWrap := True;
+  FAlbum.VAlign := 2;
   FBarAlbum := TAuProgress.Create(Self);
   FBarAlbum.Parent := Body;
-  FTrack := AddLabel(Self, '', 24, 140, SCAN_W - 48, False);
+  FTrack := AddLabel(Self, '', 24, 0, SCAN_W - 48, False);
+  FTrack.WordWrap := True;
+  FTrack.VAlign := 2;
   FBarTrack := TAuProgress.Create(Self);
   FBarTrack.Parent := Body;
   FStats := AddLabel(Self, '', 24, 196, SCAN_W - 48);
@@ -417,11 +433,11 @@ begin
   else
   begin
     FInfo.Width := W - S(48);
-    FAlbum.Width := W - S(48);
-    FTrack.Width := W - S(48);
-    FStats.Width := W - S(48);
-    FBarAlbum.SetBounds(S(24), S(112), W - S(48), S(6));
-    FBarTrack.SetBounds(S(24), S(168), W - S(48), S(6));
+    FAlbum.SetBounds(S(24), S(78), W - S(48), S(LABEL_2_LINES));
+    FBarAlbum.SetBounds(S(24), S(126), W - S(48), S(6));
+    FTrack.SetBounds(S(24), S(146), W - S(48), S(LABEL_2_LINES));
+    FBarTrack.SetBounds(S(24), S(194), W - S(48), S(6));
+    FStats.SetBounds(S(24), S(212), W - S(48), FStats.Height);
     FBtnStop.SetBounds(W - S(24) - S(110), BY, S(110), S(34));
     FBtnHide.SetBounds(FBtnStop.Left - S(10) - S(110), BY, S(110), S(34));
   end;

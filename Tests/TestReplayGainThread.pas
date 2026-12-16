@@ -69,12 +69,13 @@ type
     procedure AMonkeysAudioFileIsMeasuredAsItsSamples;
     procedure AVorbisFileIsMeasuredAsItsSamples;
     procedure AnOpusFileIsMeasuredAsItsSamples;
+    procedure AWmaFileIsMeasuredAsItsSamples;
   end;
 
 implementation
 
 uses
-  Math, base64, uAppConsts, ALReaderAPE, ALReaderVorbis, ALReaderOpus, TestHelpers;
+  Math, base64, uAppConsts, ALReaderAPE, ALReaderVorbis, ALReaderOpus, ALReaderWma, TestHelpers, TestWma;
 
 {$I ApeFixtures.inc}
 {$I VorbisFixtures.inc}
@@ -783,6 +784,62 @@ begin
     end;
   end;
 end;
+{ A WMA Lossless file gets the values of a WAV file with its samples; one
+  with six channels those of the stereo mix }
+procedure TTestReplayGainThread.AWmaFileIsMeasuredAsItsSamples;
+var
+  Groups: TRGAlbumGroups;
+  A, W: PRGScanResult;
+
+  procedure PutPair(const AName: string; AWhich: Char);
+  var
+    Pcm: TBytes;
+    R: TWmaReader;
+    N, Total, Frames: Integer;
+  begin
+    WriteFileBytes(FDir + AName + '.wma', WmaFixtureNamed(AWhich, Frames));
+    Pcm := nil;
+    R := TWmaReader.Create(FDir + AName + '.wma');
+    try
+      SetLength(Pcm, R.TotalFrames * R.Channels * (R.BitsPerSample div 8));
+      Total := 0;
+      while Total < Length(Pcm) do
+      begin
+        N := R.ReadData(@Pcm[Total], Length(Pcm) - Total);
+        if N <= 0 then Break;
+        Inc(Total, N);
+      end;
+      AssertEquals(Length(Pcm), Total);
+      WriteWavData(FDir + AName + '.wav', R.SampleRate, R.BitsPerSample, R.Channels, Pcm);
+    finally
+      R.Free;
+    end;
+  end;
+
+begin
+  FLooseTracks := True;
+  ForceDirectories(FDir + 'Wma');
+  PutPair('Wma\01 - Two', 'A');
+  PutPair('Wma\02 - Six', 'C');
+  Groups := TRGAlbumGroups.Create;
+  Groups.Add(Group(['Wma\01 - Two.wma', 'Wma\01 - Two.wav', 'Wma\02 - Six.wma', 'Wma\02 - Six.wav']));
+  RunScan(Groups);
+  AssertEquals('Four results', 4, FResults.Count);
+  A := FindResult('01 - Two.wma');
+  W := FindResult('01 - Two.wav');
+  AssertTrue('The WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The WMA file is measured', A^.Status = rsTrackOnly);
+  AssertTrue('A gain that says something: ' + FloatToStr(W^.TrackGain), Abs(W^.TrackGain) > 0.5);
+  AssertEquals('The same gain', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak', W^.TrackPeak, A^.TrackPeak, 1e-12);
+  A := FindResult('02 - Six.wma');
+  W := FindResult('02 - Six.wav');
+  AssertTrue('The six-channel WAV file is measured', W^.Status = rsTrackOnly);
+  AssertTrue('The six-channel WMA file is measured', A^.Status = rsTrackOnly);
+  AssertEquals('The same gain of the mix', W^.TrackGain, A^.TrackGain, 1e-9);
+  AssertEquals('The same peak of the mix', W^.TrackPeak, A^.TrackPeak, 1e-12);
+end;
+
 initialization
   RegisterTest(TTestReplayGainThread);
 

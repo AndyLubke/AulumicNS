@@ -36,9 +36,9 @@ uses
   TestDriveWake, TestCrashTracer, TestResampler, TestLibraryLogic, TestLibraryDatabase,
   TestLibraryScanner, TestPlaylistRows, TestAutoPlaylist, TestPlaylistImport,
   TestPlaylistStore, TestReplayGainScan, TestReplayGainThread, TestMetadataCustodian, TestDemoLibrary,
-  TestOutputRing, TestDsdToPcm, TestHangWatch, TestVolumePopup, TestLongPaths, TestToneControl, TestPlaylistPane, TestLibraryTiles,
+  TestOutputRing, TestDsdToPcm, TestHangWatch, TestVolumePopup, TestLongPaths, TestToneControl, TestParamEq, TestEqText, TestEqStore, TestToneWindow, TestNotation, TestPlaylistPane, TestLibraryTiles,
   TestImageLimit, TestImageFormats, TestHeadroom, TestTextTags, TestTagRoundTrip, TestInputBlock, TestSettings, TestDataFolder,TestMetaNames, TestTonePresets,
-  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock, TestLog, TestMonitorDpi, TestRemote, TestApe, TestConverterLink, TestOgg, TestVorbis, TestOggTags, TestVorbisPlayback, TestOpus, TestOpusFile;
+  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock, TestLog, TestMonitorDpi, TestRemote, TestApe, TestConverterLink, TestOgg, TestVorbis, TestOggTags, TestVorbisPlayback, TestOpus, TestOpusFile, TestAsf, TestWma, TestWmaTags, TestWmaPlayback;
 
 var
   Runner: TTestRunner;
@@ -49,6 +49,20 @@ begin
 
   DefaultFormat      := fPlain;
   DefaultRunAllTests := True;
+
+  // AULUMIC_TEST_NOTATION=comma: every test under the number and date
+  // notation of a PC that writes 1.234,5 - nothing that is stored or read
+  // back may depend on it
+  if SysUtils.GetEnvironmentVariable('AULUMIC_TEST_NOTATION') = 'comma' then
+  begin
+    DefaultFormatSettings.DecimalSeparator  := ',';
+    DefaultFormatSettings.ThousandSeparator := '.';
+    DefaultFormatSettings.ListSeparator     := ';';
+    DefaultFormatSettings.DateSeparator     := '.';
+    DefaultFormatSettings.TimeSeparator     := '.';
+    DefaultFormatSettings.ShortDateFormat   := 'd.m.yyyy';
+    DefaultFormatSettings.LongTimeFormat    := 'h.nn.ss';
+  end;
 
   Runner := TTestRunner.Create(nil);
   try
