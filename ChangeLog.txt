@@ -6,6 +6,15 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.33 (17 December 2026)
+-------------------------------------------------------------------------------
+
+General
+  - The project's home on GitHub is now github.com/Aulumic/AulumicNS. The
+    links in the program, the check for updates and the website use the new
+    address; the old address keeps working.
+
+
 Version 1.1.0.32 (16 December 2026)
 -------------------------------------------------------------------------------
 

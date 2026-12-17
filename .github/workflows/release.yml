@@ -1,0 +1,32 @@
+# Publishes a release from the temporary branch "release-upload": that branch
+# holds release/<zip> and release/notes.md. The release is made for the tag
+# v<version> at main, and the branch is deleted afterwards.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, for example 1.1.0.33'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-upload
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          zip="release/AulumicNS-${VERSION}-win64.zip"
+          test -f "$zip"
+          test -f release/notes.md
+          gh release create "v${VERSION}" "$zip" --repo "$GITHUB_REPOSITORY" --target main --title "Aulumic ${VERSION}" --notes-file release/notes.md --latest
+          git push origin --delete release-upload
