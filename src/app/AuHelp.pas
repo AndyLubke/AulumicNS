@@ -17,16 +17,26 @@ unit AuHelp;
     | a | b |              tables (first row = header when followed by |---|)
     **bold**  *italic*  `code`     inline styles;  \*  \`  \\  escapes
     <!-- ... -->           comments
-    ![caption](name)       a screenshot
+    ![caption](name)       a screenshot, optionally followed by numbered
+                           markers in curly brackets (1=banner 2=40,55): a
+                           named place of the picture (anchors.txt) or a
+                           position in per cent of it
+    a number in curly brackets in the text: the marker's number as a disc
 
   The help text is built into the exe
   (resource AULUMICNSHELP, from help\AulumicNS_help.md); a file
   AulumicNS_help.md next to the exe overrides it. The screenshots are built
   in as well (resources HELPIMG_<NAME>, from help\shots\<name>.png, made at
   150 % by Tools\MakeHelpShots.ps1); a file help\shots\<name>.png next to the
-  exe overrides one. They are drawn at their size for the window's scaling,
-  at most the width of the text. The controls are on Body (the own title
-  bar); F1 in a dialog opens the topic of its HelpKeyword (AuShowHelp).
+  exe overrides one.
+  The screenshots are not drawn in the text: the picture of the section being
+  read is shown in a panel above it (TMdPicture), with its markers. Which one
+  is TMdView.PictureFor the text at the top of the view - the last picture
+  line at or above it in its section, else the section's first; a section
+  without one shows the last picture before it in its topic. The panel
+  slides open and shut and its lower edge can be dragged; the text is never
+  shifted for it. The controls are on Body (the own title bar); F1 in a
+  dialog opens the topic of its HelpKeyword (AuShowHelp).
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -2510,7 +2520,7 @@ var
 
   { What the picture panel shows on the screen, taken from its window (as the
     desktop composes it): the number of different colours on a grid over the
-    picture. A picture has many; an empty panel one or two. }
+    picture. A picture has several; an empty panel one or two. }
   function PanelColours: Integer;
   const
     PW_RENDERFULLCONTENT_ = 2;
@@ -2560,14 +2570,50 @@ var
     end;
   end;
 
+  { the colours of the picture itself on the same grid: a screenshot of a
+    mostly empty window has only a few there, and the panel cannot show more }
+  function PictureColours: Integer;
+  var
+    B: TGfxBitmap;
+    X, Y, I2, N: Integer;
+    C: Cardinal;
+    Seen: array[0..63] of Cardinal;
+    Known: Boolean;
+  begin
+    Result := 0;
+    B := FPic.FBmp;
+    if (B = nil) or (B.Bits = nil) or (B.Width < 15) or (B.Height < 15) then Exit;
+    N := 0;
+    FillChar(Seen, SizeOf(Seen), 0);
+    for Y := 1 to 14 do
+      for X := 1 to 14 do
+      begin
+        C := PCardinal(B.Bits + ((B.Height * Y div 15) * B.Width + B.Width * X div 15) * 4)^;
+        Known := False;
+        for I2 := 0 to N - 1 do
+          if Seen[I2] = C then Known := True;
+        if (not Known) and (N <= High(Seen)) then
+        begin
+          Seen[N] := C;
+          Inc(N);
+        end;
+      end;
+    Result := N;
+  end;
+
   procedure CheckDrawn(const AWhere: string);
   var
-    N: Integer;
+    N, Want: Integer;
   begin
     if FPicBlock < 0 then Exit;
     N := PanelColours;
-    Check('the picture is really on the screen', N >= 8, Format('%s: %d colours in the panel (picture %s, panel %d x %d)',
-      [AWhere, N, FPic.PictureName, FPic.Width, FPic.Height]));
+    { as many as the picture has on that grid (up to 8), and never a single
+      colour: an empty panel has one or two }
+    Want := Min(8, PictureColours);
+    if Want < 3 then Want := 3;
+    Check('the picture is really on the screen', N >= Want,
+      Format('%s: %d colours in the panel, %d wanted (picture %s, panel %d x %d)',
+      [AWhere, N, Want, FPic.PictureName, FPic.Width, FPic.Height]));
   end;
 
   { the window pulled to many sizes, as a hand does it, then maximized and

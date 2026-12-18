@@ -7,7 +7,7 @@ unit ALMetadata;
   Copyright (C) 2026 Andy
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
-  Reads metadata from tracks, with the AulumicTag units (src\tags).
+  Reads metadata from tracks, with the tag readers of src\tags.
 ==============================================================================}
 
 interface

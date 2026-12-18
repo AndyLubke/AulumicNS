@@ -19,7 +19,8 @@ unit uLibraryTypes;
                          compared as the library pane does (CompareLibraryNames);
                          TTrackList.Sort runs them as SortTracksFast (sort keys)
     CompareTrackInfo     folder, album artist, album, track (library order)
-    RegroupTracksByFolder, ContainsDelimitedItem
+    ContainsDelimitedItem
+                         whether a list of names ("A; B") holds a name
   No shared state, no threads; covered by Tests\TestLibraryLogic.pas.
   =============================================================================}
 

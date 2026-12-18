@@ -277,7 +277,7 @@ begin
   Items[0] := Format('Automatic (%d)', [DefaultJobThreads]);
   for I := 1 to MAX_JOB_THREADS do Items[I] := IntToStr(I);
   FThreads := NewCombo(Items);
-  FThreads.Hint := 'Each core converts one file, or one album as one stream. More is faster, but the PC is busier.';
+  FThreads.Hint := 'Each core converts one file, or one album as one stream. More is faster but uses more CPU.';
 
   { the standard settings }
   FClip.Checked := True;

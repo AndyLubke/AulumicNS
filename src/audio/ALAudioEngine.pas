@@ -9,8 +9,8 @@ unit ALAudioEngine;
 
   The core audio engine, all in Free Pascal: it owns the play thread, lists
   the output devices (WASAPI endpoints and ASIO drivers) and takes the
-  settings. Plays WAV, FLAC, DSF and DFF files; FLAC is decoded by the
-  built-in decoder (AuDecFlac), no DLL is used.
+  settings. Every format is read by a decoder of its own in this program
+  (the sources of ALReaders, built by ALSourceFactory); no DLL is used.
   File names, device ids and names, error texts are UTF-8; the device ids and
   names Windows returns (UTF-16) are converted where they are read.
   =============================================================================}
@@ -157,6 +157,9 @@ type
     procedure ReadPeaks(out L, R: double; out HasL, HasR: boolean; out cL, cR: boolean);
     // Meter slices measured since the previous call (oldest first)
     procedure ReadMeterSlices(var Dest: array of TMeterSlice; out Count: Integer);
+    // The samples of a spectrum display that end at a slice's TapPos (see
+    // TPlayThread.ReadSpectrum); False when nothing plays
+    function ReadSpectrum(AEnd: LongInt; ACount: Integer; ADest: PSingle; out ARate: Double): Boolean;
 
     function IsPlaying         : boolean;
     function IsPaused          : boolean;
@@ -828,6 +831,12 @@ begin
     FCurrentThread.ReadMeterSlices(Dest, Count)
   else
     Count := 0;
+end;
+
+function TAudioEngine.ReadSpectrum(AEnd: LongInt; ACount: Integer; ADest: PSingle; out ARate: Double): Boolean;
+begin
+  ARate := 0;
+  Result := Assigned(FCurrentThread) and FCurrentThread.ReadSpectrum(AEnd, ACount, ADest, ARate);
 end;
 
 function TAudioEngine.IsPlaying: boolean;

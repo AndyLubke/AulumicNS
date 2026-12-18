@@ -8,8 +8,10 @@ unit AuTitleBar;
   A title bar drawn by the program instead of Windows: the icon, the window
   caption (in the middle of the window) and the minimize / maximize / close
   buttons in the colours of the current theme, switching live with it. The
-  program can add up to four buttons of its own (AddButton: the main menu
-  and Preferences of the main window), at the left or before minimize.
+  program can add up to four buttons of its own (AddButton), at the left or
+  before minimize: the main window's main menu, mini player, full screen and
+  Preferences, and the help button of every window with help
+  (TAuForm.AddHelpButton).
 
   How it works (Win32, below the LCL):
   - The form keeps its normal window styles (resize frame, caption, system
@@ -43,7 +45,8 @@ uses
 type
   { tbX0 .. tbX3 are the program's own buttons (AddButton):
     at the left next to the icon (the main menu of the main window) or at
-    the right before minimize (its Preferences) }
+    the right before minimize (its mini player, full screen and Preferences
+    buttons; the help button of a window with help) }
   TAuTitleBtn = (tbNone, tbIcon, tbX0, tbX1, tbX2, tbX3, tbMin, tbMax, tbClose);
   TAuTitlePaintEvent = procedure(Sender: TObject; G: TGfx) of object;
 

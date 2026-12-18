@@ -40,7 +40,7 @@ The list shows what is going to be converted.
 - **Level of DSD files as PCM:** The volume of a DSD file once it is PCM. +6 dB is the usual level.
 - **If a file with the new name exists:** Skip this file, replace the existing file, or add a number to the new name. The original files are never replaced; a new file that would take an original's name gets a number instead.
 - **Resampler quality:** Applies when the sample rate changes. Ultra high is the standard; it takes hardly more time than the lower settings.
-- **Processor cores:** Each core converts one file, or one album as one stream. More is faster, but the PC is busier.
+- **Processor cores:** Each core converts one file, or one album as one stream. More is faster but uses more CPU.
 
 # Albums
 

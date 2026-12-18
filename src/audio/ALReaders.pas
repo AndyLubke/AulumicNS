@@ -7,9 +7,13 @@ unit ALReaders;
   Copyright (C) 2026 Andy
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
-  Used by the AudioEngine to read FLAC, WAV, DSF and DFF files: the audio
-  sources of the play thread, among them DSD as DoP (TDsfSource) and DSD
-  converted to PCM (TDsdToPcmSource).
+  The audio sources of the play thread, the ReplayGain scan and the
+  converter: one per file format (WAV, AIFF, FLAC, Apple Lossless, Monkey's
+  Audio, WMA Lossless, MP3, AAC, Ogg Vorbis, Opus; DSF and DFF as DoP in
+  TDsfSource), DSD converted to PCM (TDsdToPcmSource, TDsdMixSource for more
+  than two channels), and the stages a chain is built of: the downmix of PCM
+  with more than two channels, one track of a cue sheet, the resampler, the
+  bit depth and mono to stereo.
   File names are UTF-8.
 ==============================================================================}
 
@@ -38,7 +42,7 @@ type
   TAudioSource = class
   protected
     FClipped: boolean;
-    FTargetBits: word; // Stores the WASAPI negotiated depth
+    FTargetBits: word; // the bit depth the device was opened with (WASAPI or ASIO)
   public
     function GetSampleRate: cardinal; virtual; abstract;
     function GetChannels: word; virtual; abstract;
@@ -55,8 +59,9 @@ type
 
     procedure SetDSDGain(GainDB: double); virtual;
     procedure SetTargetBitDepth(Bits: word); virtual;
-    // Tunnels through wrapper classes (BitDepth, MonoToStereo, Resampler)
-    // so PrepareGapless always finds its matching layer
+    // Tunnels through the stages that wrap a source (bit depth, mono to
+    // stereo, resampler, downmix, cue window), so PrepareGapless always finds
+    // its matching layer
     function FindLayer(AClass: TClass): TAudioSource; virtual;
     // What each channel of a source with more than two is, when the format
     // does not store them in the usual order (nil: the usual order)
@@ -525,14 +530,15 @@ type
   end;
 
 // The weights of AChannels input channels (3 .. DOWNMIX_MAX_CHANNELS, in the
-// order FLAC and WAV store them) for the left and the right output, and
-// ANorm, the largest sum of weights of one side. More channels than that:
-// only the first two are used.
+// usual order of WAV: L R C LFE ...) for the left and the right output, and
+// ANorm, the largest sum of weights of one side; for a source that does not
+// say what its channels are. More channels than that: only the first two
+// are used.
 procedure DownmixMatrix(AChannels: integer;
   out ACoefL, ACoefR: TDownmixWeights; out ANorm: double);
-// The same from what each channel is (a DSD file names its channels). False
-// when ARoles does not hold a left and a right channel: the caller then
-// takes DownmixMatrix by the count.
+// The same from what each channel is (a source's ChannelRoles, a DSD file's
+// channel names). False when ARoles does not hold a left and a right
+// channel: the caller then takes DownmixMatrix by the count.
 function DownmixWeights(const ARoles: TChannelRoles;
   out ACoefL, ACoefR: TDownmixWeights; out ANorm: double): Boolean;
 // "5.1", "quadraphonic", "7.1" ... for a channel count above two
@@ -541,7 +547,8 @@ function ChannelLayoutName(AChannels: integer): string;
 // cannot be read
 function DsdFileChannels(const AFileName: string): integer;
 // The frames or packets of ASource's file that were damaged and given as
-// silence so far (FLAC, Apple Lossless; 0 for every other source)
+// silence so far (FLAC, Apple Lossless, Monkey's Audio, WMA Lossless, Ogg
+// Vorbis and Opus; 0 for every other source)
 function DamagedFramesOf(ASource: TAudioSource): Integer;
 { What the channels of a Vorbis stream are, in the order the format stores
   them (the centre between left and right); nil for one and two channels
@@ -768,8 +775,6 @@ begin
   FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
 end;
 
-{ TFlacSource }
-
 { TAlacSource }
 
 constructor TAlacSource.Create(const f: string);
@@ -838,8 +843,8 @@ begin
 end;
 
 { The frames or packets of ASource's file that were damaged and given as
-  silence so far (FLAC, Apple Lossless, Monkey's Audio, Ogg Vorbis and Opus; 0 for
-  every other source) }
+  silence so far (FLAC, Apple Lossless, Monkey's Audio, WMA Lossless, Ogg
+  Vorbis and Opus; 0 for every other source) }
 function DamagedFramesOf(ASource: TAudioSource): Integer;
 var
   L: TAudioSource;
@@ -1322,6 +1327,8 @@ begin
   FReader.Seek(EnsureRange(Percent, 0.0, 1.0));
 end;
 
+{ TFlacSource }
+
 constructor TFlacSource.Create(const f: string);
 var
   Denom: Int64;
@@ -1529,9 +1536,10 @@ begin
   FDecim  := 1;
   FSource := TDsfSource.Create(FileName);
 
-  // Validate DSF DoP rate and stereo channel count
-  // BEFORE building the FIR lookup table! If this raises, TDsdToPcmSource.Destroy
-  // automatically frees FSource.
+  // The DoP rate of the DSF or DFF file and its channel count (two here,
+  // more than two for TDsdMixSource: AcceptsChannels) are checked BEFORE the
+  // FIR lookup table is built. If this raises, TDsdToPcmSource.Destroy
+  // frees FSource.
   // Accept both the 44.1 kHz family (DSD64 = 176,400 Hz DoP) and the
   // 48 kHz family (DSD64 @ 3.072 MHz = 192,000 Hz DoP)
   if (FSource.GetSampleRate < 88200) or
@@ -2152,10 +2160,9 @@ begin
   end;
 end;
 
-// The built-in converter (AuResample) with the settings libsoxr
-// knows: precision from the quality, the phase response for up- or
-// downsampling, the pass band end (bandwidth) and the stop band start
-// (anti-aliasing).
+// The built-in converter (AuResample) with the resampler settings:
+// precision from the quality, the phase response for up- or downsampling,
+// the pass band end (bandwidth) and the stop band start (anti-aliasing).
 procedure TResamplerSource.CreateResamplerState;
 begin
   try
@@ -2246,7 +2253,7 @@ begin
     Exit(0);
 
   // If FResamplerState is nil, return 0 (EOF) rather than
-  // feeding mismatched sample rate / bit depth bytes into the WASAPI buffer.
+  // feeding mismatched sample rate / bit depth bytes into the device's buffer.
   if FResamplerState = nil then
     Exit(0);
 

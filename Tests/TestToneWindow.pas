@@ -45,6 +45,7 @@ type
     procedure TearDown; override;
   published
     procedure TheModeChoosesWhatIsShown;
+    procedure TheCrossfeedIsChosenSavedAndHeard;
     procedure ADroppedProfileIsImportedAndPlays;
     procedure ATypedNumberIsSavedAndHeard;
     procedure FiltersAreAddedSwitchedOffAndDeleted;
@@ -64,7 +65,7 @@ type
 implementation
 
 uses
-  Math, LCLType, uOSUtils, TestHelpers;
+  Math, LCLType, uOSUtils, TestHelpers, AuExtra;
 
 type
   TAuToneFormAccess = class(TAuToneForm);
@@ -229,6 +230,67 @@ end;
 procedure TTestToneWindow.Drop(const AFile: string);
 begin
   FForm.OnDropFiles(FForm, [AFile]);
+end;
+
+{ The crossfeed of the profile: shown, chosen, saved and heard; greyed while
+  the parametric EQ does not play; a profile chosen afterwards brings its
+  own; between the profile and the preamp in the Tab order }
+procedure TTestToneWindow.TheCrossfeedIsChosenSavedAndHeard;
+var
+  Feed: TAuCombo;
+  Prof, Pre: TControl;
+  I, N: Integer;
+begin
+  Feed := nil;
+  for I := 0 to FForm.ComponentCount - 1 do
+    if (FForm.Components[I] is TAuCombo) and (TAuCombo(FForm.Components[I]).Items.Count = 4) and
+       (TAuCombo(FForm.Components[I]).Items[2] = 'Medium') then Feed := TAuCombo(FForm.Components[I]);
+  AssertNotNull('The crossfeed choice', Feed);
+  AssertEquals('Off,Light,Medium,Strong', Feed.Items.CommaText);
+  WriteText(FDir + 'HD.txt', HD650);
+  Drop(FDir + 'HD.txt');
+  AssertEquals(SOUND_EQ, FForm.SoundMode);
+  AssertTrue('Shown with the parametric EQ', Feed.Visible);
+  AssertTrue('And usable', Feed.Enabled);
+  AssertEquals('An imported profile has none', EQ_XFEED_OFF, Feed.ItemIndex);
+  N := FSounds;
+  Feed.ItemIndex := EQ_XFEED_STRONG;
+  AssertEquals('In the profile', EQ_XFEED_STRONG, FForm.Profile.Crossfeed);
+  AssertEquals('Saved', EQ_XFEED_STRONG, Saved.Crossfeed);
+  AssertEquals('Heard', N + 1, FSounds);
+  Feed.ItemIndex := EQ_XFEED_LIGHT;
+  AssertEquals(EQ_XFEED_LIGHT, Saved.Crossfeed);
+  { the Tab order: profile, crossfeed, preamp }
+  Prof := nil;
+  Pre := nil;
+  for I := 0 to FForm.ComponentCount - 1 do
+  begin
+    if FForm.Components[I] is TAuDropButton then
+      if Pos('profile', LowerCase(TAuDropButton(FForm.Components[I]).Hint)) > 0 then
+        Prof := TControl(FForm.Components[I]);
+    if FForm.Components[I] is TEqField then
+      if Pos('level before the filters', TEqField(FForm.Components[I]).Hint) > 0 then
+        Pre := TControl(FForm.Components[I]);
+  end;
+  AssertTrue('Profile before crossfeed', TWinControl(Prof).TabOrder < Feed.TabOrder);
+  AssertTrue('Crossfeed before preamp', Feed.TabOrder < TWinControl(Pre).TabOrder);
+  AssertTrue('Left of the preamp', Feed.Left + Feed.Width < Pre.Left);
+  AssertTrue('Right of the profile', Prof.Left + Prof.Width < Feed.Left);
+  { off: shown greyed, nothing to change }
+  ModeSwitch.ItemIndex := SOUND_OFF;
+  AssertTrue('Still shown', Feed.Visible);
+  AssertFalse('Greyed', Feed.Enabled);
+  AssertEquals('It keeps its value', EQ_XFEED_LIGHT, Feed.ItemIndex);
+  { the 5-band EQ: not shown }
+  ModeSwitch.ItemIndex := SOUND_TONE;
+  AssertFalse('Not with the 5-band EQ', Feed.Visible);
+  { another profile brings its own }
+  WriteText(FDir + 'Other.txt', 'Preamp: -2 dB' + #10 + '# Aulumic crossfeed: medium' + #10 +
+    'Filter 1: ON PK Fc 300 Hz Gain -2 dB Q 1' + #10);
+  Drop(FDir + 'Other.txt');
+  AssertEquals(SOUND_EQ, FForm.SoundMode);
+  AssertEquals('The other profile''s', EQ_XFEED_MEDIUM, Feed.ItemIndex);
+  AssertEquals(EQ_XFEED_MEDIUM, FForm.Profile.Crossfeed);
 end;
 
 procedure TTestToneWindow.TheModeChoosesWhatIsShown;

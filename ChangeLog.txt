@@ -6,6 +6,65 @@ Coming in the next version
 -------------------------------------------------------------------------------
 
 
+Version 1.1.0.34 (18 December 2026)
+-------------------------------------------------------------------------------
+
+EQ
+  - A parametric EQ profile can now have crossfeed for headphones: a little
+    of each channel goes to the other, as it does from a pair of speakers.
+    Off, Light, Medium or Strong, chosen in the EQ window next to the
+    profile. It plays only with that profile, and the arrow next to the
+    sliders icon names it.
+  - The EQ window is a little wider.
+
+General
+  - Aulumic now backs up its own data once a day: the ratings and play
+    counts, the playlists, the library, the settings and the EQ profiles,
+    into the folder Backups in the Data folder. The last 7 different
+    versions are kept. Preferences > System can switch it off and opens
+    the folder.
+  - The log is now saved at every exit; the setting Always save the log is
+    gone.
+  - The chosen option in a row of choices, such as the EQ window's Off /
+    5-band EQ / Parametric EQ or the theme in Preferences, now has an accent
+    line under it.
+  - Preferences is arranged anew: twelve pages, and on four of them a row of
+    tabs in place of the cards, so nothing opens or scrolls inside a page any
+    more. Main window and Remote control are pages of their own, and the
+    audio thread's settings are the Performance tab of the System page.
+  - The seek bar now shows the waveform of the playing track, so the loud
+    and quiet parts are easy to find. It is worked out while the track
+    plays and nothing is stored. Preferences > Main window and Main menu >
+    View can switch it off.
+  - The seek bar now has a right-click menu, in the main window, the full
+    screen view and the mini player: Stop after current track, Waveform in
+    the seek bar and Show remaining time. With Show remaining time on, the
+    time at the end of the seek bar counts down.
+  - The full screen view now has a background in the colours of the cover,
+    softened so the text stays easy to read. A right-click anywhere on the
+    screen now opens one menu, where it can be switched off.
+  - The banner and the full screen view can now show a spectrum of the music
+    in place of the peak meter, in the peak meter's colours. It is chosen
+    under Main menu > View > Meter, in Preferences > Main window, or with a
+    right-click on the banner.
+  - The resampler's Bandwidth choices now show their percentages.
+  - Fixed: the Signal Path called a mono file stereo.
+
+Artist Info
+  - Artist Info now finds the right article for an artist who shares a name
+    with another artist or with an ordinary word: it asks MusicBrainz and
+    Wikidata, and tells artists of the same name apart by their albums in
+    the library.
+  - When there is no English article, Artist Info now shows the article in a
+    second language. Automatic takes it from Windows; Preferences > Network
+    can set another one, or none.
+  - An artist without any article now gets a one-line description from
+    Wikidata instead of no text.
+  - The artist's picture now comes from Wikimedia Commons, with a line under
+    it naming who made it and its licence. Pictures from TheAudioDB are no
+    longer used.
+
+
 Version 1.1.0.33 (17 December 2026)
 -------------------------------------------------------------------------------
 

@@ -6,10 +6,12 @@ unit AuSignalPath;
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   The signal path (TAuSignalPath): every stage
-  between the file and the DAC - source, decoder or DSD transport,
-  ReplayGain, tone control, resampler, volume, dither, output - green when it
-  passes the signal on unchanged, amber when it changes it, with a summary
-  line (bit-perfect or processed).
+  between the file and the DAC - source, decoder or DSD transport, DSD to
+  PCM, downmix, ReplayGain, headroom, the 5-band or the parametric EQ,
+  resampler, volume, bit depth, dither, PCM to DSD, output - green when it
+  passes the signal on unchanged, amber with a dot at its icon when it
+  changes it, with a summary line (bit-perfect or processed; a tick or a
+  dot, never the colour alone).
   It is a popup under the badge of the banner (a click on it) that
   follows the playback while it is open (refreshed twice a second). The
   stages come from the play thread's snapshot (TPlaybackManager.
@@ -86,7 +88,7 @@ const
 implementation
 
 uses
-  uAppConsts, uAppStrings, uSettingsManager, ALReaders, ALReaderOpus, ALReaderWma, AuAudioTypes, uSignalText, ALPcmToDsdSource;
+  uAppConsts, uAppStrings, uSettingsManager, ALReaders, ALReaderOpus, ALReaderWma, AuAudioTypes, uSignalText, ALPcmToDsdSource, AuParamEq, AuEqText;
 
 type
   { TSignalPathPopup }
@@ -379,12 +381,21 @@ begin
 end;
 
 { what an equalizer profile holds: its filters in use and its preamp }
-function EqualizerText(AFilters: Integer; APreampDB: Double): string;
+function EqualizerText(AFilters: Integer; APreampDB: Double; ACrossfeed: Integer): string;
 begin
   if AFilters = 1 then Result := '1 filter'
+  else if (AFilters = 0) and (ACrossfeed <> EQ_XFEED_OFF) then Result := ''
   else Result := Format('%d filters', [AFilters]);
   if Abs(APreampDB) >= 0.05 then
-    Result := Result + ', preamp ' + FormatFloat('+0.0;-0.0', APreampDB, DefaultFormatSettings) + ' dB';
+  begin
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + 'preamp ' + FormatFloat('+0.0;-0.0', APreampDB, DefaultFormatSettings) + ' dB';
+  end;
+  if ACrossfeed <> EQ_XFEED_OFF then
+  begin
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + 'crossfeed ' + EqCrossfeedName(ACrossfeed);
+  end;
 end;
 
 { the bands of the tone control that are set (all five would not fit a
@@ -455,7 +466,10 @@ begin
   end
   else
     Src := Format('%s  ·  %d bit  ·  %s kHz', [Codec, AInfo.SourceBits, RateText(AInfo.InRate)]);
+  { the file's own channels: a mix names what it was mixed from, a file of
+    one channel is played as two equal ones and named as one }
   if AInfo.DownmixFrom > 0 then Src := Src + '  ·  ' + ChannelText(AInfo.DownmixFrom)
+  else if AInfo.MonoSource or (AMeta.Channels = 1) then Src := Src + '  ·  ' + ChannelText(1)
   else Src := Src + '  ·  ' + ChannelText(AInfo.Channels);
   { a track of a cue file is a part of its music file }
   if IsCuePath(AFilePath) then Src := Src + '  ·  ' + Format(LBL_CUE_TRACK_SOURCE, [CueTrackNumber(AFilePath)]);
@@ -559,7 +573,7 @@ begin
     S2 := AInfo.EqName;
     if S2 = '' then S2 := 'Profile';
     if AInfo.EqActive and not DsdOut then
-      P.AddStage(icEqualizer, 'Parametric EQ', S2 + '  ·  ' + EqualizerText(AInfo.EqFilters, AInfo.EqPreampDB), stModified)
+      P.AddStage(icEqualizer, 'Parametric EQ', S2 + '  ·  ' + EqualizerText(AInfo.EqFilters, AInfo.EqPreampDB, AInfo.EqCrossfeed), stModified)
     else if DsdOut then
       P.AddStage(icEqualizer, 'Parametric EQ', 'Not applied  ·  a DSD stream is passed on unchanged', stTransparent)
     else

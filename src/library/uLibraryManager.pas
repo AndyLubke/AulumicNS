@@ -30,6 +30,10 @@ uses
   // functions are in uLibraryTypes; the scanner thread in uLibraryScanner
   uLibraryTypes, uLibraryScanner;
 
+const
+  { the kind of the snapshot file, as its first bytes say (also for a backup's check) }
+  LIBRARY_SNAPSHOT_MAGIC = 'AUNSLIBR';
+
 type
   { TLibraryManager }
 
@@ -388,7 +392,7 @@ uses
 
 const
   // The snapshot and the journal (see LoadDatabase)
-  LIB_MAGIC                  = 'AUNSLIBR';
+  LIB_MAGIC                  = LIBRARY_SNAPSHOT_MAGIC;
   LIB_JOURNAL_MAGIC          = 'AUNSLJNL';
   LIB_JOURNAL_COMPACT_BYTES  = 4 * 1024 * 1024;
   JR_TRACK_PUT               = 1;
@@ -1312,7 +1316,7 @@ end;
                        per track of the list above one text id (its work).
                        A reader that does not know the block stops before it,
                        so the tracks stay readable for it; a snapshot without
-                       the block was written by such a program (WorksKnown).
+                       the block was written by such a program (FWorksKnown).
   Journal record JR_TRACK_PUT: the same track fields with the texts inline,
   and the work as one more text behind the numbers (missing in a record
   written without it); replayed over the snapshot (an existing path is

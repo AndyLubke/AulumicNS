@@ -958,7 +958,7 @@ begin
     AssertEquals('Same count', L.Count, L.List.Count);
     AssertTrue('Same item', PTrackInfo(L.List[1]) = L[1]);
 
-    // Reordering through the TList view (as PrepareAutoPlaylistView does)
+    // Reordering through the TList view (as SortAutoPlaylistByDate does)
     // keeps the items owned by the TTrackList
     L.List.Exchange(0, 1);
     AssertEquals('Reordered', 'One,Two', ListTitles(L));

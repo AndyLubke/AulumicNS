@@ -36,9 +36,9 @@ uses
   TestDriveWake, TestCrashTracer, TestResampler, TestLibraryLogic, TestLibraryDatabase,
   TestLibraryScanner, TestPlaylistRows, TestAutoPlaylist, TestPlaylistImport,
   TestPlaylistStore, TestReplayGainScan, TestReplayGainThread, TestMetadataCustodian, TestDemoLibrary,
-  TestOutputRing, TestDsdToPcm, TestHangWatch, TestVolumePopup, TestLongPaths, TestToneControl, TestParamEq, TestEqText, TestEqStore, TestToneWindow, TestNotation, TestPlaylistPane, TestLibraryTiles,
+  TestOutputRing, TestDsdToPcm, TestHangWatch, TestVolumePopup, TestLongPaths, TestToneControl, TestParamEq, TestWaveform, TestSpectrum, TestCrossfeed, TestDataBackup, TestEqText, TestEqStore, TestToneWindow, TestNotation, TestPlaylistPane, TestLibraryTiles,
   TestImageLimit, TestImageFormats, TestHeadroom, TestTextTags, TestTagRoundTrip, TestInputBlock, TestSettings, TestDataFolder,TestMetaNames, TestTonePresets,
-  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock, TestLog, TestMonitorDpi, TestRemote, TestApe, TestConverterLink, TestOgg, TestVorbis, TestOggTags, TestVorbisPlayback, TestOpus, TestOpusFile, TestAsf, TestWma, TestWmaTags, TestWmaPlayback;
+  TestLibraryCheck, TestProperties, TestUpdateCheck, TestPlaylistFormat, TestThemeColours, TestArtistSource, TestArtistFinder, TestDownmix, TestDsdMix, TestAiff, TestAlac, TestMp3, TestAac, TestCue, TestWavLarge, TestDamagedFiles, TestInspectorSummary, TestMemoScroll, TestLibraryPane, TestTabOrder, TestKeyboardLinks, TestStartTimes, TestNowView, TestDsdModulator, TestSignalMatrix, TestPcmToDsdPlayback, TestEditMenu, TestCueCodePage, TestShutdownBlock, TestLog, TestMonitorDpi, TestRemote, TestApe, TestConverterLink, TestOgg, TestVorbis, TestOggTags, TestVorbisPlayback, TestOpus, TestOpusFile, TestAsf, TestWma, TestWmaTags, TestWmaPlayback;
 
 var
   Runner: TTestRunner;

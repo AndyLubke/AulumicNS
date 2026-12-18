@@ -46,6 +46,7 @@ type
     procedure WhatChangesOnlyPhaseOrTimeIsPassedOver;
     procedure OlderAndLooserFormsOfAFilterLine;
     procedure WhatCannotBeHeldIsRefusedInPlainWords;
+    procedure TheCrossfeedIsACommentLineOfTheProfile;
   end;
 
 implementation
@@ -726,6 +727,71 @@ begin
   Refused('{"preamp": -6.2, "filters": [{"type": "PK", "fc": 105, "gain": 6.5, "q": 0.7}]}', 'Filter');
   Refused('Convolution: room.wav', 'impulse response');
   Refused('GraphicEQ: 20 -1.0; 100 2.0; 1000 0.0', 'parametric');
+end;
+
+procedure TTestEqText.TheCrossfeedIsACommentLineOfTheProfile;
+const
+  WORDS: array[EQ_XFEED_LIGHT..EQ_XFEED_STRONG] of string = ('light', 'medium', 'strong');
+var
+  P, Q: TEqProfile;
+  Text, Plain: string;
+  Level, Got: Integer;
+begin
+  { without crossfeed: the text of before, to the byte }
+  P := Read(AUTOEQ);
+  Plain := EqProfileToText(P);
+  AssertEquals('No crossfeed is read from a file without the line', EQ_XFEED_OFF, P.Crossfeed);
+  AssertEquals('And no line is written', 0, Pos('crossfeed', LowerCase(Plain)));
+  for Level := EQ_XFEED_LIGHT to EQ_XFEED_STRONG do
+  begin
+    P.Crossfeed := Level;
+    Text := EqProfileToText(P);
+    AssertEquals('The line of strength ' + IntToStr(Level),
+      'Preamp: -6.2 dB' + NL + '# Aulumic crossfeed: ' + WORDS[Level] + NL +
+      Copy(Plain, Length('Preamp: -6.2 dB' + NL) + 1, MaxInt), Text);
+    Q := Read(Text);
+    AssertEquals('Read back', Level, Q.Crossfeed);
+    AssertTrue('The same profile', EqSameProfile(P, Q));
+  end;
+  { with left and right apart, and with nothing else in the profile }
+  P := EqFlatProfile;
+  P.Split := True;
+  P.Crossfeed := EQ_XFEED_STRONG;
+  EqAdd(P.Left, EqFilter(ekPeak, 100, -3, 2));
+  EqAdd(P.Right, EqFilter(ekPeak, 120, -4, 2));
+  Q := Read(EqProfileToText(P));
+  AssertTrue('Left and right apart', EqSameProfile(P, Q) and (Q.Crossfeed = EQ_XFEED_STRONG) and Q.Split);
+  P := EqFlatProfile;
+  P.Crossfeed := EQ_XFEED_LIGHT;
+  Text := EqProfileToText(P);
+  AssertEquals('Preamp: 0.0 dB' + NL + '# Aulumic crossfeed: light' + NL, Text);
+  Q := Read(Text);
+  AssertEquals(EQ_XFEED_LIGHT, Q.Crossfeed);
+  AssertFalse('It does something', EqDoesNothing(Q, 44100));
+  { the line as a person may write it }
+  AssertEquals(EQ_XFEED_MEDIUM, Read('Preamp: -1 dB' + #10 + '#aulumic CROSSFEED:Medium' + #10).Crossfeed);
+  AssertEquals(EQ_XFEED_STRONG, Read('   #   Aulumic crossfeed:   strong   ' + #10 + 'Preamp: -1 dB').Crossfeed);
+  AssertEquals('The last line counts', EQ_XFEED_LIGHT,
+    Read('# Aulumic crossfeed: strong' + #10 + 'Preamp: -1 dB' + #10 + '# Aulumic crossfeed: light').Crossfeed);
+  AssertEquals('Off is a word too', EQ_XFEED_OFF,
+    Read('# Aulumic crossfeed: strong' + #10 + 'Preamp: -1 dB' + #10 + '# Aulumic crossfeed: off').Crossfeed);
+  { what is a comment and nothing more }
+  AssertEquals('Another word', EQ_XFEED_OFF, Read('Preamp: -1 dB' + #10 + '# Aulumic crossfeed: loud').Crossfeed);
+  AssertEquals('No word', EQ_XFEED_OFF, Read('Preamp: -1 dB' + #10 + '# Aulumic crossfeed:').Crossfeed);
+  AssertEquals('A number', EQ_XFEED_OFF, Read('Preamp: -1 dB' + #10 + '# Aulumic crossfeed: 2').Crossfeed);
+  AssertEquals('Behind a command it is that line''s comment', EQ_XFEED_OFF,
+    Read('Preamp: -1 dB # Aulumic crossfeed: strong').Crossfeed);
+  AssertEquals('Other words in front', EQ_XFEED_OFF,
+    Read('Preamp: -1 dB' + #10 + '# no Aulumic crossfeed: strong').Crossfeed);
+  AssertEquals('Without the #, a note line', EQ_XFEED_OFF,
+    Read('Preamp: -1 dB' + #10 + 'Aulumic crossfeed strong').Crossfeed);
+  { the words }
+  AssertEquals('medium', EqCrossfeedName(EQ_XFEED_MEDIUM));
+  AssertEquals('off', EqCrossfeedName(EQ_XFEED_OFF));
+  AssertEquals('A strength that is none', 'off', EqCrossfeedName(9));
+  AssertTrue(EqCrossfeedFromName(' STRONG ', Got) and (Got = EQ_XFEED_STRONG));
+  AssertFalse(EqCrossfeedFromName('strongest', Got));
+  AssertEquals(EQ_XFEED_OFF, Got);
 end;
 
 initialization

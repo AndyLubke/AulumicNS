@@ -30,6 +30,10 @@ interface
 uses
   Classes, SysUtils, uDbStore, uPlaylistFile;
 
+const
+  { the kind of the snapshot file, as its first bytes say (also for a backup's check) }
+  PLAYLISTS_SNAPSHOT_MAGIC = 'AUNSPLST';
+
 type
   TPlaylistKind = (pkNormal, pkAuto);
 
@@ -133,7 +137,7 @@ uses
   uOSUtils, AuLog, uAppStrings;
 
 const
-  PL_MAGIC                 = 'AUNSPLST';
+  PL_MAGIC                 = PLAYLISTS_SNAPSHOT_MAGIC;
   PL_JOURNAL_MAGIC         = 'AUNSPJNL';
   PL_JOURNAL_COMPACT_BYTES = 8 * 1024 * 1024;
   JR_PL_PUT                = 1;

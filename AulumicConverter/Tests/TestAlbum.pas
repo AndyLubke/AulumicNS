@@ -372,6 +372,7 @@ var
   R: TConvertResult;
   I: Integer;
 begin
+  R := Default(TConvertResult);
   M := Music(132300);
   WritePieces(M, LENGTHS);
   FOpt.SampleRate := 96000;
@@ -454,6 +455,7 @@ var
   R, N: Integer;
   One: TConvertResult;
 begin
+  One := Default(TConvertResult);
   M := Music(10001);
   FOpt.IfExists := ieReplace;
   for N := 0 to High(FRAMES) do
@@ -483,6 +485,7 @@ var
   I, R, Factor, At, V: Integer;
   One: TConvertResult;
 begin
+  One := Default(TConvertResult);
   M := nil;
   SetLength(M, N * 2);
   for I := 0 to WIDTH - 1 do
@@ -582,6 +585,7 @@ var
   I, C: Integer;
   One: TConvertResult;
 begin
+  One := Default(TConvertResult);
   Loud := nil;
   SetLength(Loud, 20000 * 2);
   for I := 0 to 19999 do

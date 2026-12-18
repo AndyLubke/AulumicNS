@@ -10,34 +10,34 @@ unit AuResample;
   L / M, Kaiser windowed sinc, two stages for ratios of 3 and more)
   with these resampler settings:
 
-  - Quality: the precision in bits like soxr (0 = 32, 1 = 28, 2 = 24,
-    3 = 20, 4 = 16 bits); the stop band attenuation is 6.02 dB per bit.
+  - Quality: the precision in bits (0 = 32, 1 = 28, 2 = 24, 3 = 20,
+    4 = 16 bits); the stop band attenuation is 6.02 dB per bit.
   - Bandwidth: where the pass band ends, in % of the Nyquist frequency of
-    the lower rate (soxr passband_end).
+    the lower rate.
   - Anti-aliasing: where the stop band starts, in % of that Nyquist
-    frequency (soxr stopband_begin): 100 = no aliasing / imaging at all,
-    105 / 110 = a little of the transition band beyond Nyquist.
+    frequency: 100 = no aliasing / imaging at all, 105 / 110 = a little of
+    the transition band beyond Nyquist.
   - Phase response, separately for up- and downsampling:
-      linear        symmetric filter, pre- and post-ringing (soxr 50)
-      minimum       no pre-ringing, the ringing comes after the transient
-                    (soxr 0); made from the linear filter with the cepstral
-                    method (same magnitude response)
-      intermediate  the phase half way between both (soxr 25): the same
-                    magnitude, the mean of the minimum and the linear phase
+      linear        symmetric filter, pre- and post-ringing
+      minimum       no pre-ringing, the ringing comes after the transient;
+                    made from the linear filter with the cepstral method
+                    (same magnitude response)
+      intermediate  the phase half way between both: the same magnitude,
+                    the mean of the minimum and the linear phase
 
   Designing a long minimum phase filter takes some time (FFTs of up to 2^20
-  points), so every designed filter is kept (FilterCache) and shared by all
-  converters with the same parameters - a seek or the next track of an
-  album does not design again.
+  points), so every designed filter is kept (Cache; ClearFilterCache) and
+  shared by all converters with the same parameters - a seek or the next
+  track of an album does not design again.
 
   A stage runs in direct form or, where that is cheaper, in FFT form
   (overlap-save, blocks at fixed stream positions; SetResampleFft). The inner
   loops are also written in SSE2 and AVX assembler with the same result bit
   for bit (SetResampleSimd).
 
-  TAuStreamResampler has a streaming interface like
-  libsoxr's: Process takes input frames, returns how many it used and how many
-  output frames it wrote (interleaved doubles). Call Flush once at the end
+  TAuStreamResampler is a streaming interface: Process takes input frames,
+  returns how many it used and how many output frames it wrote
+  (interleaved doubles). Call Flush once at the end
   of the input, or the last block of an FFT stage never comes out.
   =============================================================================}
 
@@ -174,7 +174,7 @@ type
     property Stage2: TAuPolyStage read FS2;
   end;
 
-  { TAuStreamResampler - the soxr style streaming interface }
+  { TAuStreamResampler - the streaming interface }
 
   TAuStreamResampler = class
   private
@@ -201,7 +201,7 @@ type
     property Resampler: TAuResampler read FRes;
   end;
 
-{ the stop band attenuation for a quality index (soxr precision bits) }
+{ the stop band attenuation for a quality index (its precision in bits) }
 function QualityAttenuation(Quality: Integer): Double;
 { the phase of a setting index (0 linear, 1 intermediate, 2 minimum) }
 function PhaseOfSetting(Index: Integer): TAuPhase;
@@ -1091,7 +1091,7 @@ begin
   FFT(Re, Im, NFFT, True);
   { The response is circular. The minimum phase one starts at 0; the
     intermediate one starts before its delay (that part wraps to the end of
-    the buffer), as soxr's does. Both ends are found from the point opposite
+    the buffer). Both ends are found from the point opposite
     the peak: the samples before the start and after the end may hold only
     Limit / 2 of the energy each (summed from the far side, so the small
     values are not lost against the total) }

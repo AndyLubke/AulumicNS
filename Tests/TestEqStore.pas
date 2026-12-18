@@ -50,6 +50,7 @@ type
     procedure AKeptOriginalNeverGoesToAnotherProfile;
     procedure TheChoicesTakeNoLineBreakAndKeepTheLatest;
     procedure TheArrowSaysWhatPlays;
+    procedure TheCrossfeedStaysWithItsProfile;
   end;
 
 implementation
@@ -617,6 +618,43 @@ begin
   AssertEquals('A profile without a name', 'EQ: parametric', SoundHintText(False, True, False, ''));
   AssertEquals('Compared with off', 'EQ: off to compare (Ctrl+Shift+T)', SoundHintText(True, True, False, 'X'));
   AssertEquals('The parametric EQ comes before the 5-band one', 'EQ: X', SoundHintText(False, True, True, 'X'));
+  { the profile's crossfeed is named with it }
+  AssertEquals('EQ: Sundara, crossfeed medium', SoundHintText(False, True, False, 'Sundara', EQ_XFEED_MEDIUM));
+  AssertEquals('EQ: parametric, crossfeed light', SoundHintText(False, True, False, '', EQ_XFEED_LIGHT));
+  AssertEquals('None', 'EQ: Sundara', SoundHintText(False, True, False, 'Sundara', EQ_XFEED_OFF));
+  AssertEquals('A strength that is none', 'EQ: Sundara', SoundHintText(False, True, False, 'Sundara', 7));
+  AssertEquals('Not with the 5-band EQ', 'EQ: 5-band', SoundHintText(False, False, True, '', EQ_XFEED_STRONG));
+  AssertEquals('Not when off', 'EQ: off', SoundHintText(False, False, False, 'Sundara', EQ_XFEED_STRONG));
+  AssertEquals('Not while compared with off', 'EQ: off to compare (Ctrl+Shift+T)',
+    SoundHintText(True, True, False, 'Sundara', EQ_XFEED_STRONG));
+end;
+
+{ saved, loaded, duplicated, exported and imported again, the crossfeed
+  stays; Restore original goes back to the file as it came (none) }
+procedure TTestEqStore.TheCrossfeedStaysWithItsProfile;
+var
+  P, Q: TEqProfile;
+  N, Copy_, Back, Why: string;
+begin
+  WriteText(FSrc + 'Sundara.txt', HD650);
+  AssertTrue(FStore.ImportFile(FSrc + 'Sundara.txt', N, Why));
+  AssertTrue(FStore.Load(N, P, Why));
+  AssertEquals('As it came', EQ_XFEED_OFF, P.Crossfeed);
+  P.Crossfeed := EQ_XFEED_MEDIUM;
+  AssertTrue(FStore.Save(N, P, Why));
+  AssertTrue(FStore.Load(N, Q, Why));
+  AssertEquals('Saved and loaded', EQ_XFEED_MEDIUM, Q.Crossfeed);
+  AssertTrue(EqSameProfile(P, Q));
+  AssertTrue(FStore.Duplicate(N, Copy_, Why));
+  AssertTrue(FStore.Load(Copy_, Q, Why));
+  AssertEquals('The copy', EQ_XFEED_MEDIUM, Q.Crossfeed);
+  AssertTrue(FStore.ExportTo(N, FSrc + 'Out.txt', Why));
+  AssertTrue(FStore.ImportFile(FSrc + 'Out.txt', Back, Why));
+  AssertTrue(FStore.Load(Back, Q, Why));
+  AssertEquals('Exported and imported', EQ_XFEED_MEDIUM, Q.Crossfeed);
+  AssertTrue(FStore.RestoreOriginal(N, Why));
+  AssertTrue(FStore.Load(N, Q, Why));
+  AssertEquals('The original has none', EQ_XFEED_OFF, Q.Crossfeed);
 end;
 
 initialization

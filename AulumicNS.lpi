@@ -26,8 +26,8 @@
       <UseVersionInfo Value="True"/>
       <MajorVersionNr Value="1"/>
       <MinorVersionNr Value="1"/>
-      <BuildNr Value="33"/>
-      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 Andy" ProductName="Aulumic" ProductVersion="1.1.0.33"/>
+      <BuildNr Value="34"/>
+      <StringTable FileDescription="Aulumic bit-perfect music player" LegalCopyright="Copyright (c) 2026 Andy" ProductName="Aulumic" ProductVersion="1.1.0.34"/>
     </VersionInfo>
     <BuildModes Count="2">
       <Item1 Name="Debug" Default="True"/>
@@ -777,6 +777,26 @@
         <Filename Value="src/app/uEqStore.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit173>
+      <Unit174>
+        <Filename Value="src/app/uDataBackup.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit174>
+      <Unit175>
+        <Filename Value="src/app/uAppBackup.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit175>
+      <Unit176>
+        <Filename Value="src/audio/AuWaveform.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit176>
+      <Unit177>
+        <Filename Value="src/audio/AuSpectrum.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit177>
+      <Unit178>
+        <Filename Value="src/app/uArtistFinder.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit178>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

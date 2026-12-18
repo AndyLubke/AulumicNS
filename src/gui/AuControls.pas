@@ -37,8 +37,13 @@ type
 
   { TAuControl - base of all controls }
 
+  { paints a control's background in its place (the owner's picture or gradient
+    seen through it) }
+  TAuBackEvent = procedure(Sender: TObject; G: TGfx) of object;
+
   TAuControl = class(TCustomControl)
   private
+    FOnBackPaint: TAuBackEvent;
     FBackRole: TAuRole;
     FFocusOnClick: Boolean;
     FGesX, FGesY, FGesAcc: Integer;      // the pan gesture: last point, rest of a row
@@ -116,6 +121,10 @@ type
     procedure RenderTo(G: TGfx);
     function EffBack: TARGB;
     function ParentBack: TARGB;
+    { the background: OnBackPaint when the owner paints it, else EffBack.
+      A control that may stand on a picture fills its background with this }
+    procedure FillBack(G: TGfx);
+    property OnBackPaint: TAuBackEvent read FOnBackPaint write FOnBackPaint;
     { the scroll position (pixels or rows; 0 = does not
       scroll) - read by the touch probe of the debug build }
     function ScrollOffset: Integer; virtual;
@@ -382,11 +391,14 @@ type
     FOnChange, FOnChangeEnd: TNotifyEvent;
     FHoverX: Integer;
     procedure SetPos(V: Double);
-    function TrackLeft: Single;
-    function TrackWidth: Single;
     function ValueAt(X: Integer): Double;
     procedure UserSet(V: Double; Final: Boolean);
   protected
+    function TrackLeft: Single;
+    function TrackWidth: Single;
+    { the track under the knob; a slider that shows more than a line (the
+      seek bar's waveform) draws it here }
+    procedure DrawTrack(G: TGfx; FX: Single; AFill: TARGB); virtual;
     function GesturePan: Integer; override;   // a touch drag moves the knob
     procedure DoPaint(G: TGfx); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
@@ -1784,6 +1796,12 @@ begin
   else Result := clBg;
 end;
 
+procedure TAuControl.FillBack(G: TGfx);
+begin
+  if Assigned(FOnBackPaint) then FOnBackPaint(Self, G)
+  else G.FillRect(0, 0, Width, Height, EffBack);
+end;
+
 function TAuControl.EffBack: TARGB;
 begin
   if FBackRole <> crInherit then Result := RoleColor(FBackRole)
@@ -2083,7 +2101,7 @@ var
   Fg, Bg: TARGB;
   R, CX, CY, D: Single;
 begin
-  G.FillRect(0, 0, Width, Height, EffBack);
+  FillBack(G);
   D := Math.Min(Width, Height);
   R := D / 2;
   CX := Width / 2;
@@ -2684,21 +2702,30 @@ begin
   Result := FMin + T * (FMax - FMin);
 end;
 
-procedure TAuSlider.DoPaint(G: TGfx);
+{ the track: its line, and the part up to the position (FX pixels from
+  TrackLeft) in AFill }
+procedure TAuSlider.DrawTrack(G: TGfx; FX: Single; AFill: TARGB);
 var
-  TY, TH, FX, KX: Single;
-  Hot: Boolean;
-  Fill: TARGB;
+  TY, TH: Single;
 begin
-  G.FillRect(0, 0, Width, Height, EffBack);
-  Hot := FHover or FDragging or ShowFocus;
   TH := S(4);
   TY := (Height - TH) / 2;
   G.FillRound(TrackLeft, TY, TrackWidth, TH, TH / 2, clThumb);
+  if FX > 0 then G.FillRound(TrackLeft, TY, Math.Max(TH, FX), TH, TH / 2, AFill);
+end;
+
+procedure TAuSlider.DoPaint(G: TGfx);
+var
+  FX, KX: Single;
+  Hot: Boolean;
+  Fill: TARGB;
+begin
+  FillBack(G);
+  Hot := FHover or FDragging or ShowFocus;
   FX := TrackWidth * (FPos - FMin) / (FMax - FMin);
   if Hot or FAlwaysAccent then Fill := clAccent else Fill := clTextDim;
   if not Enabled then Fill := clBorderHi;
-  if FX > 0 then G.FillRound(TrackLeft, TY, Math.Max(TH, FX), TH, TH / 2, Fill);
+  DrawTrack(G, FX, Fill);
   if (Hot or FAlwaysThumb) and Enabled then
   begin
     KX := TrackLeft + FX;
@@ -4790,7 +4817,7 @@ end;
 procedure TAuSegmented.DoPaint(G: TGfx);
 var
   I: Integer;
-  X0, W, IconW, TW: Single;
+  X0, W, IconW, TW, CW, CY: Single;
   C: TARGB;
   F: TGfxFont;
   HasIcon: Boolean;
@@ -4799,6 +4826,10 @@ begin
   G.FillRound(0, 0, Width, Height, Height / 2, Blend(EffBack, clText, 0.07));
   W := SegW;
   F := UIFont(12.5, True);
+  { the content sits a little above the middle, so the accent line under the
+    chosen part has room below it (the same for every part, so they stay in
+    line) }
+  CY := (Height - S(3)) / 2;
   for I := 0 to FItems.Count - 1 do
   begin
     X0 := S(3) + I * W;
@@ -4813,16 +4844,27 @@ begin
     else C := clTextDim;
     HasIcon := (I <= High(FIcons)) and (FIcons[I] <> icNone);
     if HasIcon and (FItems[I] = '') then
-      DrawIcon(G, FIcons[I], X0 + W / 2, Height / 2, S(15), C)
+    begin
+      CW := S(15);
+      DrawIcon(G, FIcons[I], X0 + W / 2, CY, CW, C);
+    end
     else if HasIcon then
     begin
       IconW := S(15);
       TW := TextWidth(FItems[I], F);
-      DrawIcon(G, FIcons[I], X0 + (W - IconW - S(6) - TW) / 2 + IconW / 2, Height / 2, IconW, C);
-      G.Text(FItems[I], X0 + (W - IconW - S(6) - TW) / 2 + IconW + S(6), 0, TW + S(4), Height, F, C, 0, 1, tfNoEllipsis);
+      CW := IconW + S(6) + TW;
+      DrawIcon(G, FIcons[I], X0 + (W - CW) / 2 + IconW / 2, CY, IconW, C);
+      G.Text(FItems[I], X0 + (W - CW) / 2 + IconW + S(6), 0, TW + S(4), Height - S(3), F, C, 0, 1, tfNoEllipsis);
     end
     else
-      G.Text(FItems[I], X0, 0, W, Height, F, C, 1, 1);
+    begin
+      CW := Min(TextWidth(FItems[I], F), W - S(12));
+      G.Text(FItems[I], X0, 0, W, Height - S(3), F, C, 1, 1);
+    end;
+    { the chosen part: an accent line under its content - a shape as well as
+      a shade, so the choice does not rest on colour alone }
+    if I = FIndex then
+      G.FillRound(X0 + (W - CW) / 2, Height - S(3) - SF(4.5), CW, SF(2.5), SF(1.25), clAccent);
   end;
 end;
 

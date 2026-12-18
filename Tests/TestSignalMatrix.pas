@@ -34,7 +34,7 @@ uses
 
 type
   TMatrixFile = (mfWav1644, mfWav2448, mfWav2496, mfFlac1644, mfFlac2444, mfFlac51, mfDsf64, mfDff64, mfWavRg,
-    mfWavRgHeld, mfWavRgPart);
+    mfWavRgHeld, mfWavRgPart, mfWavMono);
 
   TMatrixRow = record
     Name: string;
@@ -46,7 +46,7 @@ type
     VolumeFixed: Boolean;     // Preferences: Lock volume to 100 %
     ToDsd: Integer;           // > 0: PCM is converted to DSD at this multiple of 44.1 kHz
     ReplayGain: Boolean;      // ReplayGain on (Track)
-    Eq: Integer;              // the equalizer: 0 off, 1 on with a profile, 2 on with a profile that does nothing
+    Eq: Integer;              // the equalizer: 0 off, 1 on with a profile, 2 on with a profile that does nothing, 3 a profile with crossfeed, 4 crossfeed alone
   end;
 
   TTestSignalMatrix = class(TPlaybackTestBase)
@@ -74,8 +74,26 @@ uses
 const
   FILE_NAMES: array[TMatrixFile] of string = ('wav 16/44.1', 'wav 24/48', 'wav 24/96', 'flac 16/44.1',
     'flac 24/44.1', 'flac 5.1 16/44.1', 'dsf DSD64', 'dff DSD64', 'wav 16/44.1 tagged -6.02 dB',
-    'wav 16/44.1 tagged +1.85 dB with its peak at full scale', 'wav 16/44.1 tagged +3.00 dB with its peak at 0.8');
+    'wav 16/44.1 tagged +1.85 dB with its peak at full scale', 'wav 16/44.1 tagged +3.00 dB with its peak at 0.8',
+    'wav 16/44.1 mono');
   STATE_NAMES: array[TAuStageState] of string = ('-', 'unchanged', 'CHANGED');
+
+{ a WAV file of one channel, 16 bit at 44.1 kHz: a sine below full scale }
+procedure WriteMonoWav(const APath: string; AFrames: Integer);
+var
+  Raw: TBytes;
+  N, V: Integer;
+begin
+  Raw := nil;
+  SetLength(Raw, AFrames * 2);
+  for N := 0 to AFrames - 1 do
+  begin
+    V := Round(0.5 * Sin(2.0 * Pi * 997 * N / 44100) * 32767.0);
+    Raw[N * 2] := Byte(V and $FF);
+    Raw[N * 2 + 1] := Byte((V shr 8) and $FF);
+  end;
+  WriteWavData(APath, 44100, 16, 1, Raw);
+end;
 
 function SixChannelSample(AFrame, AChannel, ABits: Integer): Integer;
 begin
@@ -101,6 +119,8 @@ begin
   WriteTestDsf(FFiles[mfDsf64], 4096 * 60);
   FFiles[mfDff64] := FDir + 'a.dff';
   WriteTestDff(FFiles[mfDff64], 4096 * 60);
+  FFiles[mfWavMono] := FDir + 'mono1644.wav';
+  WriteMonoWav(FFiles[mfWavMono], 30000);
   FFiles[mfWavRg] := FDir + 'rg1644.wav';
   WritePatternWav(FFiles[mfWavRg], 30000, 44100, 0, 16);
   AddWavId3Tag(FFiles[mfWavRg], ['TXXX', 'REPLAYGAIN_TRACK_GAIN'#0'-6.02 dB']);
@@ -205,6 +225,21 @@ begin
   Base := FILE_NAMES[mfDsf64] + ', equalizer on, ' + VOL_NAMES[0] + ', ';
   AddRow(Base + 'DSD as DoP', mfDsf64, True, False, 0, 0, 1000, False, 0, False, 1);
   AddRow(Base + 'DSD to PCM, resampling off or DSD excluded', mfDsf64, False, False, 0, 0, 1000, False, 0, False, 1);
+  { the profile's crossfeed: with its filters, alone, resampled, and with a
+    DSD file as DSD (not applied) }
+  Base := FILE_NAMES[mfWav1644] + ', equalizer with crossfeed, ' + VOL_NAMES[0] + ', ';
+  AddRow(Base + 'resampling off', mfWav1644, False, False, 0, 0, 1000, False, 0, False, 3);
+  AddRow(Base + 'resampled to 176.4 / 192 kHz', mfWav1644, False, True, 176400, 192000, 1000, False, 0, False, 3);
+  AddRow(FILE_NAMES[mfWav1644] + ', crossfeed alone, ' + VOL_NAMES[0] + ', resampling off', mfWav1644, False, False,
+    0, 0, 1000, False, 0, False, 4);
+  AddRow(FILE_NAMES[mfDsf64] + ', equalizer with crossfeed, ' + VOL_NAMES[0] + ', DSD as DoP', mfDsf64, True, False,
+    0, 0, 1000, False, 0, False, 3);
+  { one channel: nothing to cross - crossfeed alone leaves it bit-perfect,
+    with filters only the filters are named }
+  AddRow(FILE_NAMES[mfWavMono] + ', crossfeed alone, ' + VOL_NAMES[0] + ', resampling off', mfWavMono, False, False,
+    0, 0, 1000, False, 0, False, 4);
+  AddRow(FILE_NAMES[mfWavMono] + ', equalizer with crossfeed, ' + VOL_NAMES[0] + ', resampling off', mfWavMono, False,
+    False, 0, 0, 1000, False, 0, False, 3);
 end;
 
 { plays the row until two buffers are out and writes down what the program
@@ -235,7 +270,8 @@ begin
   C.ToneTrebleHz := 10000;
   C.EqOn := ARow.Eq > 0;
   C.EqProfile := EqFlatProfile;
-  if ARow.Eq = 1 then
+  if ARow.Eq in [3, 4] then C.EqProfile.Crossfeed := EQ_XFEED_MEDIUM;
+  if ARow.Eq in [1, 3] then
   begin
     C.EqProfile.PreampDB := -4.5;
     EqAdd(C.EqProfile.Left, EqFilter(ekLowShelf, 105, 4.5, 0.7));
@@ -282,6 +318,8 @@ begin
     Si.EqName := 'Test profile';
     Si.EqFilters := EqFilterCount(C.EqProfile);
     Si.EqPreampDB := C.EqProfile.PreampDB;
+    if Si.MonoSource then Si.EqCrossfeed := EqCrossfeedFor(C.EqProfile.Crossfeed, Si.OutRate, 1)
+    else Si.EqCrossfeed := EqCrossfeedFor(C.EqProfile.Crossfeed, Si.OutRate, Si.Channels);
   end;
   O := FRecorder.Opens(FRecorder.OpenCount - 1);
   Meta := ReadTrackMetadata(FFiles[ARow.Kind], False);

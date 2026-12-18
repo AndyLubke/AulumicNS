@@ -8,8 +8,11 @@ unit uLastFmScraper;
   Fetches the artist information of Artist Info on one worker thread: the
   biography from the Last.fm API (with the user's own API key from the
   settings) or, without a key or when Last.fm has none, the introduction of
-  the English Wikipedia article; the picture from Wikipedia and, when that
-  finds none, from TheAudioDB. Wikipedia pages are checked with Wikidata.
+  the English Wikipedia article; the picture the artist's Wikidata item
+  names, else the article's own picture - only one whose author and licence
+  the wiki names, which are kept beside it. The article is found through
+  MusicBrainz and Wikidata (uArtistFinder); when they do not know the artist,
+  its title is guessed and the page checked with Wikidata.
 
   No API key is built in. WinHTTP is part of Windows, so no DLL ships with
   the program.
@@ -21,7 +24,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, fpjson, jsonparser, Windows, SyncObjs,
-  uSettingsManager;
+  uSettingsManager, uArtistFinder;
 
 type
   TLastFmBioEvent = procedure(const AArtistName, ABioText, AImagePath: string) of object;
@@ -49,6 +52,12 @@ type
     FJobArtist     : string;       // Guarded by FLock
     FJobForce      : Boolean;      // Guarded by FLock
     FJobApiKey     : string;       // Guarded by FLock
+    FJobAlbums     : TStringArray; // Guarded by FLock
+    FJobLang       : string;       // Guarded by FLock: the second language, '' = none
+    FNowLang       : string;       // of the lookup being worked on (worker only)
+    FNowUnanswered : Boolean;      // a request of this lookup got no answer (worker only)
+    FNowGeneration : Integer;      // the lookup being worked on (worker only)
+    FNowForce      : Boolean;
     FJobGeneration : Integer;      // Guarded by FLock
     FResults       : TList;        // PLastFmResult items, guarded by FLock
     FActiveRequest : Pointer;      // Running WinHTTP request handle, guarded by FLock
@@ -62,15 +71,18 @@ type
     function  HttpGet(const AUrl: string; AGeneration: Integer; AMaxBytes: Int64;
       ADest: TStream; ANoCache: Boolean; out AStatus: Integer): Boolean;
     procedure ProcessJob(const AArtistName: string; AForceRefresh: Boolean;
-      const AApiKey: string; AGeneration: Integer);
+      const AApiKey: string; const AAlbums: TStringArray; AGeneration: Integer);
+    function  FinderFetch(const AUrl: string): string;
   protected
     procedure Execute; override;
   public
     constructor Create(ACallback: TLastFmBioEvent);
     destructor Destroy; override;
 
-    // UI thread only
-    procedure RequestArtist(const AArtistName: string; AForceRefresh: Boolean);
+    // UI thread only. AAlbums: some albums of the artist, which tell artists
+    // of one name apart
+    procedure RequestArtist(const AArtistName: string; AForceRefresh: Boolean;
+      const AAlbums: TStringArray = nil);
     procedure Cancel;
   end;
 
@@ -85,7 +97,7 @@ function SimpleURLEncode(const S: string): string;
 function ResolveArtistCacheDir(const AArtist: string): string;
 
 type
-  TBioSource = (bsNone, bsLastFm, bsWikipedia);
+  TBioSource = (bsNone, bsLastFm, bsWikipedia, bsWikidata);
 
 // Reads the answer of Wikipedia's page query (extracts + pageprops,
 // formatversion 2). True with the introduction as paragraphs, the page's title
@@ -93,7 +105,33 @@ type
 // has a text. AIsDisambiguation tells a disambiguation page from a missing one.
 function ParseWikipediaIntro(const AJson: string; out AText, ATitle, AItemID: string;
   out AIsDisambiguation: Boolean): Boolean;
-function WikipediaPageUrl(const ATitle: string): string;
+function WikipediaPageUrl(const ATitle: string; const ALang: string = 'en'): string;
+// The language of an article address as WikipediaPageUrl makes it ('en',
+// 'nl' ...), '' for any other address - only such an address is opened
+function WikipediaLanguageOfUrl(const AUrl: string): string;
+// The second language of artist texts for a setting (ARTIST_LANG_OPTIONS):
+// for the automatic choice the first of this PC's languages that is not
+// English (WindowsLanguages), else the chosen one, '' for none and for
+// English - an artist without an English article is looked up in it
+function OtherWikiLanguage(const ASetting: string = 'auto'): string;
+// What Windows says of the user's languages, the most telling first: the
+// display language, the preferred languages, the regional format, and the
+// main language of the country that is set
+function WindowsLanguages: TStringArray;
+// a language's English name ("Dutch"), its code in capitals when Windows
+// does not know it
+function LanguageEnglishName(const ALang: string): string;
+// Wikidata's one-line description as the text of an artist without an
+// article: a sentence that begins with a capital and ends with a full stop
+function ArtistDescriptionText(const ADescription: string): string;
+// True when that description may be the artist's text: there is one, its
+// item is known, and the finder found NO article - an article that only
+// could not be fetched this time must not be replaced by one line
+function DescriptionStandsIn(const AArticleTitle, ADescription, AItem: string): Boolean;
+// True when a request got no answer to judge by: none at all, or the
+// server's word that it cannot answer now (too busy, an error of its own).
+// A "not found" is an answer.
+function RequestWentUnanswered(AGot: Boolean; AStatus: Integer): Boolean;
 // Reads the answer of Last.fm's artist.getinfo. The biography as plain text,
 // or '' with AErrorMsg: ERR_BIO_NOT_FOUND when Last.fm does not know the
 // artist or has no text for it, ERR_LASTFM_KEY_REJECTED for a key it does not
@@ -103,7 +141,10 @@ function ParseLastFmBio(const AJson: string; out AErrorMsg: string): string;
 function LastFmArtistUrl(const AArtist: string): string;
 // Where the saved biography in AArtistDir (with trailing delimiter) came
 // from: bsNone without one or for the user's own text. AUrl is the article's
-// address for bsWikipedia, else ''.
+// address for bsWikipedia and the item's page for bsWikidata (the one-line
+// description of an artist without an article), else ''. A downloaded text
+// without a source file is Last.fm's; with one that names no page of the
+// wikis it is bsNone.
 function ArtistBioSource(const AArtistDir: string; out AUrl: string): TBioSource;
 // GetJSON for an answer from the web; an answer nested deeper than 64
 // levels (outside its texts) raises an exception like any broken answer -
@@ -112,18 +153,37 @@ function GetCheckedJSON(const AJson: string): TJSONData;
 // The address of a picture named in a web answer, to be fetched over https
 // only: an http address in its https form, any other scheme ''
 function SecurePictureUrl(const AUrl: string): string;
+// What the program calls itself in its requests: its name and version and
+// where its maker is found, as the services ask of every program
+function HttpUserAgent: string;
+// True for an address of MusicBrainz, which takes one request a second
+function IsMusicBrainzUrl(const AUrl: string): Boolean;
+// The ids kept for an artist in AArtistDir (with trailing delimiter)
+function LoadArtistIds(const AArtistDir: string): TArtistIds;
+procedure SaveArtistIds(const AArtistDir: string; const AIds: TArtistIds);
+// The credit of the downloaded picture in AArtistDir: who made it, its
+// licence and the address of its page ('' unless it is a file page of the
+// wikis). False without a picture, for the user's own and for one saved
+// without a credit.
+function ArtistPictureCredit(const AArtistDir: string; out AUrl, AAuthor, ALicence: string): Boolean;
+procedure SaveArtistPictureCredit(const AArtistDir: string; const AInfo: TPictureInfo);
 
 // An artist for whom a lookup found no text is not asked again for a while
 // (EmptyLookupMemoryMs; never across a restart, and not with another key).
 // True for a text that says "nothing found" - not for one that says the
 // lookup itself failed (no connection, a refused key):
 function IsEmptyLookupText(const AText: string): Boolean;
-procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string);
+// ALang: the second language the lookup asked in ('' = none) - with another
+// one the answer may be another
+procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string; const ALang: string = '');
 // True with the text of that lookup while it is remembered
-function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string): Boolean;
+function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string;
+  const ALang: string = ''): Boolean;
 procedure ForgetEmptyArtistLookups;
 
 var
+  // stands in for the PC's language: a test sets it ('-' = none)
+  WikiLanguageOverride: string = '';
   EmptyLookupMemoryMs: QWord = 60 * 60 * 1000;
   // the clock of that memory (a test sets its own)
   EmptyLookupClock: function: QWord = nil;
@@ -131,7 +191,7 @@ var
 implementation
 
 uses
-  uAppStrings, uAppConsts, uMetaUtils, uOSUtils;
+  uAppStrings, uAppConsts, uMetaUtils, uOSUtils, uVersionHelper;
 
 var
   // The key for which Last.fm asked for a Pro subscription; used by the
@@ -153,9 +213,9 @@ begin
   if Assigned(EmptyLookupClock) then Result := EmptyLookupClock() else Result := GetTickCount64;
 end;
 
-function EmptyKey(const AArtist, AApiKey: string): string;
+function EmptyKey(const AArtist, AApiKey, ALang: string): string;
 begin
-  Result := UTF8Encode(WideLowerCase(UTF8Decode(Trim(AArtist)))) + #1 + AApiKey;
+  Result := UTF8Encode(WideLowerCase(UTF8Decode(Trim(AArtist)))) + #1 + AApiKey + #1 + ALang;
 end;
 
 function IsEmptyLookupText(const AText: string): Boolean;
@@ -166,13 +226,13 @@ begin
   Result := (T = ERR_BIO_NOT_FOUND) or (T = LBL_BIO_UNAVAILABLE) or (T = ERR_LASTFM_MISSING_API_KEY);
 end;
 
-procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string);
+procedure NoteArtistLookupEmpty(const AArtist, AApiKey, AText: string; const ALang: string);
 var
   K: string;
   I, N: Integer;
 begin
   if (Trim(AArtist) = '') or not IsEmptyLookupText(AText) then Exit;
-  K := EmptyKey(AArtist, AApiKey);
+  K := EmptyKey(AArtist, AApiKey, ALang);
   EnterCriticalSection(EmptyLock);
   try
     N := Length(EmptyLookups);
@@ -192,14 +252,15 @@ begin
   end;
 end;
 
-function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string): Boolean;
+function ArtistLookupWasEmpty(const AArtist, AApiKey: string; out AText: string;
+  const ALang: string): Boolean;
 var
   K: string;
   I: Integer;
 begin
   Result := False;
   AText := '';
-  K := EmptyKey(AArtist, AApiKey);
+  K := EmptyKey(AArtist, AApiKey, ALang);
   EnterCriticalSection(EmptyLock);
   try
     for I := 0 to High(EmptyLookups) do
@@ -270,7 +331,127 @@ const
   MAX_JSON_BYTES  = 4 * BYTES_PER_MB;
   MAX_IMAGE_BYTES = 25 * BYTES_PER_MB;
 
-  HTTP_USER_AGENT = 'Aulumic (Windows audio player)';  // the program's name
+  HTTP_AGENT_NAME    = 'Aulumic';
+  HTTP_AGENT_CONTACT = 'https://aulumic.nl';
+  MUSICBRAINZ_HOST   = 'https://musicbrainz.org/';
+  // MusicBrainz refuses every request of an address that sends more than
+  // one a second; a little more room than that
+  MUSICBRAINZ_PACE_MS = 1100;
+  // it answers 503 while its servers are busy: tried again once, soon - a
+  // longer wait would hold back the text, which the guessed title finds too
+  MUSICBRAINZ_RETRIES  = 1;
+  MUSICBRAINZ_RETRY_MS = 1500;
+  // a picture is asked for at this width, one of the wikis' standard sizes
+  PICTURE_WIDTH = 960;
+
+var
+  // when the last request to MusicBrainz ended (worker only)
+  MusicBrainzAskedAt: QWord = 0;
+  MusicBrainzAsked: Boolean = False;
+
+function HttpUserAgent: string;
+var
+  V: string;
+begin
+  // a program file without version information has none to name
+  V := Trim(GetAppVersion);
+  Result := HTTP_AGENT_NAME;
+  if (V <> '') and (V[1] in ['0'..'9']) then Result := Result + '/' + V;
+  Result := Result + ' ( ' + HTTP_AGENT_CONTACT + ' )';
+end;
+
+function IsMusicBrainzUrl(const AUrl: string): Boolean;
+begin
+  Result := SameText(Copy(AUrl, 1, Length(MUSICBRAINZ_HOST)), MUSICBRAINZ_HOST);
+end;
+
+function LoadArtistIds(const AArtistDir: string): TArtistIds;
+var
+  L: TStringList;
+begin
+  Result.MbId := '';
+  Result.Item := '';
+  if not FileExists(AArtistDir + FILE_ARTIST_IDS) then Exit;
+  L := TStringList.Create;
+  try
+    try
+      L.LoadFromFile(AArtistDir + FILE_ARTIST_IDS, TEncoding.UTF8);
+      Result := ArtistIdsFromText(L.Text);
+    except
+      // a file that cannot be read: the artist is looked up again
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+function ArtistPictureCredit(const AArtistDir: string; out AUrl, AAuthor, ALicence: string): Boolean;
+var
+  L: TStringList;
+begin
+  Result := False;
+  AUrl := '';
+  AAuthor := '';
+  ALicence := '';
+  if (AArtistDir = '') or (not FileExists(AArtistDir + FILE_ARTIST_IMAGE)) or
+     FileExists(AArtistDir + FILE_ARTIST_IMAGE_USER) or
+     (not FileExists(AArtistDir + FILE_ARTIST_IMAGE_SOURCE)) then
+    Exit;
+  L := TStringList.Create;
+  try
+    try
+      L.LoadFromFile(AArtistDir + FILE_ARTIST_IMAGE_SOURCE, TEncoding.UTF8);
+    except
+      Exit;
+    end;
+    if L.Count > 0 then AUrl := Trim(L[0]);
+    if L.Count > 1 then AAuthor := CleanCreditText(L[1]);
+    if L.Count > 2 then ALicence := CleanCreditText(L[2]);
+    // the address is opened in the browser: only a file page of the wikis
+    if not IsPicturePageUrl(AUrl) then AUrl := '';
+    Result := (AUrl <> '') or (AAuthor <> '') or (ALicence <> '');
+  finally
+    L.Free;
+  end;
+end;
+
+procedure SaveArtistPictureCredit(const AArtistDir: string; const AInfo: TPictureInfo);
+var
+  L: TStringList;
+begin
+  L := TStringList.Create;
+  try
+    L.Add(AInfo.PageUrl);
+    L.Add(CleanCreditText(AInfo.Author));
+    L.Add(CleanCreditText(AInfo.Licence));
+    try
+      SaveStringsAtomic(L, AArtistDir + FILE_ARTIST_IMAGE_SOURCE, TEncoding.UTF8);
+    except
+      // the picture then shows without its credit line
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+procedure SaveArtistIds(const AArtistDir: string; const AIds: TArtistIds);
+var
+  L: TStringList;
+begin
+  L := TStringList.Create;
+  try
+    L.Text := ArtistIdsToText(AIds);
+    if L.Count = 0 then Exit;
+    try
+      if not DirectoryExists(AArtistDir) then ForceDirectories(AArtistDir);
+      SaveStringsAtomic(L, AArtistDir + FILE_ARTIST_IDS, TEncoding.UTF8);
+    except
+      // not kept: the artist is looked up again next time
+    end;
+  finally
+    L.Free;
+  end;
+end;
 
 function AL_WinHttpOpen(pszAgentW: PWideChar; dwAccessType: DWORD; pszProxyW,
   pszProxyBypassW: PWideChar; dwFlags: DWORD): HINTERNET; stdcall;
@@ -537,8 +718,11 @@ begin
 end;
 
 const
-  WIKIPEDIA_PAGE_PREFIX = 'https://en.wikipedia.org/wiki/';
-  WIKIPEDIA_INTRO_URL   = 'https://en.wikipedia.org/w/api.php?action=query' +
+  // a title may be 255 bytes, each three characters once encoded
+  WIKIPEDIA_URL_MAX     = 1200;
+  WIKIPEDIA_HOST_TAIL   = '.wikipedia.org';
+  WIKIPEDIA_PAGE_PATH   = '/wiki/';
+  WIKIPEDIA_INTRO_QUERY = '/w/api.php?action=query' +
     '&prop=extracts%7Cpageprops&exintro=1&explaintext=1&redirects=1' +
     '&format=json&formatversion=2&titles=';
   // A shorter text is a stub line, not a biography
@@ -674,11 +858,143 @@ begin
   end;
 end;
 
-function WikipediaPageUrl(const ATitle: string): string;
+function GetLocaleInfoEx(lpLocaleName: PWideChar; LCType: DWORD; lpLCData: PWideChar;
+  cchData: Integer): Integer; stdcall; external 'kernel32.dll' name 'GetLocaleInfoEx';
+
+function GetUserDefaultUILanguage: Word; stdcall; external 'kernel32.dll' name 'GetUserDefaultUILanguage';
+
+function GetUserPreferredUILanguages(dwFlags: DWORD; pulNumLanguages: PULONG; pwszLanguagesBuffer: PWideChar;
+  pcchLanguagesBuffer: PULONG): BOOL; stdcall; external 'kernel32.dll' name 'GetUserPreferredUILanguages';
+function GetUserDefaultLocaleName(lpLocaleName: PWideChar; cchLocaleName: Integer): Integer; stdcall;
+  external 'kernel32.dll' name 'GetUserDefaultLocaleName';
+function GetUserGeoID(GeoClass: DWORD): LongInt; stdcall; external 'kernel32.dll' name 'GetUserGeoID';
+function GetGeoInfoW(Location: LongInt; GeoType: DWORD; lpGeoData: PWideChar; cchData: Integer;
+  LangId: Word): Integer; stdcall; external 'kernel32.dll' name 'GetGeoInfoW';
+
+function WindowsLanguages: TStringArray;
+const
+  LOCALE_SISO639LANGNAME = $59;
+  MUI_LANGUAGE_NAME      = $8;
+  GEOCLASS_NATION        = 16;
+  GEO_ISO2               = 4;
+  GEOID_NOT_AVAILABLE    = -1;
+var
+  Buf: array[0..1023] of WideChar;
+  N, Geo: Integer;
+  Count, Size: ULONG;
+  P: PWideChar;
+
+  procedure Add(const S: string);
+  begin
+    if S = '' then Exit;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := S;
+  end;
+
 begin
-  if Trim(ATitle) = '' then
+  Result := nil;
+  // the language Windows is shown in
+  N := GetLocaleInfoW(MAKELCID(GetUserDefaultUILanguage, SORT_DEFAULT), LOCALE_SISO639LANGNAME, @Buf[0], Length(Buf));
+  if N > 1 then Add(UTF8Encode(UnicodeString(PWideChar(@Buf[0]))));
+  // the preferred languages: names one after another, an empty one at the end
+  Count := 0;
+  Size := Length(Buf);
+  FillChar(Buf, SizeOf(Buf), 0);
+  if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, @Count, @Buf[0], @Size) then
+  begin
+    Buf[High(Buf)] := #0;
+    Buf[High(Buf) - 1] := #0;
+    P := @Buf[0];
+    while (P^ <> #0) and (Length(Result) < 16) do
+    begin
+      Add(UTF8Encode(UnicodeString(P)));
+      Inc(P, Length(UnicodeString(P)) + 1);
+    end;
+  end;
+  // the regional format
+  N := GetUserDefaultLocaleName(@Buf[0], 85);
+  if N > 1 then Add(UTF8Encode(UnicodeString(PWideChar(@Buf[0]))));
+  // the country
+  Geo := GetUserGeoID(GEOCLASS_NATION);
+  if Geo <> GEOID_NOT_AVAILABLE then
+  begin
+    N := GetGeoInfoW(Geo, GEO_ISO2, @Buf[0], 16, 0);
+    if N > 1 then Add(LanguageOfCountry(UTF8Encode(UnicodeString(PWideChar(@Buf[0])))));
+  end;
+end;
+
+function OtherWikiLanguage(const ASetting: string): string;
+begin
+  if ASetting = ARTIST_LANG_NONE then
     Exit('');
-  Result := WIKIPEDIA_PAGE_PREFIX +
+  if (ASetting <> '') and (ASetting <> ARTIST_LANG_AUTO) then
+    Result := PickOtherLanguage([ASetting])
+  else if WikiLanguageOverride <> '' then
+    Result := PickOtherLanguage([WikiLanguageOverride])
+  else
+    Result := PickOtherLanguage(WindowsLanguages);
+end;
+
+function DescriptionStandsIn(const AArticleTitle, ADescription, AItem: string): Boolean;
+begin
+  Result := (AArticleTitle = '') and (Trim(ADescription) <> '') and IsWikidataItem(AItem);
+end;
+
+function RequestWentUnanswered(AGot: Boolean; AStatus: Integer): Boolean;
+begin
+  Result := (not AGot) or (AStatus <= 0) or (AStatus = 429) or (AStatus >= 500);
+end;
+
+function ArtistDescriptionText(const ADescription: string): string;
+begin
+  Result := Trim(ADescription);
+  if Result = '' then Exit;
+  if Result[1] in ['a'..'z'] then Result[1] := UpCase(Result[1]);
+  if not (Result[Length(Result)] in ['.', '!', '?']) then Result := Result + '.';
+end;
+
+function LanguageEnglishName(const ALang: string): string;
+const
+  LOCALE_SENGLISHLANGUAGENAME = $1001;
+var
+  Buf: array[0..127] of WideChar;
+  W: UnicodeString;
+  N: Integer;
+begin
+  Result := UpperCase(ALang);
+  if not IsWikiLanguage(ALang) then Exit;
+  W := UnicodeString(ALang);
+  if ALang = 'no' then W := 'nb';
+  N := GetLocaleInfoEx(PWideChar(W), LOCALE_SENGLISHLANGUAGENAME, @Buf[0], Length(Buf));
+  if N > 1 then Result := UTF8Encode(UnicodeString(PWideChar(@Buf[0])));
+  // Windows names a language it does not know "Unknown Language (xx)"
+  if (Result = '') or (Pos('Unknown', Result) = 1) then Result := UpperCase(ALang);
+  if ALang = 'no' then Result := 'Norwegian';
+end;
+
+function WikipediaLanguageOfUrl(const AUrl: string): string;
+var
+  P, I: Integer;
+  Lang, Rest: string;
+begin
+  Result := '';
+  if (Copy(AUrl, 1, 8) <> 'https://') or (Length(AUrl) > WIKIPEDIA_URL_MAX) then Exit;
+  P := Pos(WIKIPEDIA_HOST_TAIL + WIKIPEDIA_PAGE_PATH, AUrl);
+  if P < 11 then Exit;
+  Lang := Copy(AUrl, 9, P - 9);
+  if not IsWikiLanguage(Lang) then Exit;
+  Rest := Copy(AUrl, P + Length(WIKIPEDIA_HOST_TAIL + WIKIPEDIA_PAGE_PATH), MaxInt);
+  if Rest = '' then Exit;
+  for I := 1 to Length(Rest) do
+    if not (Rest[I] in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '%']) then Exit;
+  Result := Lang;
+end;
+
+function WikipediaPageUrl(const ATitle: string; const ALang: string): string;
+begin
+  if (Trim(ATitle) = '') or not IsWikiLanguage(ALang) then
+    Exit('');
+  Result := 'https://' + ALang + WIKIPEDIA_HOST_TAIL + WIKIPEDIA_PAGE_PATH +
     SimpleURLEncode(StringReplace(Trim(ATitle), ' ', '_', [rfReplaceAll]));
 end;
 
@@ -772,12 +1088,17 @@ begin
   end;
 
   // The address is opened in the browser: only an encoded article address
-  if (Pos(WIKIPEDIA_PAGE_PREFIX, Line) <> 1) or
-     (Length(Line) <= Length(WIKIPEDIA_PAGE_PREFIX)) or (Length(Line) > 600) then
+  // or the page of a Wikidata item
+  if WikidataItemOfUrl(Line) <> '' then
+  begin
+    Result := bsWikidata;
+    AUrl   := Line;
     Exit;
-  for I := Length(WIKIPEDIA_PAGE_PREFIX) + 1 to Length(Line) do
-    if not (Line[I] in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '%']) then
-      Exit;
+  end;
+  // a source file that names no such page says nothing: no line, rather
+  // than the name of another source
+  if WikipediaLanguageOfUrl(Line) = '' then
+    Exit(bsNone);
 
   Result := bsWikipedia;
   AUrl   := Line;
@@ -831,18 +1152,31 @@ begin
   inherited Destroy;
 end;
 
-procedure TLastFmWorker.RequestArtist(const AArtistName: string; AForceRefresh: Boolean);
+procedure TLastFmWorker.RequestArtist(const AArtistName: string; AForceRefresh: Boolean;
+  const AAlbums: TStringArray);
 var
   Gen    : Integer;
   ApiKey : string;
+  Lang   : string;
+  I      : Integer;
 begin
-  // Read the setting here, on the UI thread (never inside the worker)
+  // Read the settings here, on the UI thread (never inside the worker)
   ApiKey := '';
+  Lang   := OtherWikiLanguage;
   if Assigned(AppSettings) then
+  begin
     ApiKey := Trim(AppSettings.Data.LastFmApiKey);
+    Lang   := OtherWikiLanguage(AppSettings.Data.ArtistInfoLanguage);
+  end;
+  UniqueString(Lang);
   UniqueString(ApiKey);
 
   Gen := InterlockedIncrement(FGeneration);
+
+  // Abort the download of an older request right away instead of waiting
+  // for it to finish or time out - before the new job is there to be taken,
+  // so it is never a request of the new job that is closed
+  CloseActiveRequest;
 
   FLock.Enter;
   try
@@ -850,15 +1184,19 @@ begin
     UniqueString(FJobArtist);
     FJobForce      := AForceRefresh;
     FJobApiKey     := ApiKey;
+    FJobLang       := Lang;
+    SetLength(FJobAlbums, Length(AAlbums));
+    for I := 0 to High(AAlbums) do
+    begin
+      FJobAlbums[I] := AAlbums[I];
+      UniqueString(FJobAlbums[I]);
+    end;
     FJobGeneration := Gen;
     FHasJob        := True;
   finally
     FLock.Leave;
   end;
 
-  // Abort the download of an older request right away instead of waiting
-  // for it to finish or time out
-  CloseActiveRequest;
   FWakeEvent.SetEvent;
 end;
 
@@ -1117,14 +1455,15 @@ var
   JArtist  : string;
   JForce   : Boolean;
   JApiKey  : string;
+  JAlbums  : TStringArray;
   JGen     : Integer;
 begin
   // One WinHTTP session for the lifetime of the worker. Prefer the system
   // proxy settings (Windows 8.1+), fall back to the WinHTTP default.
-  FSession := AL_WinHttpOpen(PWideChar(UnicodeString(HTTP_USER_AGENT)),
+  FSession := AL_WinHttpOpen(PWideChar(UnicodeString(HttpUserAgent)),
                 AL_WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0);
   if FSession = nil then
-    FSession := AL_WinHttpOpen(PWideChar(UnicodeString(HTTP_USER_AGENT)),
+    FSession := AL_WinHttpOpen(PWideChar(UnicodeString(HttpUserAgent)),
                   AL_WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0);
   if FSession <> nil then
     AL_WinHttpSetTimeouts(FSession, HTTP_TIMEOUT_RESOLVE, HTTP_TIMEOUT_CONNECT,
@@ -1146,6 +1485,10 @@ begin
         JGen    := FJobGeneration;
         UniqueString(JArtist);
         UniqueString(JApiKey);
+        JAlbums := FJobAlbums;
+        FJobAlbums := nil;
+        FNowLang := FJobLang;
+        UniqueString(FNowLang);
         FHasJob := False;
       finally
         FLock.Leave;
@@ -1156,7 +1499,7 @@ begin
 
       // One failing lookup must never stop the worker
       try
-        ProcessJob(JArtist, JForce, JApiKey, JGen);
+        ProcessJob(JArtist, JForce, JApiKey, JAlbums, JGen);
       except
         // Swallow: the panel keeps its previous content
       end;
@@ -1175,9 +1518,65 @@ end;
 // Worker thread: one lookup. It is cancelled through IsCancelled (not
 // Terminated), delivers its result with PostResult (never Synchronize) and
 // uses WinHTTP for the transport.
-procedure TLastFmWorker.ProcessJob(const AArtistName: string; AForceRefresh: Boolean;
-  const AApiKey: string; AGeneration: Integer);
+// Fetches an address for the finder, for the lookup being worked on.
+// Requests to MusicBrainz keep their distance from each other; the wait ends
+// at once when the lookup is cancelled.
+function TLastFmWorker.FinderFetch(const AUrl: string): string;
 var
+  SS: TStringStream;
+  Status, Tries: Integer;
+  Wait: QWord;
+  ToMusicBrainz, Got: Boolean;
+begin
+  Result := '';
+  Got := False;
+  ToMusicBrainz := IsMusicBrainzUrl(AUrl);
+  Wait := MUSICBRAINZ_PACE_MS;
+  Tries := 0;
+  repeat
+    if ToMusicBrainz then
+      while MusicBrainzAsked and (GetTickCount64 - MusicBrainzAskedAt < Wait) do
+      begin
+        if IsCancelled(FNowGeneration) then Exit;
+        Sleep(50);
+      end;
+    if IsCancelled(FNowGeneration) then Exit;
+
+    Status := 0;
+    SS := TStringStream.Create('');
+    try
+      try
+        if HttpGet(AUrl, FNowGeneration, MAX_JSON_BYTES, SS, FNowForce, Status) and
+           (Status = 200) and (not IsCancelled(FNowGeneration)) then
+          Result := SS.DataString;
+      except
+        Result := '';
+      end;
+    finally
+      SS.Free;
+      if ToMusicBrainz then
+      begin
+        MusicBrainzAskedAt := GetTickCount64;
+        MusicBrainzAsked := True;
+      end;
+    end;
+    Inc(Tries);
+    Wait := MUSICBRAINZ_RETRY_MS;
+    Got := Got or (Status > 0);
+  until (Result <> '') or (not ToMusicBrainz) or (Status <> 503) or (Tries > MUSICBRAINZ_RETRIES);
+  if (Result = '') and RequestWentUnanswered(Got, Status) and (not IsCancelled(FNowGeneration)) then
+    FNowUnanswered := True;
+end;
+
+procedure TLastFmWorker.ProcessJob(const AArtistName: string; AForceRefresh: Boolean;
+  const AApiKey: string; const AAlbums: TStringArray; AGeneration: Integer);
+var
+  // the article the finder found for FinderName ('' = none), asked once a lookup
+  // and the artist's Wikidata item ('' = not known)
+  // and the language of that article ('en', or the PC's)
+  // and the item's one-line description ('' = none)
+  FinderName, FinderTitle, FinderItem, FinderLang, FinderDesc: string;
+  FinderAsked: Boolean;
   ArtistDir, JsonFile: string;
   FirstArtist, CleanedArtist, PrimaryArtist, FallbackArtist, ActiveArtist: string;
   ResultText, ResultImagePath: string;
@@ -1220,23 +1619,30 @@ var
   var
     SS: TStringStream;
     Status: Integer;
+    Got: Boolean;
   begin
     Result := '';
     if Cancelled then
       Exit;
 
+    Got := False;
+    Status := 0;
     SS := TStringStream.Create('');
     try
       try
-        if HttpGet(AUrl, AGeneration, MAX_JSON_BYTES, SS, AForceRefresh, Status) and
-           (AcceptAnyStatus or (Status = 200)) and (not Cancelled) then
+        Got := HttpGet(AUrl, AGeneration, MAX_JSON_BYTES, SS, AForceRefresh, Status);
+        if Got and (AcceptAnyStatus or (Status = 200)) and (not Cancelled) then
           Result := SS.DataString;
       except
         Result := '';
+        Got := False;
       end;
     finally
       SS.Free;
     end;
+    // nothing to judge by: this lookup is not remembered as "nothing found"
+    if RequestWentUnanswered(Got, Status) and (not Cancelled) then
+      FNowUnanswered := True;
   end;
 
   // ===========================================================================
@@ -1399,7 +1805,10 @@ var
                   if WikiUrl <> '' then
                   begin
                     SL.Text := WikiUrl;
-                    SaveStringsAtomic(SL, ArtistDir + FILE_ARTIST_BIO_SOURCE, TEncoding.UTF8);
+                    // a text whose source cannot be kept would be credited
+                    // wrongly at the next opening: it is fetched again then
+                    if not SaveStringsAtomic(SL, ArtistDir + FILE_ARTIST_BIO_SOURCE, TEncoding.UTF8) then
+                      SysUtils.DeleteFile(JsonFile);
                   end;
                 end;
               except
@@ -1483,14 +1892,28 @@ var
         // Atomic replace (no delete-then-rename gap)
         if DownscaleImageFile(TempImgPath, 800) and (not Cancelled) then
           Result := CommitAtomicFile(TempImgPath, ResultImagePath, False);
-        // A downloaded picture is not the user's own
+        // A downloaded picture is not the user's own, and the credit of the
+        // picture before is not its credit
         if Result then
+        begin
           SysUtils.DeleteFile(ArtistDir + FILE_ARTIST_IMAGE_USER);
+          SysUtils.DeleteFile(ArtistDir + FILE_ARTIST_IMAGE_SOURCE);
+        end;
       end;
     finally
       if FileExists(TempImgPath) then
         SysUtils.DeleteFile(TempImgPath);
     end;
+  end;
+
+  // Fetches a picture of the wikis and keeps its credit beside it
+  function TakePicture(const AInfo: TPictureInfo): boolean;
+  begin
+    Result := (not Cancelled) and DownloadAndProcessImage(AInfo.Url);
+    // a lookup cancelled meanwhile (the user's own picture, or its removal)
+    // leaves no credit behind
+    if Result and (not Cancelled) then
+      SaveArtistPictureCredit(ArtistDir, AInfo);
   end;
 
   // Asks Wikidata whether an entry is a music artist, by the
@@ -1540,12 +1963,58 @@ var
     end;
   end;
 
+  // The title of the artist's English Wikipedia article as MusicBrainz and
+  // Wikidata name it, or '' when they do not know the artist. What they
+  // found is kept in the artist's folder, so the search runs once; Refresh
+  // searches anew.
+  function FoundArticle(const ACandidateName: string): string;
+  var
+    Dir, Site, Desc: string;
+    Ids, Was: TArtistIds;
+  begin
+    Result := '';
+    Site := '';
+    Desc := '';
+    if Cancelled or (ACandidateName = '') then
+      Exit;
+    if FinderAsked and (FinderName = ACandidateName) then
+      Exit(FinderTitle);
+
+    Dir := AppMusicInfoDir + SanitizeFolderName(ACandidateName) + DirectorySeparator;
+    Ids.MbId := '';
+    Ids.Item := '';
+    if not AForceRefresh then
+      Ids := LoadArtistIds(Dir);
+    Was := Ids;
+    try
+      // the English article; without one, the article in the PC's language
+      Result := FindArtistArticleEx(ACandidateName, AAlbums, Ids, @FinderFetch,
+        ['enwiki', WikiSiteOfLanguage(FNowLang)], Site, Desc);
+    except
+      Result := '';
+    end;
+    if Cancelled then
+      Exit('');
+    if (Ids.MbId <> Was.MbId) or (Ids.Item <> Was.Item) then
+      SaveArtistIds(Dir, Ids);
+
+    FinderName  := ACandidateName;
+    FinderTitle := Result;
+    FinderItem  := Ids.Item;
+    FinderDesc  := Desc;
+    FinderLang  := LanguageOfWikiSite(Site);
+    if FinderLang = '' then
+      FinderLang := 'en';
+    FinderAsked := True;
+  end;
+
   // The introduction of the English Wikipedia article ASearchName. AIsOther:
   // the name leads to a disambiguation page or to a page that is not about a
   // music artist, so "<name> (musician)" / "<name> (band)" are worth a try.
-  // When Wikidata gives no answer, the text is accepted.
+  // When Wikidata gives no answer, the text is accepted. AKnown: the article
+  // is the artist's, so Wikidata is not asked. ALang: the article's Wikipedia.
   function TryFetchWikipediaBio(const ASearchName: string; out AIsOther: boolean;
-    out APageUrl: string): string;
+    out APageUrl: string; AKnown: Boolean = False; const ALang: string = 'en'): string;
   var
     JSONResp, IntroText, Title, ItemID: string;
     Disambig: Boolean;
@@ -1556,7 +2025,10 @@ var
     if Cancelled or (ASearchName = '') then
       Exit;
 
-    JSONResp := DownloadHTTPSJSON(WIKIPEDIA_INTRO_URL + SimpleURLEncode(ASearchName));
+    if not IsWikiLanguage(ALang) then
+      Exit;
+    JSONResp := DownloadHTTPSJSON('https://' + ALang + WIKIPEDIA_HOST_TAIL + WIKIPEDIA_INTRO_QUERY +
+      SimpleURLEncode(ASearchName));
     if (JSONResp = '') or Cancelled then
       Exit;
 
@@ -1566,7 +2038,7 @@ var
       Exit;
     end;
 
-    if (ItemID <> '') and (WikidataIsMusicArtist(ItemID) = 0) then
+    if (not AKnown) and (ItemID <> '') and (WikidataIsMusicArtist(ItemID) = 0) then
     begin
       AIsOther := True;
       Exit;
@@ -1575,14 +2047,24 @@ var
       Exit;
 
     Result   := IntroText;
-    APageUrl := WikipediaPageUrl(Title);
+    APageUrl := WikipediaPageUrl(Title, ALang);
   end;
 
   function WikipediaBioForName(const ACandidateName: string; out APageUrl: string): string;
   var
-    FuzzyName: string;
+    FuzzyName, Title: string;
     IsOther, Dummy: boolean;
   begin
+    // the article MusicBrainz and Wikidata name; guessing its title only
+    // when they know none
+    Title := FoundArticle(ACandidateName);
+    if Title <> '' then
+    begin
+      Result := TryFetchWikipediaBio(Title, Dummy, APageUrl, True, FinderLang);
+      if (Result <> '') or Cancelled then
+        Exit;
+    end;
+
     Result := TryFetchWikipediaBio(ACandidateName, IsOther, APageUrl);
 
     if (Result = '') and IsOther and (not Cancelled) then
@@ -1601,21 +2083,33 @@ var
 
     if Result = '' then
       APageUrl := '';
+
+    // No article anywhere: the one line Wikidata says of the artist, with
+    // the item's page as its source
+    if (Result = '') and (not Cancelled) and FinderAsked and (FinderName = ACandidateName) and
+       DescriptionStandsIn(FinderTitle, FinderDesc, FinderItem) then
+    begin
+      Result   := ArtistDescriptionText(FinderDesc);
+      APageUrl := WikidataItemUrl(FinderItem);
+    end;
   end;
 
-  function TryFetchWikipediaImage(const SearchName: string; out IsDisambiguation: boolean): boolean;
+  function TryFetchWikipediaImage(const SearchName: string; out IsDisambiguation: boolean;
+    AKnown: Boolean = False; const ALang: string = 'en'): boolean;
   var
     WikiUrl, JSONResp, ImgUrl, ThumbUrl, ItemID: string;
     WikiJSON, TypeNode, ImgNode: TJSONData;
     FormattedTitle: string;
+    Info: TPictureInfo;
   begin
     Result           := False;
     IsDisambiguation := False;
-    if Cancelled or (SearchName = '') then
+    if Cancelled or (SearchName = '') or not IsWikiLanguage(ALang) then
       Exit;
 
     FormattedTitle := StringReplace(SearchName, ' ', '_', [rfReplaceAll]);
-    WikiUrl        := 'https://en.wikipedia.org/api/rest_v1/page/summary/' + SimpleURLEncode(FormattedTitle);
+    WikiUrl        := 'https://' + ALang + WIKIPEDIA_HOST_TAIL + '/api/rest_v1/page/summary/' +
+                      SimpleURLEncode(FormattedTitle);
 
     JSONResp := DownloadHTTPSJSON(WikiUrl);
     if (JSONResp = '') or Cancelled then
@@ -1667,9 +2161,9 @@ var
 
     // A page that is not about a music artist (e.g. the word
     // "Biosphere") is treated like a disambiguation page, so the caller tries
-    // "<name> (musician)" / "<name> (band)" and TheAudioDB. When Wikidata gives
-    // no answer, the picture is accepted.
-    if (ItemID <> '') and (WikidataIsMusicArtist(ItemID) = 0) then
+    // "<name> (musician)" / "<name> (band)". When Wikidata gives no answer,
+    // the picture is accepted.
+    if (not AKnown) and (ItemID <> '') and (WikidataIsMusicArtist(ItemID) = 0) then
     begin
       IsDisambiguation := True;
       Exit(False);
@@ -1677,61 +2171,39 @@ var
     if Cancelled then
       Exit(False);
 
-    Result := DownloadAndProcessImage(ImgUrl);
-
-    // The full-size image can be too large to decode
-    // (> 8192 px); Wikipedia's smaller version is tried next
-    if (not Result) and (not Cancelled) and (ThumbUrl <> '') and (ThumbUrl <> ImgUrl) then
-      Result := DownloadAndProcessImage(ThumbUrl);
-  end;
-
-  function TryFetchAudioDbImage(const SearchName: string): boolean;
-  var
-    AudioDbUrl, JSONResp, ImgUrl: string;
-    AudioDbJSON, ArtistsArray, ThumbNode: TJSONData;
-  begin
-    Result := False;
-    if Cancelled or (SearchName = '') then
-      Exit;
-
-    AudioDbUrl := 'https://www.theaudiodb.com/api/v1/json/123/search.php?s=' + SimpleURLEncode(SearchName);
-
-    JSONResp := DownloadHTTPSJSON(AudioDbUrl);
-    if (JSONResp = '') or Cancelled then
-      Exit;
-
-    ImgUrl := '';
-    try
-      AudioDbJSON := GetCheckedJSON(JSONResp);
-      try
-        if Assigned(AudioDbJSON) then
-        begin
-          ArtistsArray := AudioDbJSON.FindPath('artists');
-          if Assigned(ArtistsArray) and (ArtistsArray.JSONType = jtArray) and (ArtistsArray.Count > 0) then
-          begin
-            ThumbNode := ArtistsArray.Items[0].FindPath('strArtistThumb');
-            if Assigned(ThumbNode) and (ThumbNode.JSONType = jtString) and (ThumbNode.AsString <> '') then
-              ImgUrl := ThumbNode.AsString;
-          end;
-        end;
-      finally
-        AudioDbJSON.Free;
-      end;
-    except
-      // Silently swallow JSON errors
-    end;
-
-    Result := DownloadAndProcessImage(ImgUrl);
+    Info := Default(TPictureInfo);
+    // Only a picture that can be credited: the wiki says who made it and
+    // under which licence, and hands it out at the width asked for. One the
+    // article shows as an exception to copyright is not taken.
+    Result := FindUrlPicture(ImgUrl, PICTURE_WIDTH, @FinderFetch, Info) and TakePicture(Info);
   end;
 
   function TryFetchArtistImageForName(const CandidateName: string): boolean;
   var
-    FuzzyName: string;
+    FuzzyName, Title: string;
     WasDisambig, DummyDisambig: boolean;
+    Info: TPictureInfo;
   begin
     Result := False;
     if Cancelled or (CandidateName = '') then
       Exit;
+
+    Info := Default(TPictureInfo);
+    // 0. The picture the artist's Wikidata item names, then the article
+    //    MusicBrainz and Wikidata name
+    Title := FoundArticle(CandidateName);
+    if (FinderItem <> '') and (not Cancelled) then
+    begin
+      Result := FindItemPicture(FinderItem, PICTURE_WIDTH, @FinderFetch, Info) and TakePicture(Info);
+      if Result or Cancelled then
+        Exit;
+    end;
+    if Title <> '' then
+    begin
+      Result := TryFetchWikipediaImage(Title, DummyDisambig, True, FinderLang);
+      if Result or Cancelled then
+        Exit;
+    end;
 
     // 1. Primary Wikipedia lookup
     Result := TryFetchWikipediaImage(CandidateName, WasDisambig);
@@ -1744,24 +2216,25 @@ var
         Result := TryFetchWikipediaImage(CandidateName + ' (band)', DummyDisambig);
     end;
 
-    // 3. Dedicated music database lookup (TheAudioDB)
-    if (not Result) and (not Cancelled) then
-      Result := TryFetchAudioDbImage(CandidateName);
-
-    // 4. Accent-stripped fallback
+    // 3. Accent-stripped fallback
     if (not Result) and (not Cancelled) then
     begin
       FuzzyName := StripAccents(CandidateName);
       if FuzzyName <> CandidateName then
-      begin
         Result := TryFetchWikipediaImage(FuzzyName, DummyDisambig);
-        if (not Result) and (not Cancelled) then
-          Result := TryFetchAudioDbImage(FuzzyName);
-      end;
     end;
   end;
 
 begin
+  FNowGeneration      := AGeneration;
+  FNowForce           := AForceRefresh;
+  FNowUnanswered      := False;
+  FinderName          := '';
+  FinderTitle         := '';
+  FinderItem          := '';
+  FinderLang          := 'en';
+  FinderDesc          := '';
+  FinderAsked         := False;
   ResultText          := LBL_BIO_UNAVAILABLE;
   Remembered          := False;
   RememberedText      := '';
@@ -1799,7 +2272,7 @@ begin
   begin
     // Loaded directly from MusicInfo disk cache (zero network calls)
   end
-  else if (not AForceRefresh) and ArtistLookupWasEmpty(AArtistName, AApiKey, RememberedText) then
+  else if (not AForceRefresh) and ArtistLookupWasEmpty(AArtistName, AApiKey, RememberedText, FNowLang) then
   begin
     // asked a while ago and nothing was found: the same answer, no network
     Remembered      := True;
@@ -1871,9 +2344,10 @@ begin
   if (not Cancelled) and ((not NeedImageFetch) or ImageFound) then
     PostResult(AGeneration, AArtistName, ResultText, ResultImagePath);
 
-  // nothing found: not asked again at the next opening
-  if (not Cancelled) and (not Remembered) then
-    NoteArtistLookupEmpty(AArtistName, AApiKey, ResultText);
+  // nothing found: not asked again at the next opening - unless a request
+  // got no answer, which the next opening may find otherwise
+  if (not Cancelled) and (not Remembered) and (not FNowUnanswered) then
+    NoteArtistLookupEmpty(AArtistName, AApiKey, ResultText, FNowLang);
 end;
 
 initialization

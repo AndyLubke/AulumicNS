@@ -27,7 +27,9 @@ unit AuMainForm;
   tree's actions, the folder watcher, play counts); AuMainForm_playlist.inc
   the playlists (the selector, the View menu, drag and drop, M3U);
   AuMainForm_dialogs.inc Properties, the tag writer and the ReplayGain scan;
-  AuMainForm_nowview.inc the full screen view and the mini player.
+  AuMainForm_nowview.inc the full screen view and the mini player;
+  AuMainForm_remote.inc the remote control (the server, the commands of the
+  devices and what they are shown).
 
   The engine has built-in decoders and a built-in resampler and plays over
   WASAPI and ASIO; the library is the library manager, stored by uDbStore;
@@ -47,7 +49,7 @@ uses
   uAudioUtils, uMetaUtils, uOSUtils, uLibraryTypes, uLibraryManager, uUserStatsManager,
   uLibraryWatcher, uEngineStateManager, uPlaylistStore, uPlaylistFile, uPlaylistRows,
   uPlaylistImport, uAutoPlaylist, uMetadataCustodian, AuTagLoader, AuPropertiesForm, AuReplayGainForm, AuVirtualFolderForm,
-  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, AuParamEq, uEqStore, uUpdateCheck, uConverterLink{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
+  AuSignalPath, uSignalText, uCrashTracer, AuResample, uTonePresets, AuParamEq, AuWaveform, AuSpectrum, uEqStore, uDataBackup, uAppBackup, uUpdateCheck, uConverterLink{$IFDEF DEBUG}, AuTouchProbe{$ENDIF};
 
 type
   { a library list a device of the remote control has open: the place in the
@@ -90,14 +92,22 @@ type
     FLib: TLibraryPane;
     FPl: TPlaylistPane;
     FTransport: TTransportBar;
+    { the seek bar's waveform: the shapes of the playing and the following
+      track (made when the setting is on and something plays), the two
+      tracks last asked for, and a made-up shape for screenshots }
+    FWaveSvc: TWaveformService;
+    FWaveCur, FWaveNext: string;
+    FDemoWave: TWaveform;
     FStatus: TStatusStrip;
     FToast: TAuToast;
     FMainMenu, FPlaylistMenu, FViewMenu, FDeviceMenu, FRateMenu, FArtistMenu, FThemeMenu: TAuMenu;
+    FMeterMenu: TAuMenu;              // Main menu > View > Meter
     FShuffleMenu, FRepeatMenu, FMainViewMenu: TAuMenu;   // sub menus of the main menu (ticked in MainMenuPopup)
     FCtxMenu: TAuMenu;           // the last context menu (kept until its item ran)
     FIconBig, FIconSmall: HICON;
     FTone: TAuToneForm;
     FToneMenu: TAuMenu;               // the menu of the Tone Control button (kept until its item ran)
+    FSeekMenu: TAuMenu;               // the right-click menu of the seek bars (kept until its item ran)
     FSoundMenu: TAuMenu;              // the same list in Main menu > Playback
     FSoundNames: TStringList;         // the profiles those menus list
     FCompareMode: Integer;            // >= 0: what played before Compare with off switched it off
@@ -157,6 +167,13 @@ type
     FMeterAccMs: Double;
     FMeterNoDataMs: Integer;
     FMeterLastL, FMeterLastR: Single;
+    { the spectrum: its analysis, the samples of one picture, the bands
+      handed to the bars, and the gate that says which windows of the tap
+      count (reset when the tap comes on and at a new stream or a seek) }
+    FSpecAn, FSpecAnFine: TSpectrumAnalyser;   // thirds (banner), sixths (full screen)
+    FSpecBuf: array of Single;
+    FSpecLv, FSpecPk: array of Single;
+    FSpecGate: TSpectrumGate;
     FCpuText: string;
     FCpuTick: QWord;
     { library }
@@ -184,6 +201,10 @@ type
     FPrefsOldDevName: string;
     FUpdateCheck: TUpdateCheck;      // the check for a newer version at start, nil when done
     FUpdateCheckTick: QWord;         // when it began
+    FBackup: TAppBackupThread;       // the daily backup of the data, while it runs
+    FBackupNextTick: QWord;          // when the day's backup is looked for next (0: not yet set)
+    FBackupFailTick: QWord;          // when a backup failed last (0: none since the last good one)
+    FBackupNoted: set of TBackupOutcome;   // the failures the status line has said this session
     FRemoteLoaded: Boolean;          // the remote control's code and devices were taken from the settings
     FRemoteSeen: Integer;            // the server's state (TRemoteState) as the log has it
     FRemoteBusy: Boolean;            // a command of a device is being carried out
@@ -373,6 +394,8 @@ type
     function FailedSavesText: string;
     procedure TrySavesAgain;
     procedure CheckSaves;
+    procedure CheckDataBackup;
+    procedure StopDataBackup;
     function SaveNote: string;
     function AskNotSaved(const AItems: string): Boolean;
     procedure SaveBeforeClose;
@@ -398,6 +421,8 @@ type
     procedure UiTimerTick(Sender: TObject);
     procedure UpdateTimerPace;
     procedure UpdatePosition;
+    procedure UpdateWaveform;
+    procedure ShowDemoWave;
     procedure UpdateMeter;
     procedure UpdateEngineStatus;
     procedure UpdatePlaylistStatus;
@@ -460,6 +485,9 @@ type
     procedure FillSoundMenu(M: TAuMenu; AWithWindow: Boolean);
     procedure ToneMenuClick(Sender: TObject);
     procedure ToneContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure SeekContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure MnSeekRemaining(Sender: TObject);
+    function TotalTimeText(AProg, ADur: Double): string;
     procedure SoundPickOff(Sender: TObject);
     procedure SoundPickTone(Sender: TObject);
     procedure SoundPickProfile(Sender: TObject);
@@ -698,7 +726,16 @@ type
     procedure MnViewCompact(Sender: TObject);
     procedure MnViewTiles(Sender: TObject);
     procedure LibTileMode(Sender: TObject);
-    procedure MnViewPeakMeter(Sender: TObject);
+    procedure MnViewMeter(Sender: TObject);
+    procedure ApplyMeterKind;
+    procedure UpdateSpectrum(AHave: Boolean; ATap: LongInt; AElapsedMs: Double; ABanner: Boolean; AFull: TAuSpectrumBars);
+    procedure ShowDemoSpectrum(ABars: TAuSpectrumBars; T: Double);
+    procedure PassBands(An: TSpectrumAnalyser; ABars: TAuSpectrumBars);
+    procedure AddMeterChoices(AMenu: TAuMenu);
+    procedure MeterContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure FullContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure MnFullCoverColours(Sender: TObject);
+    procedure MnViewWaveform(Sender: TObject);
     procedure MnViewCursorFollows(Sender: TObject);
     procedure MnPlFavourite(Sender: TObject);
     function SelectionIsFavourite: Boolean;
@@ -725,7 +762,7 @@ implementation
 uses
   AuAudioTypes, ALCueSheet, ALCueCodePage, ALAudioEngine, ALPcmToDsdSource, ALOutputWasapi, AuFolderPicker, AuLogForm, AuDebugQueue, uSettingsLog,
   AuCoverViewer, AuArtistInfo, AuBooklet, AuHelp, uHangWatch, uDriveKeepAlive, ALHeadroom,
-  AuAbout, uVersionHelper, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes, AuRemoteServer, AuRemoteAccess, contnrs
+  AuAbout, uVersionHelper, uFileLockRegistry, uInputBlock, uShutdownBlock, AuFormatBoxes, uStartTimes, AuRemoteServer, AuRemoteAccess, contnrs
   {$IFDEF DEBUG}, AuDemoLibrary{$ENDIF};
 
 const
@@ -735,6 +772,13 @@ const
   NOW_ENTER_MINI = 3;
   NOW_LEAVE_MINI = 4;
   NOW_QUIT       = 5;
+
+{ the menus' name of the spectrum: it says when the window is too narrow for
+  it (the peak meter is in its place then) }
+function SpectrumMenuCaption(ASqueezed: Boolean): string;
+begin
+  if ASqueezed then Result := LBL_SPECTRUM_SQUEEZED else Result := 'Spectrum';
+end;
 
 { the list font sizes of the settings are 6 .. 20; the panes use pixels }
 function PaneTextPx(FontSize: Integer): Single;
@@ -1164,8 +1208,13 @@ begin
   FTransport.SetPlaying(True);
   FBanner.Playing := True;
   FBanner.ShowMeter := not Application.HasOption('ui-bench-nometer');
+  { --ui-bench-spectrum: the spectrum in the meter's place }
+  FBanner.ShowSpectrum := Application.HasOption('ui-bench-spectrum');
   FBanner.Meter.Active := FBanner.ShowMeter;
+  FBanner.Spectrum.Active := FBanner.ShowMeter;
   FTransport.Seek.Enabled := True;
+  { --ui-bench-nowave: the plain seek bar (the waveform's cost is the difference) }
+  if not Application.HasOption('ui-bench-nowave') then ShowDemoWave;
   FUiBenchTimer := TAuTimer.Create(Self);
   FUiBenchTimer.Interval := UI_TIMER_INTERVAL_MS;
   FUiBenchTimer.OnTimer := @UiBenchTimer;
@@ -1200,6 +1249,8 @@ begin
     FPl.List.Invalidate;
     FLib.Tree.Invalidate;
   end;
+  if FBanner.Spectrum.Visible and ((W = '') or (W = 'meter')) then
+    ShowDemoSpectrum(FBanner.Spectrum, T);
   if FBanner.Meter.Active and ((W = '') or (W = 'meter')) then
   begin
     { like music: a slow envelope, peaks that differ from read to read }
@@ -1259,8 +1310,31 @@ var
 begin
   FShuttingDown := True;
   FolderPickerWake := nil;
+  { the waveform's reader: nothing more is read, and the seek bar lets go
+    of the shape before it is freed }
+  try
+    FTransport.Seek.Wave := nil;
+    if FFull <> nil then FFull.Seek.Wave := nil;
+    if FMini <> nil then FMini.Seek.Wave := nil;
+    WaveformFileBusy := nil;
+    FreeAndNil(FWaveSvc);
+    FreeAndNil(FDemoWave);
+    SpectrumTapOn := False;
+    FreeAndNil(FSpecAn);
+    FreeAndNil(FSpecAnFine);
+    FreeAndNil(FSpecGate);
+  except
+    LogShutdownStepError('Destroy: stop the waveform');
+  end;
   { traced step by step; a failing step is written to
     ShutdownTraceLog.txt and the next ones still run (see FormCloseQuery) }
+  { (when the close did not go through FormCloseQuery) a step of its own:
+    a fault in another step must not leave the thread running }
+  try
+    StopDataBackup;
+  except
+    LogShutdownStepError('Destroy: stop the backup');
+  end;
   WriteShutDownTrace('Destroy: closing the tool windows');
   try
     StopHangWatch;     // (when the close did not go through FormCloseQuery)
@@ -1356,6 +1430,7 @@ begin
   FArtistMenu.Free;
   FCtxMenu.Free;
   FToneMenu.Free;
+  FSeekMenu.Free;
   FDeviceIds.Free;
   FSoundNames.Free;
   FMenuPlNames.Free;
@@ -1408,6 +1483,7 @@ begin
   FTransport.BtnDevice.OnClick := @DeviceClick;
   FTransport.BtnTone.OnClick := @ToneClick;
   FTransport.BtnTone.OnContextPopup := @ToneContextPopup;
+  FTransport.Seek.OnContextPopup := @SeekContextPopup;
   FTransport.BtnToneMenu.OnClick := @ToneMenuClick;
   FTransport.BtnVolume.OnClick := @VolumeClick;
   FTransport.Seek.OnChange := @SeekChange;
@@ -1421,6 +1497,7 @@ begin
   if TitleBar <> nil then FBanner.Top := TitleBar.Top + TitleBar.Height;
   FBanner.Height := S(EnsureRange(Dat.TopPanelHeight, BannerMinHeight, BannerMaxHeight));
   FBanner.ShowMeter := Dat.ShowPeakmeter;
+  FBanner.ShowSpectrum := Dat.MeterSpectrum;
   FBanner.OnCover := @BannerCover;
   FBanner.OnAlbum := @BannerAlbum;
   FBanner.OnArtist := @BannerArtist;
@@ -1430,6 +1507,9 @@ begin
   FBanner.OnHeart := @BannerHeart;
   FBanner.OnBooklet := @BannerBooklet;
   FBanner.OnContext := @BannerContext;
+  { a right-click on the meter or the spectrum: the banner's menu }
+  FBanner.Meter.OnContextPopup := @MeterContextPopup;
+  FBanner.Spectrum.OnContextPopup := @MeterContextPopup;
   FTopSplit := TAuSplitter.Create(Self);
   FTopSplit.Parent := Self;
   FTopSplit.Align := alTop;
@@ -1584,7 +1664,12 @@ begin
   end;
   M.AddSeparator;
   M.Add('Compact rows', @MnViewCompact);
-  M.Add('Peak meter', @MnViewPeakMeter);
+  Sub := M.AddSub('Meter', icNone);
+  FMeterMenu := Sub;
+  Sub.Add('Off', @MnViewMeter, icNone, '', 0).Tag := 0;
+  Sub.Add('Peak meter', @MnViewMeter, icNone, '', 1).Tag := 1;
+  Sub.Add('Spectrum', @MnViewMeter, icNone, '', 2).Tag := 2;
+  M.Add('Waveform in the seek bar', @MnViewWaveform);
   M.Add('Keep album headers in view', @MnPlSticky);
   M.Add('Cursor follows playback', @MnViewCursorFollows);
   M.Add('Library as tiles', @MnViewTiles, icNone, 'Ctrl+G');
@@ -1633,10 +1718,14 @@ begin
     FRepeatMenu.Item(I).Checked := (FPlayback <> nil) and (Ord(FPlayback.RepeatMode) = FRepeatMenu.Item(I).Tag);
   { the switches of the View menu (after the Theme sub menu and a separator) }
   FMainViewMenu.Item(2).Checked := AppSettings.Data.CompactRows;
-  FMainViewMenu.Item(3).Checked := AppSettings.Data.ShowPeakmeter;
-  FMainViewMenu.Item(4).Checked := AppSettings.Data.StickyHeaders;
-  FMainViewMenu.Item(5).Checked := AppSettings.Data.CursorFollowsPlayback;
-  FMainViewMenu.Item(6).Checked := FLib.TileMode;
+  FMeterMenu.Item(0).Checked := not AppSettings.Data.ShowPeakmeter;
+  FMeterMenu.Item(1).Checked := AppSettings.Data.ShowPeakmeter and not AppSettings.Data.MeterSpectrum;
+  FMeterMenu.Item(2).Checked := AppSettings.Data.ShowPeakmeter and AppSettings.Data.MeterSpectrum;
+  FMeterMenu.Item(2).Caption := SpectrumMenuCaption(FBanner.SpectrumSqueezed);
+  FMainViewMenu.Item(4).Checked := AppSettings.Data.WaveformSeekBar;
+  FMainViewMenu.Item(5).Checked := AppSettings.Data.StickyHeaders;
+  FMainViewMenu.Item(6).Checked := AppSettings.Data.CursorFollowsPlayback;
+  FMainViewMenu.Item(7).Checked := FLib.TileMode;
   { what plays, with the profiles there are now }
   FillSoundMenu(FSoundMenu, False);
 end;
@@ -1669,11 +1758,34 @@ begin
   FPl.List.DpiChanged;
 end;
 
-procedure TMainForm.MnViewPeakMeter(Sender: TObject);
+{ Main menu > View > Meter: Off, Peak meter or Spectrum (the item's Tag) }
+procedure TMainForm.MnViewMeter(Sender: TObject);
+var
+  K: Integer;
 begin
-  AppSettings.Data.ShowPeakmeter := not AppSettings.Data.ShowPeakmeter;
+  K := TAuMenuItem(Sender).Tag;
+  AppSettings.Data.ShowPeakmeter := K > 0;
+  AppSettings.Data.MeterSpectrum := K = 2;
+  ApplyMeterKind;
+end;
+
+{ the meter the settings ask for, in the banner and the full screen view }
+procedure TMainForm.ApplyMeterKind;
+begin
   FBanner.ShowMeter := AppSettings.Data.ShowPeakmeter;
+  FBanner.ShowSpectrum := AppSettings.Data.MeterSpectrum;
   FBanner.Changed;
+  if FFull <> nil then
+  begin
+    FFull.ShowMeter := AppSettings.Data.ShowPeakmeter;
+    FFull.ShowSpectrum := AppSettings.Data.MeterSpectrum;
+  end;
+end;
+
+procedure TMainForm.MnViewWaveform(Sender: TObject);
+begin
+  AppSettings.Data.WaveformSeekBar := not AppSettings.Data.WaveformSeekBar;
+  UpdateWaveform;
 end;
 
 { the library pane as tiles or as the tree (also the two buttons of the pane) }
@@ -1816,6 +1928,13 @@ begin
   StopHangWatch;
   BeginShutdownTrace;
   FShuttingDown := True;
+  { a backup in work stops before the final saves (it stops between two
+    files, in a moment) }
+  try
+    StopDataBackup;
+  except
+    LogShutdownStepError('Close: stop the backup');
+  end;
   StopReceiving;         // a later start no longer hands its files to this copy
   WriteShutDownTrace('Close: stopping the timer and the playback');
   try
@@ -1852,9 +1971,10 @@ begin
   end;
   WriteShutDownTrace('Close: saving the log');
   try
-    { always when Preferences > System says so, else only
-      when an error was logged }
-    SaveLog(not AppSettings.Data.AlwaysSaveLog);
+    { at every exit: the last session's log is what a report of a dropout,
+      a slow start or a scan needs; a session with an error also keeps a
+      dated copy }
+    SaveLog(False);
   except
     LogShutdownStepError('Close: save the log');
   end;
@@ -1923,6 +2043,79 @@ begin
   if SaveHasFailed(skSettings) then AppSettings.Save(Self);
   if SaveHasFailed(skLibrary) and not FLibrary.IsScanning then FLibrary.SaveDatabase;
   if SaveHasFailed(skStats) then UserStatsManager.SaveToFile;
+end;
+
+{ The daily backup of the data (uAppBackup), from the UI timer: a minute
+  after the start and then every ten minutes it is looked whether the day
+  has its backup; if not, a thread makes it. The thread's result is taken
+  here: a line in the log, and after a failure no new try for an hour and
+  the note in the status line - once a session for a failure of one kind
+  (a data folder that cannot be written would else say it every hour).
+  Never in a tool mode. }
+procedure TMainForm.CheckDataBackup;
+const
+  FIRST_LOOK_MS = 60 * 1000;
+  LOOK_MS       = 10 * 60 * 1000;
+  RETRY_MS      = 60 * 60 * 1000;
+var
+  T: QWord;
+  R: TBackupReport;
+begin
+  T := GetTickCount64;
+  if FBackup <> nil then
+  begin
+    if not FBackup.Done then Exit;
+    R := FBackup.Report;
+    FBackup.WaitFor;
+    FreeAndNil(FBackup);
+    case R.Outcome of
+      boDone:
+        begin
+          AddLog(BackupReportText(R));
+          FBackupFailTick := 0;
+        end;
+      boAlreadyToday, boNothingToCopy, boCancelled: ;
+      { nothing to back up now: looked at again in an hour, not in ten minutes }
+      boUnchanged: FBackupNextTick := T + RETRY_MS;
+    else
+      begin
+        AddLog(BackupReportText(R));
+        FBackupFailTick := T;
+        if FBackupFailTick = 0 then FBackupFailTick := 1;
+        if not (R.Outcome in FBackupNoted) then
+        begin
+          Include(FBackupNoted, R.Outcome);
+          FSaveNoteText := STATUS_BACKUP_NOT_MADE;
+          FSaveNoteTick := T;
+          FLastStatusTick := 0;         // the status line now
+        end;
+      end;
+    end;
+    Exit;
+  end;
+  if ErrorBoxesOff or not AppSettings.Data.BackupData then Exit;
+  if FBackupNextTick = 0 then
+  begin
+    FBackupNextTick := T + FIRST_LOOK_MS;
+    {$IFDEF DEBUG}
+    if Application.HasOption('backup-now') then FBackupNextTick := T + 2000;
+    {$ENDIF}
+  end;
+  if T < FBackupNextTick then Exit;
+  FBackupNextTick := T + LOOK_MS;
+  if (FBackupFailTick <> 0) and (T - FBackupFailTick < RETRY_MS) then Exit;
+  if AppBackupMadeOn(AppDataDir, Date) then Exit;
+  FBackup := TAppBackupThread.Create(AppDataDir, Date);
+end;
+
+{ at the end of the program: a backup in work stops between two files and
+  leaves nothing behind }
+procedure TMainForm.StopDataBackup;
+begin
+  if FBackup = nil then Exit;
+  FBackup.Cancel;
+  FBackup.WaitFor;
+  FreeAndNil(FBackup);
 end;
 
 { From the UI timer. A save that has just failed is said once in the status
@@ -2050,9 +2243,8 @@ begin
     LogShutdownStepError('Session end: save the library and the statistics');
   end;
   try
-    { always when Preferences > System says so, else only
-      when an error was logged }
-    SaveLog(not AppSettings.Data.AlwaysSaveLog);
+    { at every exit, as at a normal close }
+    SaveLog(False);
   except
     LogShutdownStepError('Session end: save the log');
   end;
@@ -2597,8 +2789,7 @@ begin
       FLib.Tree.DpiChanged;
       FPl.List.DpiChanged;
     end;
-    FBanner.ShowMeter := New.ShowPeakmeter;
-    FBanner.Changed;
+    ApplyMeterKind;
     { the engine }
     UpdateManagerConfig;
     if DeviceChanged then UpdateDeviceButton;
@@ -2897,6 +3088,13 @@ procedure TMainForm.ShotTick(Sender: TObject);
     { (about -16 / -18 dBFS: up to the amber; the meter rises 35 % of the
       way per read, so it reads a while) }
     for I := 1 to 30 do FBanner.Meter.SetLevels(0.16, 0.12);
+    { --shot-spectrum: the spectrum in the meter's place, made-up bands }
+    if Application.HasOption('shot-spectrum') then
+    begin
+      FBanner.ShowSpectrum := True;
+      FBanner.Changed;
+      ShowDemoSpectrum(FBanner.Spectrum, 1.3);
+    end;
     FBanner.Changed;
   end;
 
@@ -2917,6 +3115,7 @@ procedure TMainForm.ShotTick(Sender: TObject);
     Sec := StrToIntDef(Copy(Total, 1, C - 1), 0) * 60 + StrToIntDef(Copy(Total, C + 1, 2), 0);
     if Sec <= AT_SEC then Sec := 312;
     FTransport.Seek.Enabled := True;
+    ShowDemoWave;
     FTransport.Seek.Position := AT_SEC / Sec;
     FTransport.LblPos.Caption := FormatDuration(AT_SEC);
     FTransport.LblTotal.Caption := Total;
@@ -3186,7 +3385,7 @@ var
   Ts: TToneState;
   Tp: TTonePresets;
   Eq: TEqProfile;
-  Dir, Card: string;
+  Dir, Tab: string;
   WasOn: Boolean;
   CheckList: TTrackList;
   BoxesA, BoxesB: TFormatBoxes;
@@ -3238,41 +3437,47 @@ begin
            SL.Free;
          end;
        end;
-    4..11, 28..32, 35, 43, 47:
+    4..11, 28..32, 35, 43, 47, 49:
       begin
-        { Preferences. 4..10, 28, 29 and 35: the ten pages with their cards
-          closed, 24-prefs-<page>; 11: the Output page in the light theme;
-          30, 31, 32, 43, 47: a page with one card open and in view,
-          24-prefs-<page>-<card> (the numbers are the ones the twelve pages
-          of before had). prefs-fit.txt: the height each page needs with
-          its cards closed. }
+        { Preferences. The twelve pages with their first tab,
+          24-prefs-<page>; 11: the Output page in the light theme; 31, 32,
+          43, 49: a page with another tab shown, 24-prefs-<page>-<tab>.
+          prefs-fit.txt: the height each page and each tab needs. }
         if AIndex = 11 then SetTheme(tmLight, 0) else SetTheme(tmDark, 0);
         SL := TStringList.Create;
         WasOn := AppSettings.Data.Audio.ResamplePCM;
-        Card := '';
+        Tab := '';
         try
           if FLibrary <> nil then FLibrary.GetScanFolders(SL);
           case AIndex of
             11: begin I := PREFS_OUTPUT; AName := '31-prefs-light'; end;
-            30: begin I := PREFS_APPEARANCE; Card := CARD_MAINWINDOW; end;
-            31: begin I := PREFS_RESAMPLER; Card := CARD_FILTER; end;
-            32: begin I := PREFS_SYSTEM; Card := CARD_THREAD; end;
-            35: I := PREFS_SHORTCUTS;
-            43: begin I := PREFS_LIBRARY; Card := CARD_CUE; end;
-            47: begin I := PREFS_NETWORK; Card := CARD_REMOTE; end;
-            28, 29: I := AIndex - 28 + 7;
+            4: I := PREFS_LIBRARY;
+            5: I := PREFS_APPEARANCE;
+            6: I := PREFS_PLAYLISTS;
+            7: I := PREFS_OUTPUT;
+            8: I := PREFS_DSD;
+            9: I := PREFS_RESAMPLER;
+            10: I := PREFS_VOLUME;
+            28: I := PREFS_SYSTEM;
+            29: I := PREFS_NETWORK;
+            30: I := PREFS_MAINWINDOW;
+            31: begin I := PREFS_RESAMPLER; Tab := TAB_FILTER; end;
+            32: begin I := PREFS_SYSTEM; Tab := TAB_THREAD; end;
+            43: begin I := PREFS_LIBRARY; Tab := TAB_CUE; end;
+            47: I := PREFS_REMOTE;
+            49: begin I := PREFS_APPEARANCE; Tab := TAB_PANETEXT; end;
           else
-            I := AIndex - 4;
+            I := PREFS_SHORTCUTS;
           end;
           if AIndex <> 11 then
           begin
-            if Card <> '' then AName := Format('24-prefs-%d-%s', [I, Card])
+            if Tab <> '' then AName := Format('24-prefs-%d-%s', [I, Tab])
             else AName := Format('24-prefs-%d', [I]);
           end;
           { the resampler page as it is used: resampling on (the default is
             off); put back at once, the screenshots leave no settings }
           if I = PREFS_RESAMPLER then AppSettings.Data.Audio.ResamplePCM := True;
-          Result := CreatePrefsForm(Self, SL, I, Card);
+          Result := CreatePrefsForm(Self, SL, I, Tab);
         finally
           AppSettings.Data.Audio.ResamplePCM := WasOn;
           SL.Free;
@@ -3586,6 +3791,12 @@ begin
           Fs.SetBounds(Left, Top, S(1280), S(720));
           Fs.Meter.Active := True;
           for I := 1 to 30 do Fs.Meter.SetLevels(0.16, 0.12);
+          Fs.CoverBackdrop := True;
+          if Application.HasOption('shot-spectrum') then
+          begin
+            Fs.ShowSpectrum := True;
+            ShowDemoSpectrum(Fs.Spectrum, 1.3);
+          end;
           View := Fs;
         end
         else
@@ -3598,6 +3809,8 @@ begin
         end;
         View.SetInfo(Ni);
         View.SetPlaying(True);
+        ShowDemoWave;
+        View.Seek.Wave := FDemoWave;
         View.SetPosition(84 / 372, '1:24', '6:12', True);
         Result := View;
       end;
@@ -3642,6 +3855,7 @@ begin
           EqAdd(Eq.Left, EqFilter(ekPeak, 5900, 4.0, 4.0));
           EqAdd(Eq.Left, EqFilter(ekHighShelf, 10000, -2.5, 0.7));
           EqAdd(Eq.Left, EqFilter(ekHighPass, 20, 0, 0.7));
+          Eq.Crossfeed := EQ_XFEED_MEDIUM;
           if Application.HasOption('shot-eq-split') then
           begin
             Eq.Split := True;

@@ -13,8 +13,8 @@ unit ALPcmToDsdSource;
   DSD file hands out. So everything behind it treats the stream as DSD: DoP
   over WASAPI, DoP or native DSD over ASIO.
 
-  Volume, ReplayGain, the tone control and the headroom act on the PCM in
-  front of it (the resampler's float stage). A chain that needs no resampler
+  Volume, ReplayGain, the tone control or the parametric equalizer and the
+  headroom act on the PCM in front of it (the resampler's float stage). A chain that needs no resampler
   (a file at 352.8 kHz) has no such stage: the gain stage is then called from
   here, on the samples as they are read.
 

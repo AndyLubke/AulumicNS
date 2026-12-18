@@ -82,6 +82,22 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="TestWaveform.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestSpectrum.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestDataBackup.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestCrossfeed.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="TestEqText.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
@@ -249,6 +265,11 @@
         <Filename Value="TestProperties.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="TestProperties"/>
+      </Unit>
+      <Unit>
+        <Filename Value="TestArtistFinder.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="TestArtistFinder"/>
       </Unit>
       <Unit>
         <Filename Value="TestArtistSource.pas"/>

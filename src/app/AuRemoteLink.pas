@@ -8,10 +8,9 @@ unit AuRemoteLink;
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   What goes between the remote control's server thread and the main thread:
-  the commands a device sends (a few fixed words, each with a few numbers; two
-  of them name several rows) on their way in, and on the way out the state of
-  the player as one
-  JSON text, the cover of the playing track as a JPEG file and the answers
+  the commands a device sends (fixed words, each with a few numbers; some
+  name several rows, a few end with a text such as a search) on their way
+  in, and on the way out the state of the player as one JSON text, the cover of the playing track as a JPEG file and the answers
   to a device's questions (rows of a list), each for that device alone.
 
   TRemoteLink holds them under its own lock. The server thread puts commands

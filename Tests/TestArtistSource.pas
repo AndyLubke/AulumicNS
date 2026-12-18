@@ -276,13 +276,13 @@ var
 begin
   WriteText(FILE_ARTIST_BIO, 'A text.');
   WriteText(FILE_ARTIST_BIO_SOURCE, 'https://example.com/wiki/Yes');
-  AssertTrue('Another site', ArtistBioSource(FDir, Url) = bsLastFm);
+  AssertTrue('Another site', ArtistBioSource(FDir, Url) = bsNone);
   AssertEquals('', Url);
   WriteText(FILE_ARTIST_BIO_SOURCE, 'https://en.wikipedia.org/wiki/Yes" & calc');
-  AssertTrue('Characters an address does not have', ArtistBioSource(FDir, Url) = bsLastFm);
+  AssertTrue('Characters an address does not have', ArtistBioSource(FDir, Url) = bsNone);
   AssertEquals('', Url);
   WriteText(FILE_ARTIST_BIO_SOURCE, 'https://en.wikipedia.org/wiki/');
-  AssertTrue('No article', ArtistBioSource(FDir, Url) = bsLastFm);
+  AssertTrue('No article', ArtistBioSource(FDir, Url) = bsNone);
 end;
 
 var

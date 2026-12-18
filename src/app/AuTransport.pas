@@ -10,6 +10,7 @@ unit AuTransport;
                   in the middle (shuffle, stop, previous, play / pause, next,
                   jump to now playing, repeat) and on the right the output
                   device, the tone control and the volume (with percent)
+                  (TWaveSeek: the slider that shows the track's loudness shape)
   TStatusStrip  - status line: background progress (a thin line on top),
                   the status text, the clickable ReplayGain scan notice and
                   the engine details
@@ -21,9 +22,36 @@ interface
 
 uses
   Windows, Classes, SysUtils, Math, Controls, Forms, LCLType,
-  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, uAppStrings, uEqStore;
+  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, uAppStrings, uEqStore, AuWaveform;
 
 type
+  { TWaveSeek - the seek bar. With a shape (Wave) it draws the track as bars,
+    each the highest sample (light) and the RMS level (solid) of its part on a
+    dB scale (WAVE_FLOOR_DB at the centre line); the part played in the
+    accent colour, a thin line at the position. Columns that are not read yet
+    are the plain line, so the shape fills in from the left. Without a shape
+    it is the plain slider. }
+
+  TWaveSeek = class(TAuSlider)
+  private
+    FWave: TWaveform;
+    FDrawnFilled: Integer;
+    FDrawnState: TWaveState;
+    FBarPitch: Single;
+    procedure SetWave(AWave: TWaveform);
+  protected
+    procedure DrawTrack(G: TGfx; FX: Single; AFill: TARGB); override;
+  public
+    // Repaints when more of the shape is ready than was drawn (UI timer)
+    procedure CheckWave;
+    // nil: the plain slider. The shape is not owned: whoever owns it hands in
+    // another one (or nil) before a paint can come after it was freed
+    property Wave: TWaveform read FWave write SetWave;
+    // The distance of the bars in pixels; 0 = 3 at the window's scaling (the
+    // full screen view sets it from the size of its screen)
+    property BarPitch: Single read FBarPitch write FBarPitch;
+  end;
+
   { TTransportBar }
 
   TTransportBar = class(TAuPanel)
@@ -34,7 +62,7 @@ type
     procedure Resize; override;
   public
     LblPos, LblTotal, LblVolPct: TAuLabel;
-    Seek: TAuSlider;
+    Seek: TWaveSeek;
     BtnShuffle, BtnStop, BtnPrev, BtnPlay, BtnNext, BtnJump, BtnRepeat: TAuIconButton;
     BtnDevice: TAuDropButton;
     BtnTone, BtnVolume: TAuIconButton;
@@ -86,9 +114,126 @@ type
 
 const
   TransportHeight = 84;     // unscaled
+  WAVE_FLOOR_DB = -24;      // the level at the centre line of the waveform
   StatusHeight = 28;
 
+{ The seconds left of a track at AProg (0 .. 1) of ADur seconds, as the time
+  right of the seek bar shows them: rounded up, so it ends on 0 when the track
+  does (the position is cut to whole seconds, so the two add up to the length
+  within a second); never below 0 }
+function RemainingSeconds(AProg, ADur: Double): Integer;
+
 implementation
+
+function RemainingSeconds(AProg, ADur: Double): Integer;
+begin
+  Result := Math.Max(0, Ceil(ADur - AProg * ADur - 1e-9));
+end;
+
+{ ---- TWaveSeek ---- }
+
+procedure TWaveSeek.SetWave(AWave: TWaveform);
+begin
+  if AWave = FWave then Exit;
+  FWave := AWave;
+  FDrawnFilled := -1;
+  Invalidate;
+end;
+
+procedure TWaveSeek.CheckWave;
+begin
+  if (FWave <> nil) and ((FWave.Filled <> FDrawnFilled) or (FWave.State <> FDrawnState)) then
+    Invalidate;
+end;
+
+// the height of a level, 0 .. 1 (linear in dB above the floor)
+function WaveLevel(V: Single): Single;
+begin
+  if V <= 0 then Exit(0);
+  Result := (20 * Log10(V) - WAVE_FLOOR_DB) / -WAVE_FLOOR_DB;
+  if Result < 0 then Result := 0;
+  if Result > 1 then Result := 1;
+end;
+
+procedure TWaveSeek.DrawTrack(G: TGfx; FX: Single; AFill: TARGB);
+var
+  Pitch, BarW, Mid, HalfMax, X, XStop, HP, HR, PX, LH: Single;
+  N, I, C, C0, C1, Cols, Filled: Integer;
+  Pk, Rm: Single;
+  CPeak, CRms: TARGB;
+begin
+  if FWave = nil then
+  begin
+    inherited DrawTrack(G, FX, AFill);
+    Exit;
+  end;
+  { what is drawn now; CheckWave compares with it }
+  Filled := FWave.Filled;
+  FDrawnFilled := Filled;
+  FDrawnState := FWave.State;
+  Pitch := FBarPitch;
+  if Pitch <= 0 then Pitch := SF(3);
+  BarW := Pitch * 2 / 3;
+  N := Trunc(TrackWidth / Pitch);
+  if (Filled = 0) or (N < 2) then
+  begin
+    inherited DrawTrack(G, FX, AFill);
+    Exit;
+  end;
+  Cols := FWave.Cols;
+  Mid := Height / 2;
+  HalfMax := Height / 2 - S(2);
+  XStop := TrackLeft + TrackWidth;
+  for I := 0 to N - 1 do
+  begin
+    C0 := Int64(I) * Cols div N;
+    C1 := Int64(I + 1) * Cols div N - 1;
+    if C1 < C0 then C1 := C0;
+    X := TrackLeft + I * Pitch;
+    if C1 >= Filled then
+    begin
+      XStop := X;
+      Break;
+    end;
+    Pk := 0;
+    Rm := 0;
+    for C := C0 to C1 do
+    begin
+      if FWave.Peak(C) > Pk then Pk := FWave.Peak(C);
+      if FWave.Rms(C) > Rm then Rm := FWave.Rms(C);
+    end;
+    HP := Math.Max(SF(1), WaveLevel(Pk) * HalfMax);
+    HR := Math.Max(SF(1), WaveLevel(Rm) * HalfMax);
+    if X + BarW / 2 <= TrackLeft + FX then
+    begin
+      CPeak := WithAlpha(AFill, $70);
+      CRms := AFill;
+    end
+    else
+    begin
+      CPeak := WithAlpha(clThumbHi, $A0);
+      CRms := clThumbHi;
+    end;
+    G.FillRect(X, Mid - HP, BarW, 2 * HP, CPeak);
+    G.FillRect(X, Mid - HR, BarW, 2 * HR, CRms);
+  end;
+  { the part not read yet: the plain line }
+  if XStop < TrackLeft + TrackWidth then
+  begin
+    LH := S(4);
+    G.FillRound(XStop, Mid - LH / 2, TrackLeft + TrackWidth - XStop, LH, LH / 2, clThumb);
+    if TrackLeft + FX > XStop then
+      G.FillRound(XStop, Mid - LH / 2, TrackLeft + FX - XStop, LH, LH / 2, AFill);
+  end;
+  { the position: a line, so it does not rest on the colours alone }
+  if Enabled then
+  begin
+    { on whole pixels: sharp at every scaling }
+    LH := Math.Max(1, Round(Pitch / 3));
+    PX := Round(TrackLeft + FX - LH / 2);
+    G.FillRect(PX, Round(Mid - HalfMax), LH, Round(2 * HalfMax), clText);
+  end;
+end;
 
 { ---- TTransportBar ---- }
 
@@ -123,7 +268,7 @@ begin
   FTimeW := 52;
   LblPos := Lbl('00:00', 12, 0);
   LblTotal := Lbl('00:00', 12, 2);
-  Seek := TAuSlider.Create(Self);
+  Seek := TWaveSeek.Create(Self);
   Seek.Parent := Self;
   Seek.GpuPaint := True;               // moves all the time while music plays
   Seek.SetRange(0, 1);

@@ -15,7 +15,8 @@ unit ALReaderDFF;
   (6 bytes): [second DSD byte] [first DSD byte] [marker $05 / $FA], left then
   right, the DSD bits MSB first (DFF stores them MSB first, so - unlike DSF -
   no bit reversal). Mono files are sent as dual mono; files with more than
-  two channels report their channel count (the source factory refuses them).
+  two channels report their channel count, and the source factory converts
+  and mixes them to stereo PCM (TDsdMixSource, through ReadRaw).
   The DFF container is parsed by AuDecDsd.TAuDffDecoder (DST compressed files
   are refused there).
 ==============================================================================}

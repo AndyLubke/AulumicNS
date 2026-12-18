@@ -107,7 +107,7 @@ Aulumic talks to ASIO drivers through interface declarations written in Pascal (
 
 ## Online services
 
-Artist Info shows biographies and pictures from Last.fm, Wikipedia and TheAudioDB, subject to the terms of these services. The artist's name is sent to them. No API key is built into the program: the Last.fm key is the user's own.
+Artist Info finds artists through MusicBrainz and Wikidata, whose data is in the public domain (CC0 1.0). It shows the introduction of the artist's Wikipedia article (CC BY-SA 4.0; the line under the text names it and links to it) or, with the user's own key, Last.fm's biography, and a picture from Wikimedia Commons with its author and licence named under it. All of this is subject to the terms of these services. The artist's name is sent to them, and for an artist who shares a name, up to three album titles from the library. No API key is built into the program: the Last.fm key is the user's own.
 
 ## Windows components
 

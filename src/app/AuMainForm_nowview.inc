@@ -79,7 +79,7 @@ begin
     if CanSeek then
     begin
       PosText := FormatDuration(Trunc(Prog * Dur));
-      TotalText := FormatDuration(Round(Dur));
+      TotalText := TotalTimeText(Prog, Dur);
     end;
   end;
   if FFull <> nil then FFull.SetPosition(Prog, PosText, TotalText, CanSeek);
@@ -91,6 +91,7 @@ begin
   AView.OnAction := @NowViewAction;
   AView.OnSeek := @NowViewSeek;
   AView.OnKey := @NowViewKey;
+  AView.Seek.OnContextPopup := @SeekContextPopup;
 end;
 
 { over the whole monitor the main window is on; the main window is hidden
@@ -98,12 +99,21 @@ end;
 procedure TMainForm.EnterFullScreen;
 var
   R: TRect;
+  I: Integer;
 begin
   if FFull <> nil then Exit;
   if FMini <> nil then LeaveMini;
   FFull := TFullScreenForm.CreateView(Self);
   SetupNowView(FFull);
   FFull.ShowMeter := AppSettings.Data.ShowPeakmeter;
+  FFull.ShowSpectrum := AppSettings.Data.MeterSpectrum;
+  FFull.CoverBackdrop := AppSettings.Data.FullScreenCoverColours;
+  { one right-click menu anywhere on the view: its surface and every control
+    on it (seek bar, meter, spectrum, buttons) }
+  FFull.Face.OnContextPopup := @FullContextPopup;
+  for I := 0 to FFull.Face.ControlCount - 1 do
+    if FFull.Face.Controls[I] is TAuControl then
+      TAuControl(FFull.Face.Controls[I]).OnContextPopup := @FullContextPopup;
   R := Monitor.BoundsRect;
   FFull.SetBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
   UpdateNowViews;

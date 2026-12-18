@@ -17,8 +17,7 @@ unit uReplayGainThread;
 
   The loudness is measured by the built-in EBU R128 meter
   (AuLoudness): one TAuLoudnessMeter per
-  track, the album loudness over the blocks of all its tracks (as
-  ebur128_loudness_global_multiple does).
+  track, the album loudness over the blocks of all its tracks together.
   The tracks of an album are measured on ThreadCount workers (TRGTrackWorker)
   at the same time; a worker never calls Synchronize or the log, the scan
   thread reports for them.

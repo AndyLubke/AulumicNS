@@ -61,6 +61,7 @@ type
     OutBits        : Integer;   // the device format: container bits
     OutValidBits   : Integer;   //   and valid bits (24 in 32)
     Channels       : Integer;
+    MonoSource     : Boolean;   // a file of one channel, made stereo in the chain
     ToneActive     : Boolean;
     // The parametric equalizer: EqActive = it changes the samples now (the
     // engine's answer); EqWanted = it is switched on, with its profile's
@@ -70,6 +71,7 @@ type
     EqName         : string;
     EqFilters      : Integer;
     EqPreampDB     : Double;
+    EqCrossfeed    : Integer;   // the profile's crossfeed where it works at this rate (0 = none)
     VolumeDisabled : Boolean;   // Preferences: volume fixed at 100 %
     Volume         : Integer;   // 0 .. 1000 (1000 = 100 %)
     RGFactor       : Double;    // the linear ReplayGain factor applied (1 = none)

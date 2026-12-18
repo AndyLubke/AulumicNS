@@ -28,6 +28,19 @@ unit AuParamEq;
   end and then moves in its turn. A change made before any sample went
   through, or after Reset, arrives at once.
 
+  Crossfeed, for headphones. A profile may ask for it in one of three
+  strengths. Part of the difference between the channels, low-passed, goes
+  from each channel into the other:  d = lowpass(R - L) x g,  L' = L + d,
+  R' = R - d  (one first-order low-pass at the strength's frequency, g from
+  its level: the crossed part of a sound that is on one side only lies that
+  many dB below its direct part at low frequencies). What both channels
+  share is not touched - a sound in the middle, and a file of one channel,
+  come out as they went in, and L' + R' is always L + R. It works behind
+  the filters, on both channels of a frame; a caller that hands over one
+  channel alone (SampleL, SampleR, ProcessMono) gets none. A sound that
+  jumps from one side to the other can come out up to 2 g above the input
+  for a moment (at most +4.9 dB with the strongest setting).
+
   With a profile that does nothing and no move in work, IsActive is False and
   the samples are not touched: bit for bit what came in.
   =============================================================================}
@@ -54,11 +67,22 @@ const
     above their own gain }
   EQ_MAX_SHELF_Q = 3.0;
   EQ_MAX_PASS_Q  = 10.0;
-  { the most a profile may raise the level anywhere, preamp included: what
-    the automatic headroom can take off again }
+  { the most a profile may raise the level anywhere, preamp and what its
+    crossfeed can add included: what the automatic headroom can take off
+    again }
   EQ_MAX_BOOST_DB = 24.0;
   { Q of a filter that names none: 1 / sqrt 2 }
   EQ_DEFAULT_Q   = 0.7071067811865475;
+
+  { crossfeed: the strengths a profile may ask for }
+  EQ_XFEED_OFF    = 0;
+  EQ_XFEED_LIGHT  = 1;
+  EQ_XFEED_MEDIUM = 2;
+  EQ_XFEED_STRONG = 3;
+  { the low-pass frequency of each strength, and how far the crossed part
+    lies below the direct part at low frequencies }
+  EQ_XFEED_HZ: array[EQ_XFEED_OFF..EQ_XFEED_STRONG] of Double = (0.0, 650.0, 700.0, 700.0);
+  EQ_XFEED_DB: array[EQ_XFEED_OFF..EQ_XFEED_STRONG] of Double = (0.0, 9.5, 6.0, 4.5);
 
 type
   TEqKind = (ekPeak, ekLowShelf, ekHighShelf, ekLowPass, ekHighPass, ekNotch);
@@ -80,6 +104,7 @@ type
     PreampDB: Double;
     Split: Boolean;
     Left, Right: TEqSide;
+    Crossfeed: Integer;   // EQ_XFEED_*
   end;
 
   TEqBiquad = record
@@ -97,7 +122,11 @@ type
     L, R: TEqBiquads;
     FL, FR: TEqFilters;   // the filter each biquad was made from
     Gain: Double;
-    Unity: Boolean;       // no filter and a gain of 1
+    Unity: Boolean;       // no filter, a gain of 1 and no crossfeed
+    Flat: Boolean;        // no filter and a gain of 1 (the crossfeed aside)
+    { crossfeed: y = Xb d + Xs,  Xs = Xb d + Xa y  for d = R - L }
+    XOn: Boolean;
+    Xb, Xa, Xs: Double;
   end;
 
   { everything that changes while samples run through (SaveState) }
@@ -121,6 +150,7 @@ type
     FFadeLen, FFadePos: Integer;
     FWaiting: Boolean;      // FWant differs from FBuilt and waits for the move's end
     FHot: Boolean;
+    FNotTwo: Boolean;       // the caller hands over other than two channels
     procedure Snap;
     procedure StartMove;
     procedure MoveEnded;
@@ -134,6 +164,10 @@ type
     procedure Reset;
     { after a block of samples: from now on a change moves in }
     procedure MarkPlayed; inline;
+    { the number of channels the caller hands over: with any other number
+      than two the crossfeed has nothing to cross, and a profile that has
+      only crossfeed is not active (two until told otherwise) }
+    procedure SetChannels(AChannels: Integer); inline;
     { False: the samples need not be handed over }
     function IsActive: Boolean; inline;
     function Moving: Boolean; inline;
@@ -144,9 +178,11 @@ type
       Advance takes it on by the frames that went through. While Moving at
       most MoveChunk frames may go through before Advance is called. (The
       scale of the samples does not matter.) }
-    { both channels of one frame at once: the same samples as SampleL and
-      SampleR, with the two channels side by side in one register where the
-      CPU code is in use (SetEqSimd) }
+    { Both channels of one frame at once: the filters as SampleL and SampleR
+      run them (the two channels side by side in one register where the CPU
+      code is in use, SetEqSimd), then the crossfeed. SampleL, SampleR and
+      ProcessMono hand over one channel and get no crossfeed: a loop of two
+      channels must use SamplePair (or ProcessStereo). }
     procedure SamplePair(var L, R: Double);
     function SampleL(V: Double): Double;
     function SampleR(V: Double): Double;
@@ -203,6 +239,20 @@ function EqDoesNothing(const AProfile: TEqProfile; ARate: Integer): Boolean;
   the coefficients it uses at that rate; the preamp counts when asked for. }
 function EqResponseDB(const AProfile: TEqProfile; ARight: Boolean; ARate: Integer; AFreq: Double;
   AWithPreamp: Boolean = True): Double;
+{ What crossfeed of that strength does to a tone of AFreq Hz that is on one
+  channel only, in dB, from the coefficients used at that rate: its level
+  on the other channel (ACrossed) or on its own. 0 where there is none. }
+function EqCrossfeedDB(ALevel, ARate: Integer; AFreq: Double; ACrossed: Boolean): Double;
+{ whether crossfeed of that strength works at that rate }
+function EqCrossfeedWorks(ALevel, ARate: Integer): Boolean;
+{ The most crossfeed of that strength can raise a peak, in dB: a sound that
+  jumps from one side to the other, 20 log10 (1 + 2 g). EqSanitize counts it
+  against EQ_MAX_BOOST_DB. 0 for none. }
+function EqCrossfeedRiseDB(ALevel: Integer): Double;
+{ The strength that changes the sound of a stream of AChannels channels at
+  ARate (0 = not known yet): none for other than two channels or where the
+  strength does not work. For what a display names. }
+function EqCrossfeedFor(ALevel, ARate, AChannels: Integer): Integer;
 
 implementation
 
@@ -285,29 +335,46 @@ end;
 function SanitizeRanges(var AProfile: TEqProfile): Boolean;
 begin
   Result := Fit(AProfile.PreampDB, EQ_MIN_PREAMP_DB, EQ_MAX_PREAMP_DB, 0.0);
+  if (AProfile.Crossfeed < EQ_XFEED_OFF) or (AProfile.Crossfeed > EQ_XFEED_STRONG) then
+  begin
+    AProfile.Crossfeed := EQ_XFEED_OFF;
+    Result := True;
+  end;
   if SanitizeSide(AProfile.Left) then Result := True;
   if SanitizeSide(AProfile.Right) then Result := True;
 end;
 
+function EqCrossfeedRiseDB(ALevel: Integer): Double;
+var
+  X: Double;
+begin
+  if (ALevel <= EQ_XFEED_OFF) or (ALevel > EQ_XFEED_STRONG) then Exit(0.0);
+  X := Power(10.0, -EQ_XFEED_DB[ALevel] / 20.0);
+  Result := 20.0 * Log10(1.0 + 2.0 * X / (1.0 + X));
+end;
+
 function EqSanitize(var AProfile: TEqProfile): Boolean;
 var
-  B, K: Double;
+  B, K, Rise, Limit: Double;
   I, N: Integer;
 begin
   Result := SanitizeRanges(AProfile);
-  { more than the automatic headroom can take off: the preamp comes down }
+  { more than the automatic headroom can take off: the preamp comes down.
+    What the crossfeed can add to a peak counts too. }
+  Rise := EqCrossfeedRiseDB(AProfile.Crossfeed);
+  Limit := EQ_MAX_BOOST_DB - Rise;
   B := EqMaxBoostDB(AProfile);
-  if B > EQ_MAX_BOOST_DB + 0.005 then
+  if B > Limit + 0.005 then
   begin
-    AProfile.PreampDB := Max(EQ_MIN_PREAMP_DB, AProfile.PreampDB - (B - EQ_MAX_BOOST_DB));
+    AProfile.PreampDB := Max(EQ_MIN_PREAMP_DB, AProfile.PreampDB - (B - Limit));
     Result := True;
     { the preamp at its lowest and still too much: the gains come down too,
       all by the same share (the curve keeps its shape) }
     for N := 1 to 20 do
     begin
       B := EqMaxBoostDB(AProfile);
-      if B <= EQ_MAX_BOOST_DB + 0.005 then Break;
-      K := (EQ_MAX_BOOST_DB - AProfile.PreampDB) / (B - AProfile.PreampDB);
+      if B <= Limit + 0.005 then Break;
+      K := (Limit - AProfile.PreampDB) / (B - AProfile.PreampDB);
       for I := 0 to AProfile.Left.Count - 1 do
         AProfile.Left.Filters[I].GainDB := AProfile.Left.Filters[I].GainDB * K;
       for I := 0 to AProfile.Right.Count - 1 do
@@ -344,7 +411,8 @@ end;
 
 function EqSameProfile(const A, B: TEqProfile): Boolean;
 begin
-  Result := (A.PreampDB = B.PreampDB) and (A.Split = B.Split) and EqSameSide(A.Left, B.Left);
+  Result := (A.PreampDB = B.PreampDB) and (A.Split = B.Split) and (A.Crossfeed = B.Crossfeed) and
+    EqSameSide(A.Left, B.Left);
   if Result and A.Split then Result := EqSameSide(A.Right, B.Right);
 end;
 
@@ -448,6 +516,34 @@ begin
   B.s2 := 0.0;
 end;
 
+function EqCrossfeedFor(ALevel, ARate, AChannels: Integer): Integer;
+begin
+  Result := EQ_XFEED_OFF;
+  if (ALevel <= EQ_XFEED_OFF) or (ALevel > EQ_XFEED_STRONG) then Exit;
+  if (AChannels > 0) and (AChannels <> 2) then Exit;
+  if (ARate > 0) and not EqCrossfeedWorks(ALevel, ARate) then Exit;
+  Result := ALevel;
+end;
+
+function EqCrossfeedWorks(ALevel, ARate: Integer): Boolean;
+begin
+  Result := (ALevel > EQ_XFEED_OFF) and (ALevel <= EQ_XFEED_STRONG) and (ARate > 0) and
+    (EQ_XFEED_HZ[ALevel] < ARate * EQ_RATE_SHARE);
+end;
+
+{ The crossfeed low-pass of a strength at a rate: a first-order low-pass
+  (bilinear), times the share g of the difference that crosses. With x = the
+  level of the crossed part against the direct part, g = x / (1 + x). }
+procedure MakeCrossfeed(ALevel, ARate: Integer; out Xb, Xa: Double);
+var
+  K, X: Double;
+begin
+  K := Tan(Pi * EQ_XFEED_HZ[ALevel] / ARate);
+  X := Power(10.0, -EQ_XFEED_DB[ALevel] / 20.0);
+  Xb := (X / (1.0 + X)) * (K / (1.0 + K));
+  Xa := (1.0 - K) / (1.0 + K);
+end;
+
 { the filters of a profile at a rate, with empty memory }
 procedure MakeBank(out ABank: TEqBank; const AProfile: TEqProfile; AOn: Boolean; ARate: Integer);
 var
@@ -458,6 +554,7 @@ begin
   ABank := Default(TEqBank);
   ABank.Gain := 1.0;
   ABank.Unity := True;
+  ABank.Flat := True;
   if (not AOn) or (ARate <= 0) then Exit;
   Side := AProfile.Left;
   for I := 0 to Min(Side.Count, EQ_MAX_FILTERS) - 1 do
@@ -480,7 +577,13 @@ begin
   if P > EQ_MAX_PREAMP_DB then P := EQ_MAX_PREAMP_DB
   else if P < EQ_MIN_PREAMP_DB then P := EQ_MIN_PREAMP_DB;
   if P <> 0.0 then ABank.Gain := Power(10.0, P / 20.0);
-  ABank.Unity := (ABank.NL = 0) and (ABank.NR = 0) and (ABank.Gain = 1.0);
+  if EqCrossfeedWorks(AProfile.Crossfeed, ARate) then
+  begin
+    ABank.XOn := True;
+    MakeCrossfeed(AProfile.Crossfeed, ARate, ABank.Xb, ABank.Xa);
+  end;
+  ABank.Flat := (ABank.NL = 0) and (ABank.NR = 0) and (ABank.Gain = 1.0);
+  ABank.Unity := ABank.Flat and not ABank.XOn;
 end;
 
 function BiquadDB(const F: TEqBiquad; W: Double): Double; forward;
@@ -604,6 +707,39 @@ begin
   if AWithPreamp then Result := Result + 20.0 * Log10(B.Gain);
 end;
 
+function EqCrossfeedDB(ALevel, ARate: Integer; AFreq: Double; ACrossed: Boolean): Double;
+var
+  Xb, Xa, W, C1, S1, NumRe, NumIm, DenRe, DenIm, Den, Re, Im, M: Double;
+begin
+  Result := 0.0;
+  if (AFreq <= 0.0) or (AFreq >= ARate * 0.5) then Exit;
+  if not EqCrossfeedWorks(ALevel, ARate) then
+  begin
+    if ACrossed then Result := -300.0;
+    Exit;
+  end;
+  MakeCrossfeed(ALevel, ARate, Xb, Xa);
+  W := 2.0 * Pi * AFreq / ARate;
+  SinCos(W, S1, C1);
+  { C = Xb (1 + z^-1) / (1 - Xa z^-1) at z = e^jW }
+  NumRe := Xb * (1.0 + C1);
+  NumIm := -Xb * S1;
+  DenRe := 1.0 - Xa * C1;
+  DenIm := Xa * S1;
+  Den := DenRe * DenRe + DenIm * DenIm;
+  Re := (NumRe * DenRe + NumIm * DenIm) / Den;
+  Im := (NumIm * DenRe - NumRe * DenIm) / Den;
+  { the channel itself keeps 1 - C }
+  if not ACrossed then
+  begin
+    Re := 1.0 - Re;
+    Im := -Im;
+  end;
+  M := Re * Re + Im * Im;
+  if M <= 1.0e-30 then Exit(-300.0);
+  Result := 10.0 * Log10(M);
+end;
+
 { ---- the samples ---- }
 
 { one sample through the filters of one channel (Direct Form II Transposed) }
@@ -715,9 +851,28 @@ begin
   if GEqSse2 then Result := 'sse2' else Result := 'pascal';
 end;
 
+{ Crossfeed for one frame. One sum per value, in this order, in Pascal for
+  both inner loops: the samples are the same whichever loop ran the filters.
+  Memory that has all but died away is set to nothing, so that two equal
+  channels then come out bit for bit. }
+procedure RunCrossfeed(var ABank: TEqBank; var L, R: Double); inline;
+const
+  SILENT = 1.0e-30;
+var
+  D, Y, S: Double;
+begin
+  D := R - L;
+  Y := ABank.Xb * D + ABank.Xs;
+  S := ABank.Xb * D + ABank.Xa * Y;
+  if Abs(S) < SILENT then S := 0.0;
+  ABank.Xs := S;
+  L := L + Y;
+  R := R - Y;
+end;
+
 { one frame through both channels of a bank: the filters both channels have
-  side by side, what one channel has more after them }
-procedure RunBank(var ABank: TEqBank; var L, R: Double); inline;
+  side by side, what one channel has more after them, then the crossfeed }
+procedure RunFilters(var ABank: TEqBank; var L, R: Double); inline;
 {$IFDEF CPUX86_64}
 var
   N: Integer;
@@ -741,6 +896,12 @@ begin
   R := RunSide(ABank.R, ABank.NR, R);
 end;
 
+procedure RunBank(var ABank: TEqBank; var L, R: Double); inline;
+begin
+  RunFilters(ABank, L, R);
+  if ABank.XOn then RunCrossfeed(ABank, L, R);
+end;
+
 { ---- TParamEq ---- }
 
 constructor TParamEq.Create;
@@ -762,9 +923,14 @@ begin
   Result := FFadePos < FFadeLen;
 end;
 
+procedure TParamEq.SetChannels(AChannels: Integer); inline;
+begin
+  FNotTwo := AChannels <> 2;
+end;
+
 function TParamEq.IsActive: Boolean; inline;
 begin
-  Result := (FFadePos < FFadeLen) or (not FCur.Unity);
+  Result := (FFadePos < FFadeLen) or (not FCur.Unity and not (FNotTwo and FCur.Flat));
 end;
 
 { what is asked for, at once: no move (in work or waiting) }
@@ -831,6 +997,8 @@ begin
   MakeBank(FCur, FBuilt, FBuiltOn, FRate);
   CarryMemory(FCur.L, FCur.FL, FCur.NL, FOld.L, FOld.FL, FOld.NL);
   CarryMemory(FCur.R, FCur.FR, FCur.NR, FOld.R, FOld.FR, FOld.NR);
+  { (the crossfeed's low-pass starts empty: it has settled within a
+    millisecond, long before the move ends) }
   FWaiting := False;
   FFadeLen := (Int64(FRate) * EQ_FADE_MS) div 1000;
   if FFadeLen < 1 then FFadeLen := 1;

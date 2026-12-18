@@ -86,6 +86,8 @@ type
   TMeterSlice = record
     PeakL: Single;
     PeakR: Single;
+    // where the spectrum's samples stood when the slice ended (TSpectrumTap.WritePos)
+    TapPos: LongInt;
   end;
 
   // 1. The strongly-typed Error Enum

@@ -187,8 +187,8 @@ begin
   FSampleRate   := cardinal(Fmt.SamplingFreq) div 16; // DoP Rate
 
   // Mono DSF files are natively output as 2-channel dual-mono DoP frames
-  // (FBufferR := FBufferL), while >2 channel files preserve their channel count
-  // so CreateSource / RunWasapi rejects multi-channel streams.
+  // (FBufferR := FBufferL), while >2 channel files keep their channel count:
+  // the source factory converts and mixes those to stereo PCM (TDsdMixSource).
   if FFileChannels = 1 then
     FChannelCount := 2
   else

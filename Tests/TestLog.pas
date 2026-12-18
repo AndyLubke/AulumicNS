@@ -102,8 +102,8 @@ begin
 end;
 
 { An unhandled exception is logged and saved; the session ends without a
-  clean exit. The next session has no error and saves its log at exit
-  ("Always save the log"): the lines of the fault must still be in a file. }
+  clean exit. The next session has no error and saves its log at exit (as
+  every session does): the lines of the fault must still be in a file. }
 procedure TTestLog.TheLogOfASessionWithAnErrorIsKept;
 var
   First, Second: TAppLog;

@@ -80,6 +80,10 @@ const
   // taken from; a downloaded biography without this file is from Last.fm
   FILE_ARTIST_BIO_SOURCE      = 'artist_bio.source';
   FILE_ARTIST_IMAGE_USER      = 'artist_image.user';
+  // The credit of a downloaded picture: its page, its author, its licence
+  FILE_ARTIST_IMAGE_SOURCE    = 'artist_image.source';
+  // The artist's MusicBrainz id and Wikidata item, found once
+  FILE_ARTIST_IDS             = 'artist_ids.txt';
   // Next to the program file: a Last.fm API key for a program that has none
   // in its settings yet (uSettingsManager.ReadLastFmKeyFile)
   FILE_LASTFM_KEY             = 'LastFmKey.txt';

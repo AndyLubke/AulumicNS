@@ -105,7 +105,7 @@ implementation
 
 uses
   Windows, base64, AuAudioTypes, ALReaderFLAC, ALReaderALAC, ALReaderAPE, ALMp4, ALAudioTypes, ALReaders, ALSourceFactory, ALMetadata, AudioTag, baseTag, tag_id3v2,
-  tag_vorbis, file_ape, file_ogg, file_wma, TestApe, TestOggTags, TestWmaTags, TestWma, TestHelpers;
+  tag_vorbis, file_ape, file_ogg, file_wma, AuWaveform, TestApe, TestOggTags, TestWmaTags, TestWma, TestHelpers;
 
 {$I AlacFixtures.inc}
 {$I Mp3Fixtures.inc}
@@ -353,6 +353,7 @@ var
   M: TAudioMetadata;
   S: TAudioSource;
   C: TPlayThreadConfig;
+  Wave: TWaveform;
   InRate, OutRate, I: Integer;
   Buf: array[0..16383] of Byte;
 
@@ -430,6 +431,20 @@ begin
     end;
   finally
     S.Free;
+  end;
+
+  // the loudness shape for the seek bar reads the whole file
+  Wave := TWaveform.Create(AFile, 16);
+  try
+    try
+      ReadWaveformRaising(Wave, nil);
+    except
+      on E: Exception do
+        if IsFault(E) then
+          Note('waveform', E);
+    end;
+  finally
+    Wave.Free;
   end;
 end;
 

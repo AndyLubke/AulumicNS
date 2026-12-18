@@ -73,10 +73,10 @@ type
     Rating: Integer;        // from the user stats (RefreshRatings)
     GroupKey: string;       // the album of the play queue item
     FolderDir: string;
-    TitleText: string;      // the track format, made by Rebuild / RefreshTexts
+    TitleText: string;      // the track format, made by BuildTexts
     ArtistText: string;     // the track's artist behind the title ('' = not shown)
     Work: string;           // the work of its tag ('' = none)
-    WorkKnown: Boolean;     // Work was asked from the library (FillWorks asks once)
+    WorkKnown: Boolean;     // Work was asked from the library (FindGroupWorks asks once)
     WorkHead: string;       // a work heading belongs above this track ('' = none; FindGroupWorks)
     PartTitle: string;      // its title under that heading ('' = the whole title)
     WorkFirst, WorkLast: Integer;   // the entries of its work (-1: in no work)

@@ -124,6 +124,7 @@ begin
        not ((AppStateManager <> nil) and AppStateManager.HasState(esBackgroundIOBusy)) then
       ClearShutdownBlock;
     FPlayback.Update;
+    CheckDataBackup;
     LogCueCodePages;
     { the library: the scan at start (once the window is up), the watcher }
     if not FStartupScanDone then
@@ -170,6 +171,7 @@ begin
     begin
       if FPlStatusDirty then UpdatePlaylistStatus;
       UpdatePosition;
+      UpdateWaveform;
       PushNowPosition;
       UpdateMeter;
       if (GetTickCount64 - FLastStatusTick > 1000) or
@@ -210,7 +212,7 @@ var
 begin
   if FShuttingDown or (FPlayback = nil) then Exit;
   Fast := (FPlayback.State = psPlaying) or FPlayback.HasPendingIO or (FOpeningSince <> 0) or
-    FBanner.Meter.Active;
+    FBanner.Meter.Active or FBanner.Spectrum.Active;
   if Fast then NewInterval := UI_TIMER_INTERVAL_MS else NewInterval := UI_TIMER_IDLE_INTERVAL_MS;
   if FUiTimer.Interval <> NewInterval then FUiTimer.Interval := NewInterval;
 end;
@@ -234,7 +236,7 @@ begin
       begin
         FLastPlaySec := Sec;
         FTransport.LblPos.Caption := FormatDuration(Sec);
-        FTransport.LblTotal.Caption := FormatDuration(Round(Dur));
+        FTransport.LblTotal.Caption := TotalTimeText(Prog, Dur);
       end;
     end;
   end
@@ -246,6 +248,187 @@ begin
     FTransport.LblPos.Caption := ZERO_TIME;
     FTransport.LblTotal.Caption := ZERO_TIME;
   end;
+end;
+
+{ the tag writer's files: a waveform read steps aside for them }
+function WaveFileBusy(const AFile: string): Boolean;
+begin
+  Result := FileLockRegistry.IsFileBusy(AFile);
+end;
+
+{ The seek bar's waveform (setting WaveformSeekBar): the shapes of the
+  playing and the following track are read in the background and kept in
+  memory, nothing is stored. With the setting off, or nothing playing, no
+  file is read for it. }
+procedure TMainForm.UpdateWaveform;
+var
+  Cur, Follow: string;
+  It: PQueueItem;
+begin
+  if FDemoWave <> nil then           // a screenshot shows the made-up shape
+  begin
+    ShowDemoWave;
+    Exit;
+  end;
+  Cur := '';
+  Follow := '';
+  if AppSettings.Data.WaveformSeekBar and (FPlayback <> nil) and
+     (FPlayback.State in [psPlaying, psPaused]) then
+  begin
+    It := FPlayback.GetCurrentItem;
+    if It <> nil then Cur := It^.FilePath;
+    if Cur <> '' then Follow := FPlayback.FollowingPath;
+  end;
+  if (FWaveSvc = nil) and (Cur <> '') then
+  begin
+    WaveformFileBusy := @WaveFileBusy;
+    FWaveSvc := TWaveformService.Create;
+  end;
+  if FWaveSvc = nil then Exit;
+  { a shape is valid until the service is asked again (Want, Find or Tick may
+    free a read that stepped aside): the seek bars get what Find gives now,
+    right below, with no message handled in between }
+  if (Cur <> FWaveCur) or (Follow <> FWaveNext) then
+  begin
+    FWaveCur := Cur;
+    FWaveNext := Follow;
+    FWaveSvc.Want(Cur, Follow);
+  end;
+  if Cur <> '' then FTransport.Seek.Wave := FWaveSvc.Find(Cur)
+  else FTransport.Seek.Wave := nil;
+  FTransport.Seek.CheckWave;
+  { the full screen view and the mini player show the same shape }
+  if FFull <> nil then
+  begin
+    FFull.Seek.Wave := FTransport.Seek.Wave;
+    FFull.Seek.CheckWave;
+  end;
+  if FMini <> nil then
+  begin
+    FMini.Seek.Wave := FTransport.Seek.Wave;
+    FMini.Seek.CheckWave;
+  end;
+end;
+
+{ a made-up shape for screenshots and --ui-bench: a song's loudness, quiet
+  start, two louder parts, a fade at the end }
+procedure TMainForm.ShowDemoWave;
+var
+  I: Integer;
+  T, Env, Pk, Rm: Double;
+begin
+  if FDemoWave = nil then
+  begin
+    FDemoWave := TWaveform.Create('', WAVE_COLS);
+    for I := 0 to WAVE_COLS - 1 do
+    begin
+      T := I / WAVE_COLS;
+      { a quiet opening, a verse, a loud chorus, a quiet bridge, the last
+        chorus and a fade }
+      if T < 0.12 then Env := 0.08 + 0.5 * T
+      else if T < 0.3 then Env := 0.3
+      else if T < 0.45 then Env := 0.85
+      else if T < 0.58 then Env := 0.12
+      else if T < 0.85 then Env := 0.9
+      else Env := 0.9 * (1 - T) / 0.15;
+      Env := Env * (0.85 + 0.15 * Sin(I * 0.9) * Sin(I * 0.37));
+      if Env < 0.02 then Env := 0.02;
+      Rm := Env * (0.32 + 0.06 * Sin(I * 1.7));
+      Pk := Env * (0.85 + 0.12 * Sin(I * 2.3));
+      FDemoWave.PutColumn(I, Pk, Rm);
+    end;
+    FDemoWave.Finish;
+  end;
+  FTransport.Seek.Wave := FDemoWave;
+  if FFull <> nil then FFull.Seek.Wave := FDemoWave;
+  if FMini <> nil then FMini.Seek.Wave := FDemoWave;
+end;
+
+{ The spectrum of what is heard now: the window of samples that ends where
+  the slice just shown ends (ATap), analysed and moved towards (rise at once,
+  fall slowly), handed to the bars that show it. AHave False: nothing to
+  show (a pause, no slices for a while) - the bars fall. }
+procedure TMainForm.UpdateSpectrum(AHave: Boolean; ATap: LongInt; AElapsedMs: Double;
+  ABanner: Boolean; AFull: TAuSpectrumBars);
+var
+  B: Integer;
+  Rate: Double;
+  Ok: Boolean;
+begin
+  if FSpecAn = nil then
+  begin
+    FSpecAn := TSpectrumAnalyser.Create(3);
+    FSpecAnFine := TSpectrumAnalyser.Create(6);
+    SetLength(FSpecBuf, SPECTRUM_N);
+  end;
+  if FSpecGate = nil then FSpecGate := TSpectrumGate.Create;
+  Ok := False;
+  Rate := 0;
+  if AHave and (ATap <> 0) then
+  begin
+    { a slice made before the tap was switched on, or in another stream,
+      points into samples that are not this moment's }
+    if FSpecGate.Allows(ATap) then
+      Ok := FPlayback.Engine.ReadSpectrum(ATap, SPECTRUM_N, @FSpecBuf[0], Rate);
+  end;
+  { the banner's thirds and the full screen's sixths of an octave come from
+    the same samples }
+  if ABanner then
+  begin
+    if Ok then FSpecAn.Analyse(@FSpecBuf[0], Rate)
+    else if not AHave then FSpecAn.AnalyseNothing;
+    FSpecAn.Step(AElapsedMs);
+    PassBands(FSpecAn, FBanner.Spectrum);
+  end
+  else
+    FSpecAn.Reset;        // not shown: nothing old is left to fall when it comes back
+  if AFull <> nil then
+  begin
+    if Ok then FSpecAnFine.Analyse(@FSpecBuf[0], Rate)
+    else if not AHave then FSpecAnFine.AnalyseNothing;
+    FSpecAnFine.Step(AElapsedMs);
+    PassBands(FSpecAnFine, AFull);
+  end
+  else
+    FSpecAnFine.Reset;
+end;
+
+procedure TMainForm.PassBands(An: TSpectrumAnalyser; ABars: TAuSpectrumBars);
+var
+  B: Integer;
+begin
+  SetLength(FSpecLv, An.Bands);
+  SetLength(FSpecPk, An.Bands);
+  for B := 0 to An.Bands - 1 do
+  begin
+    FSpecLv[B] := An.Level(B);
+    FSpecPk[B] := An.Peak(B);
+  end;
+  ABars.Active := True;
+  ABars.SetBands(FSpecLv, FSpecPk);
+end;
+
+{ made-up bands for screenshots and --ui-bench: music's slope down to the
+  treble, moving with T }
+procedure TMainForm.ShowDemoSpectrum(ABars: TAuSpectrumBars; T: Double);
+var
+  B, N: Integer;
+  L, K: Double;
+begin
+  N := ABars.RestBands;
+  SetLength(FSpecLv, N);
+  SetLength(FSpecPk, N);
+  K := SPECTRUM_BANDS / N;       // the same curve in sixths as in thirds
+  for B := 0 to N - 1 do
+  begin
+    L := 0.82 - 0.5 * B / N + 0.12 * Sin(B * K * 1.3 + T * 4) * Sin(B * K * 0.4 + T * 1.7);
+    if L < 0.05 then L := 0.05;
+    if L > 1 then L := 1;
+    FSpecLv[B] := L;
+    FSpecPk[B] := Math.Min(1.0, L + 0.06 + 0.04 * Sin(B * K * 2.1));
+  end;
+  ABars.Active := True;
+  ABars.SetBands(FSpecLv, FSpecPk);
 end;
 
 { The audio thread measures the peak of every 20 ms of output (meter slices)
@@ -270,10 +453,32 @@ var
   PL, PR: Single;
   NowTick, Elapsed: QWord;
   FullMeter: TAuPeakMeter;       // the full screen view's, while it shows one
+  FullSpec: TAuSpectrumBars;     // the same for the spectrum
+  BannerSpec: Boolean;
+  LastTap: LongInt;
 begin
   FullMeter := nil;
+  FullSpec := nil;
   if (FFull <> nil) and FFull.Meter.Visible then FullMeter := FFull.Meter;
-  if not ((FBanner.ShowMeter and FBanner.Meter.Visible) or (FullMeter <> nil)) then Exit;
+  if (FFull <> nil) and FFull.Spectrum.Visible then FullSpec := FFull.Spectrum;
+  BannerSpec := FBanner.ShowMeter and FBanner.Spectrum.Visible;
+  { the play thread stores the spectrum's samples only while one is shown;
+    when it starts again, a window counts only once it holds new samples }
+  if not ((BannerSpec or (FullSpec <> nil)) and (FPlayback.State = psPlaying)) then
+  begin
+    SpectrumTapOn := False;
+    if FSpecGate <> nil then FSpecGate.Reset;
+    { hidden: nothing old is left to fall when it is shown again }
+    if (FPlayback.State = psPlaying) and (FSpecAn <> nil) then
+    begin
+      FSpecAn.Reset;
+      FSpecAnFine.Reset;
+    end;
+  end
+  else
+    SpectrumTapOn := True;
+  if not ((FBanner.ShowMeter and FBanner.Meter.Visible) or (FullMeter <> nil) or
+    BannerSpec or (FullSpec <> nil)) then Exit;
   {$IFDEF DEBUG}
   { the screenshots keep the demo levels (DemoBanner); --ui-bench drives it }
   if (FShotDir <> '') or (FUiBenchFile <> '') then Exit;
@@ -290,6 +495,9 @@ begin
       FMeterAccMs := 0;
       FMeterNoDataMs := 0;
       N := 0;
+      { the spectrum too: a new stream counts its samples from 0 again, and
+        after a seek the samples before it are not this moment's }
+      if FSpecGate <> nil then FSpecGate.Reset;
     end;
     if FMeterFifoLen + N > Length(FMeterFifo) then SetLength(FMeterFifo, FMeterFifoLen + N + 64);
     for I := 0 to N - 1 do
@@ -321,8 +529,10 @@ begin
       Due := FMeterFifoLen;
       FMeterAccMs := 0;
     end;
+    LastTap := 0;
     if Due > 0 then
     begin
+      LastTap := FMeterFifo[Due - 1].TapPos;
       PL := 0;
       PR := 0;
       for I := 0 to Due - 1 do
@@ -355,16 +565,25 @@ begin
       FullMeter.SetLevels(FMeterLastL, FMeterLastR);
       FullMeter.SetClip(CL, CR);
     end;
+    if BannerSpec or (FullSpec <> nil) then
+      UpdateSpectrum((Due > 0) or (FMeterNoDataMs < NO_DATA_FALL_MS), LastTap, Elapsed, BannerSpec, FullSpec);
   end
   else if FPlayback.State = psPaused then
   begin
     FMeterLastTick := 0;
     FBanner.Meter.SetLevels(0, 0);           // falls back
     if FullMeter <> nil then FullMeter.SetLevels(0, 0);
+    if BannerSpec or (FullSpec <> nil) then
+      UpdateSpectrum(False, 0, UI_TIMER_INTERVAL_MS, BannerSpec, FullSpec);
   end
-  else if FBanner.Meter.Active or ((FullMeter <> nil) and FullMeter.Active) then
+  else if FBanner.Meter.Active or ((FullMeter <> nil) and FullMeter.Active) or
+    FBanner.Spectrum.Active or ((FullSpec <> nil) and FullSpec.Active) then
   begin
     if FullMeter <> nil then FullMeter.Active := False;
+    FBanner.Spectrum.Active := False;
+    if FullSpec <> nil then FullSpec.Active := False;
+    if FSpecAn <> nil then FSpecAn.Reset;
+    if FSpecAnFine <> nil then FSpecAnFine.Reset;
     FMeterFifoLen := 0;
     FMeterLastTick := 0;
     FMeterAccMs := 0;
@@ -1009,6 +1228,7 @@ procedure TMainForm.UpdateToneButton;
 var
   A: TManagerConfig;
   EqOn: Boolean;
+  Feed: Integer;
 begin
   A := AppSettings.Data.Audio;
   { not lit while DSD goes out as DSD (it does not apply), and
@@ -1022,8 +1242,10 @@ begin
        (A.ToneTrebleDB <> 0))));
   { the button opens the window; the arrow beside it says what plays }
   FTransport.BtnTone.Hint := TONE_BUTTON_HINT;
+  Feed := 0;
+  if EqOn then Feed := FPlayback.EqualizerProfile.Crossfeed;
   FTransport.BtnToneMenu.Hint := SoundHintText(FCompareMode >= 0, EqOn, (not A.ToneDirect) and not EqOn,
-    FPlayback.EqualizerName);
+    FPlayback.EqualizerName, Feed);
   if FTone <> nil then FTone.SetDsdNote(FIsCurrentDoP);
   UpdateToneHeadroom;
 end;
@@ -1309,6 +1531,49 @@ begin
   FillSoundMenu(FToneMenu, True);
   if (MousePos.X < 0) and (MousePos.Y < 0) then FToneMenu.PopupBelow(FTransport.BtnTone)
   else FToneMenu.PopupAtCursor;
+end;
+
+{ the right-click menu of the seek bars (main window, full screen view, mini
+  player): Stop after current track, and two switches of how the bar shows
+  the track }
+procedure TMainForm.SeekContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var
+  It: TAuMenuItem;
+begin
+  Handled := True;
+  FreeAndNil(FSeekMenu);
+  FSeekMenu := TAuMenu.Create;
+  It := FSeekMenu.Add('Stop after current track', @MnStopAfter, icNone, 'Ctrl+E');
+  It.Checked := (FPlayback <> nil) and FPlayback.StopAfterCurrent;
+  FSeekMenu.AddSeparator;
+  It := FSeekMenu.Add('Waveform in the seek bar', @MnViewWaveform);
+  It.Checked := AppSettings.Data.WaveformSeekBar;
+  It := FSeekMenu.Add('Show remaining time', @MnSeekRemaining);
+  It.Checked := AppSettings.Data.ShowRemainingTime;
+  { the menu key or Shift+F10: below the bar }
+  if (MousePos.X < 0) and (MousePos.Y < 0) and (Sender is TControl) then
+    FSeekMenu.PopupBelow(TControl(Sender))
+  else
+    FSeekMenu.PopupAtCursor;
+end;
+
+
+procedure TMainForm.MnSeekRemaining(Sender: TObject);
+begin
+  AppSettings.Data.ShowRemainingTime := not AppSettings.Data.ShowRemainingTime;
+  FLastPlaySec := -2;     // the times are written anew
+  UpdatePosition;
+  PushNowPosition;
+end;
+
+{ the time right of the seek bar: the track's length, or what is left of it
+  with a minus in front (Show remaining time); position + rest = length }
+function TMainForm.TotalTimeText(AProg, ADur: Double): string;
+begin
+  if AppSettings.Data.ShowRemainingTime then
+    Result := '-' + FormatDuration(RemainingSeconds(AProg, ADur))
+  else
+    Result := FormatDuration(Round(ADur));
 end;
 
 procedure TMainForm.SoundPickOff(Sender: TObject);

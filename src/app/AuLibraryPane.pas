@@ -8,7 +8,7 @@ unit AuLibraryPane;
   The library pane on the left of the main window, on the tree control
   (TAuTreeView): a search box and the rescan
   button above the library tree with the categories Folders, Artists,
-  Albums and Genres (Artists / Albums / Genres as set in the preferences).
+  Composers, Albums and Genres (all but Folders as set in the preferences).
 
   Two buttons next to the search box switch between the tree and tiles
   (TLibraryTiles): the albums under the node selected in the tree, or what

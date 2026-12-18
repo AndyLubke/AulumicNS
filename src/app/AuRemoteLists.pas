@@ -8,7 +8,8 @@ unit AuRemoteLists;
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   The lists of the remote control as a device gets them: the queue, the
-  playlists and the tracks of one playlist. A list goes out in pieces of
+  playlists and the tracks of one playlist, the library's lists, the albums
+  of a list (its headings) and the rows a search found. A list goes out in pieces of
   REMOTE_ROWS_PAGE rows, as the page scrolls to them, so a playlist with the
   whole library in it costs a device no more than a short one.
 

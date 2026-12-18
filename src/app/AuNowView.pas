@@ -31,7 +31,7 @@ interface
 
 uses
   Windows, ActiveX, ShlObj, Classes, SysUtils, Math, Controls, Forms, LCLType, ExtCtrls,
-  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, AuForms, AuAppIcon;
+  AuGfx, AuTheme, AuIcons, AuControls, AuExtra, AuForms, AuAppIcon, AuTransport;
 
 type
   { what the views show of the track that plays }
@@ -75,6 +75,7 @@ type
   protected
     FInfo: TNowInfo;
     FCover: TGfxBitmap;
+    FCoverSerial: Integer;      // counts the covers loaded (a new one may get the old one's address)
     FCoverSide: Integer;          // the side the cover was decoded for
     FPlaying: Boolean;
     FPosText, FTotalText: string;
@@ -86,13 +87,19 @@ type
     procedure Layout; virtual; abstract;
     procedure Draw(G: TGfx); virtual; abstract;
     procedure LoadCover;
+    { the cover is another one (or gone) }
+    procedure CoverChanged; virtual;
     procedure Resize; override;
     procedure DpiUpdated; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure DoClose(var CloseAction: TCloseAction); override;
   public
-    Seek: TAuSlider;
+    { the seek bar of the main window's kind: the main window hands it the
+      waveform (Seek.Wave) as it does its own }
+    Seek: TWaveSeek;
     BtnPrev, BtnPlay, BtnNext: TAuIconButton;
+    { the surface the view draws on; its controls lie on it }
+    property Face: TNowFace read FFace;
     constructor CreateView(AOwner: TComponent); virtual;
     destructor Destroy; override;
     procedure SetInfo(const AInfo: TNowInfo);
@@ -113,6 +120,10 @@ type
     FTall: Boolean;               // a screen higher than wide: the text below the cover
     FCoverRect, FTextRect: TRect;
     FShowMeter: Boolean;
+    FShowSpectrum: Boolean;     // the meter is the spectrum, wide under the text
+    FCoverBackdrop: Boolean;    // the background takes the cover's colours
+    FBackdrop: TGfxBitmap;      // a few pixels, drawn over the whole view
+    FBackKey: string;           // what it was made of
     FIdleTimer: TTimer;
     FLastMouse: TPoint;
     FLastMove: QWord;
@@ -120,6 +131,10 @@ type
     function P(V: Single): Integer;
     function Px(V: Single; ABold: Boolean = False): TGfxFont;
     procedure SetShowMeter(V: Boolean);
+    procedure SetShowSpectrum(V: Boolean);
+    procedure SetCoverBackdrop(V: Boolean);
+    function Backdrop: TGfxBitmap;
+    procedure InvalidateAll;
     procedure MeterBack(Sender: TObject; G: TGfx);
     procedure IdleTick(Sender: TObject);
     procedure ShowControls(V: Boolean);
@@ -128,18 +143,44 @@ type
     procedure Layout; override;
     procedure Draw(G: TGfx); override;
     procedure NowOnScreen; override;
+    procedure CoverChanged; override;
   public
     Meter: TAuPeakMeter;
+    Spectrum: TAuSpectrumBars;
     BtnLeave, BtnQuit: TAuIconButton;
     constructor CreateView(AOwner: TComponent); override;
+    destructor Destroy; override;
     { the controls stay (a screenshot, a test) }
     procedure KeepControls;
     property ShowMeter: Boolean read FShowMeter write SetShowMeter;
+    { with ShowMeter: the spectrum under the text in place of the peak meter }
+    property ShowSpectrum: Boolean read FShowSpectrum write SetShowSpectrum;
+    { the background in the cover's colours, blurred and brought towards the
+      theme's background until the text is easy to read (off, or no cover:
+      the plain background) }
+    property CoverBackdrop: Boolean read FCoverBackdrop write SetCoverBackdrop;
     { where the cover and the text are drawn }
     property CoverRect: TRect read FCoverRect;
     property TextRect: TRect read FTextRect;
   end;
 
+const
+  TITLE_PX = 52;              // the full screen title, in lines of 1080
+  TITLE_MIN_PX = 42;          // a long title gets smaller down to this, then it is cut
+  BACKDROP_W = 32;             // the backdrop's own size: drawn over the view, it is a blur
+  BACKDROP_H = 18;
+  BACKDROP_STRENGTH = 0.5;     // how much of the cover's colour at the most
+  BACKDROP_CONTRAST = 4.5;     // what AText keeps against every pixel of it
+  BACKDROP_MARGIN = 0.2;       // asked of the cells on top of it: drawn over the view, two cells
+                               // of different hues blend to something a little darker than both
+
+{ A small picture of ACover's colours for a background: the cover stretched
+  to BACKDROP_W x BACKDROP_H, blurred, and mixed into ABg - as strongly as
+  BACKDROP_STRENGTH, or less, until AText (the dimmest text drawn on it) has
+  BACKDROP_CONTRAST against every pixel. The caller frees it. }
+function MakeCoverBackdrop(ACover: TGfxBitmap; ABg, AText: TARGB): TGfxBitmap;
+
+type
   { TMiniPlayerForm }
 
   TMiniPlayerForm = class(TNowForm)
@@ -178,6 +219,101 @@ const
   IDLE_HIDE_MS = 3000;
   SC_DRAGMOVE = $F012;
 
+function MakeCoverBackdrop(ACover: TGfxBitmap; ABg, AText: TARGB): TGfxBitmap;
+var
+  R, G_, B, T: array[0..BACKDROP_W * BACKDROP_H - 1] of Double;
+  X, Y, CX, CY, X0, X1, Y0, Y1, N, I, Pass, StepX, StepY, K10: Integer;
+  SR, SG, SB, K: Double;
+  Px: TARGB;
+  Ok: Boolean;
+  Cells: array[0..BACKDROP_W * BACKDROP_H - 1] of TARGB;
+
+  procedure Blur(var A: array of Double);
+  var
+    BX, BY, Cnt, DX, DY: Integer;
+    Sum: Double;
+  begin
+    for BY := 0 to BACKDROP_H - 1 do
+      for BX := 0 to BACKDROP_W - 1 do
+      begin
+        Sum := 0;
+        Cnt := 0;
+        for DY := -1 to 1 do
+          for DX := -1 to 1 do
+            if (BX + DX >= 0) and (BX + DX < BACKDROP_W) and (BY + DY >= 0) and (BY + DY < BACKDROP_H) then
+            begin
+              Sum := Sum + A[(BY + DY) * BACKDROP_W + BX + DX];
+              Inc(Cnt);
+            end;
+        T[BY * BACKDROP_W + BX] := Sum / Cnt;
+      end;
+    for BX := 0 to BACKDROP_W * BACKDROP_H - 1 do A[BX] := T[BX];
+  end;
+
+begin
+  Result := TGfxBitmap.Create(BACKDROP_W, BACKDROP_H);
+  { the mean colour of each cell of the cover (every few pixels are enough) }
+  StepX := Math.Max(1, ACover.Width div (BACKDROP_W * 8));
+  StepY := Math.Max(1, ACover.Height div (BACKDROP_H * 8));
+  for Y := 0 to BACKDROP_H - 1 do
+    for X := 0 to BACKDROP_W - 1 do
+    begin
+      X0 := X * ACover.Width div BACKDROP_W;
+      X1 := Math.Max(X0 + 1, (X + 1) * ACover.Width div BACKDROP_W);
+      Y0 := Y * ACover.Height div BACKDROP_H;
+      Y1 := Math.Max(Y0 + 1, (Y + 1) * ACover.Height div BACKDROP_H);
+      SR := 0; SG := 0; SB := 0; N := 0;
+      CY := Y0;
+      while (CY < Y1) and (CY < ACover.Height) do
+      begin
+        CX := X0;
+        while (CX < X1) and (CX < ACover.Width) do
+        begin
+          Px := ACover.Row(CY)[CX];
+          SR := SR + ((Px shr 16) and $FF);
+          SG := SG + ((Px shr 8) and $FF);
+          SB := SB + (Px and $FF);
+          Inc(N);
+          Inc(CX, StepX);
+        end;
+        Inc(CY, StepY);
+      end;
+      if N = 0 then N := 1;
+      I := Y * BACKDROP_W + X;
+      R[I] := SR / N;
+      G_[I] := SG / N;
+      B[I] := SB / N;
+    end;
+  for Pass := 1 to 3 do
+  begin
+    Blur(R);
+    Blur(G_);
+    Blur(B);
+  end;
+  for I := 0 to BACKDROP_W * BACKDROP_H - 1 do
+    Cells[I] := TARGB($FF000000 or (Cardinal(Round(R[I])) shl 16) or (Cardinal(Round(G_[I])) shl 8) or
+      Cardinal(Round(B[I])));
+  { as much of the cover as the text allows }
+  K10 := Round(BACKDROP_STRENGTH * 20);
+  repeat
+    K := K10 / 20;
+    Ok := True;
+    for I := 0 to BACKDROP_W * BACKDROP_H - 1 do
+      if ContrastOf(AText, Blend(ABg, Cells[I], K)) < BACKDROP_CONTRAST + BACKDROP_MARGIN then
+      begin
+        Ok := False;
+        Break;
+      end;
+    if not Ok then Dec(K10);
+  until Ok or (K10 <= 0);
+  if K10 < 0 then K10 := 0;
+  K := K10 / 20;
+  for Y := 0 to BACKDROP_H - 1 do
+    for X := 0 to BACKDROP_W - 1 do
+      Result.Row(Y)[X] := Blend(ABg, Cells[Y * BACKDROP_W + X], K) or $FF000000;
+  Result.Changed;
+end;
+
 function FullScreenUnit(AWidth, AHeight: Integer): Single;
 begin
   Result := Math.Min(AHeight / FULL_DESIGN_H, AWidth / FULL_DESIGN_W);
@@ -206,7 +342,7 @@ begin
   FFace.Align := alClient;
   FFace.FocusOnClick := False;
   FFace.OnDraw := @FaceDraw;
-  Seek := TAuSlider.Create(Self);
+  Seek := TWaveSeek.Create(Self);
   Seek.Parent := FFace;
   Seek.GpuPaint := True;
   Seek.SetRange(0, 1);
@@ -274,13 +410,22 @@ begin
     FCover := ImageFromBytes(FInfo.Cover, FCoverSide);
 end;
 
+procedure TNowForm.CoverChanged;
+begin
+end;
+
 procedure TNowForm.SetInfo(const AInfo: TNowInfo);
 var
   NewCover: Boolean;
 begin
   NewCover := Pointer(AInfo.Cover) <> Pointer(FInfo.Cover);
   FInfo := AInfo;
-  if NewCover then LoadCover;
+  if NewCover then
+  begin
+    LoadCover;
+    Inc(FCoverSerial);
+    CoverChanged;
+  end;
   FFace.Invalidate;
 end;
 
@@ -384,10 +529,24 @@ begin
   Meter := TAuPeakMeter.Create(Self);
   Meter.Parent := FFace;
   Meter.OnPaintBack := @MeterBack;
+  Spectrum := TAuSpectrumBars.Create(Self);
+  Spectrum.Parent := FFace;
+  Spectrum.Visible := False;
+  Spectrum.OnPaintBack := @MeterBack;
+  { the fine spectrum: sixths of an octave, thin bars as the waveform's }
+  Spectrum.RestBands := 61;
+  Spectrum.BarFill := 0.55;
+  { the seek bar and the buttons stand on the view's background too }
+  Seek.OnBackPaint := @MeterBack;
+  BtnPrev.OnBackPaint := @MeterBack;
+  BtnPlay.OnBackPaint := @MeterBack;
+  BtnNext.OnBackPaint := @MeterBack;
   { as in a title bar: closing the program in the corner, back to the
     window left of it - and no cross, which could mean either }
   BtnLeave := NewButton(icFitIn, 'Leave full screen (Esc)', naLeave);
   BtnQuit := NewButton(icPower, 'Close Aulumic (Ctrl+Q)', naQuit);
+  BtnLeave.OnBackPaint := @MeterBack;
+  BtnQuit.OnBackPaint := @MeterBack;
   { the Tab key as the window reads: the two buttons at the top first }
   BtnLeave.TabOrder := 0;
   BtnQuit.TabOrder := 1;
@@ -421,6 +580,14 @@ begin
   Result := UIFont(V * FUnit / UIScale / FontScale, ABold);
 end;
 
+procedure TFullScreenForm.SetShowSpectrum(V: Boolean);
+begin
+  if V = FShowSpectrum then Exit;
+  FShowSpectrum := V;
+  Layout;
+  FFace.Invalidate;
+end;
+
 procedure TFullScreenForm.SetShowMeter(V: Boolean);
 begin
   if V = FShowMeter then Exit;
@@ -429,9 +596,72 @@ begin
   FFace.Invalidate;
 end;
 
-procedure TFullScreenForm.MeterBack(Sender: TObject; G: TGfx);
+destructor TFullScreenForm.Destroy;
 begin
-  G.FillRect(0, 0, Meter.Width, Meter.Height, clBg);
+  if FBackdrop <> nil then DisposeBitmap(FBackdrop);
+  FBackdrop := nil;
+  inherited Destroy;
+end;
+
+procedure TFullScreenForm.SetCoverBackdrop(V: Boolean);
+begin
+  if V = FCoverBackdrop then Exit;
+  FCoverBackdrop := V;
+  InvalidateAll;
+end;
+
+procedure TFullScreenForm.CoverChanged;
+begin
+  InvalidateAll;
+end;
+
+{ the surface and every control on it: they all show the background }
+procedure TFullScreenForm.InvalidateAll;
+var
+  I: Integer;
+begin
+  FFace.Invalidate;
+  for I := 0 to FFace.ControlCount - 1 do FFace.Controls[I].Invalidate;
+end;
+
+{ The backdrop of the cover shown, made when it is first asked for and again
+  when the cover or the theme changed; nil: the plain background }
+function TFullScreenForm.Backdrop: TGfxBitmap;
+var
+  Key: string;
+begin
+  Result := nil;
+  if (not FCoverBackdrop) or (FCover = nil) then Exit;
+  { (a colour is larger than an Integer: as Int64) }
+  Key := Format('%d/%x/%x', [FCoverSerial, Int64(clBg), Int64(clTextDim)]);
+  if (FBackdrop = nil) or (Key <> FBackKey) then
+  begin
+    if FBackdrop <> nil then DisposeBitmap(FBackdrop);
+    FBackdrop := MakeCoverBackdrop(FCover, clBg, clTextDim);
+    FBackKey := Key;
+  end;
+  Result := FBackdrop;
+end;
+
+{ the view's background as a control at its place sees it (the surface
+  itself: at 0, 0) }
+procedure TFullScreenForm.MeterBack(Sender: TObject; G: TGfx);
+var
+  C: TControl;
+  B: TGfxBitmap;
+  X, Y: Integer;
+begin
+  C := TControl(Sender);
+  X := 0;
+  Y := 0;
+  if C <> FFace then
+  begin
+    X := C.Left;
+    Y := C.Top;
+  end;
+  B := Backdrop;
+  if B = nil then G.FillRect(0, 0, C.Width, C.Height, clBg)
+  else G.DrawBitmap(B, -X, -Y, FFace.Width, FFace.Height);
 end;
 
 function TFullScreenForm.CoverSide: Integer;
@@ -459,6 +689,7 @@ begin
   SeekTop := BtnTop - P(30) - SeekH;
   TimeW := P(130);
   Seek.SetBounds(M + TimeW, SeekTop, W - 2 * (M + TimeW), SeekH);
+  Seek.BarPitch := Math.Max(SF(3), P(4));
   X := (W - (2 * BW + PW + 2 * Gap)) div 2;
   BtnPrev.SetBounds(X, BtnTop + (PW - BW) div 2, BW, BW);
   BtnPlay.SetBounds(X + BW + Gap, BtnTop, PW, PW);
@@ -478,24 +709,34 @@ begin
   Top_ := P(90);
   Bottom_ := SeekTop - P(50);
   MeterW := 0;
-  if FShowMeter then MeterW := Math.Max(P(46), S(22));
+  if FShowMeter and not FShowSpectrum then MeterW := Math.Max(P(46), S(22));
   if FTall then
   begin
     Side := Math.Min(W - 2 * M, Round((Bottom_ - Top_) * 0.58));
     FCoverRect := Bounds((W - Side) div 2, Top_, Side, Side);
     FTextRect := Rect(M, Top_ + Side + P(40), W - M, Bottom_);
     Meter.Visible := False;
+    Spectrum.Visible := False;
   end
   else
   begin
     Side := Math.Min(Bottom_ - Top_, Round((W - 2 * M) * 0.42));
     FCoverRect := Bounds(M, Top_ + (Bottom_ - Top_ - Side) div 2, Side, Side);
     FTextRect := Rect(M + Side + P(72), Top_, W - M, Bottom_);
-    Meter.Visible := FShowMeter;
-    if FShowMeter then
+    Meter.Visible := FShowMeter and not FShowSpectrum;
+    Spectrum.Visible := FShowMeter and FShowSpectrum;
+    if Meter.Visible then
     begin
       Meter.SetBounds(W - M - MeterW, FCoverRect.Top, MeterW, Side);
       FTextRect.Right := Meter.Left - P(56);
+    end;
+    { under the text, its foot on the cover's: a fixed size, as fine as the
+      waveform below it }
+    if Spectrum.Visible then
+    begin
+      Spectrum.SetBounds(FTextRect.Left, FCoverRect.Bottom - P(120),
+        Spectrum.FitWidth(Math.Min(FTextRect.Right - FTextRect.Left, P(560))), P(120));
+      FTextRect.Bottom := Spectrum.Top - P(40);
     end;
   end;
 end;
@@ -503,10 +744,10 @@ end;
 procedure TFullScreenForm.Draw(G: TGfx);
 var
   FT, FA, FB, FS: TGfxFont;
-  X, Y, W, HT, HA, HB, HS, Block, Al, RowH, Rad: Integer;
+  X, Y, W, HT, HA, HB, HS, Block, Al, RowH, Rad, TS: Integer;
   Title: string;
 begin
-  G.FillRect(0, 0, FFace.Width, FFace.Height, clBg);
+  MeterBack(FFace, G);
   if FUnit <= 0 then Exit;
   { the cover }
   Rad := P(14);
@@ -519,19 +760,28 @@ begin
   G.Text(FPosText, Seek.Left - P(150), Seek.Top, P(130), Seek.Height, FS, clTextDim, 2, 1);
   G.Text(FTotalText, Seek.Left + Seek.Width + P(20), Seek.Top, P(130), Seek.Height, FS, clTextDim, 0, 1);
   { the text: title, artist, album, what the file is, the next track }
-  FT := Px(64, True);
-  FA := Px(42);
-  FB := Px(32);
-  HT := Ceil(FT.LineHeight);
-  HA := Ceil(FA.LineHeight);
-  HB := Ceil(FB.LineHeight);
-  HS := Ceil(FS.LineHeight);
-  RowH := HS + P(6);
   X := FTextRect.Left;
   W := FTextRect.Right - FTextRect.Left;
   if W <= 0 then Exit;
   if FTall then Al := 1 else Al := 0;
   if FInfo.HasTrack then Title := FInfo.Title else Title := AppTitle;
+  { the title at TITLE_PX design lines, smaller for a long one (a classical
+    work's full name) down to TITLE_MIN_PX; only longer than that it is cut }
+  TS := TITLE_PX;
+  FT := Px(TS, True);
+  while (TS > TITLE_MIN_PX) and (TextWidth(Title, FT) > W) do
+  begin
+    Dec(TS, 2);
+    FT := Px(TS, True);
+  end;
+  FA := Px(42);
+  FB := Px(32);
+  { the room of the title stays that of TITLE_PX: the lines below it do not move }
+  HT := Ceil(Px(TITLE_PX, True).LineHeight);
+  HA := Ceil(FA.LineHeight);
+  HB := Ceil(FB.LineHeight);
+  HS := Ceil(FS.LineHeight);
+  RowH := HS + P(6);
   if FInfo.HasTrack then
     Block := HT + P(14) + HA + P(8) + HB + P(40) + RowH + P(28) + HS
   else

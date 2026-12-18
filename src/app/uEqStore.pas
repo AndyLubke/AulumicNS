@@ -111,9 +111,11 @@ procedure SetSoundChoice(var AChoices: TSoundChoices; const ADevice: string; AMo
   ends the tone control and leaves the equalizer or Off as it is. }
 function SoundModeAfterTone(ACurrent: Integer; AToneOn: Boolean): Integer;
 { the hint of the arrow beside the EQ button: what plays now ("EQ: off",
-  "EQ: 5-band", "EQ: <profile>"), during Compare with off that it is off
-  for a moment }
-function SoundHintText(ACompare, AEqOn, AToneOn: Boolean; const AProfile: string): string;
+  "EQ: 5-band", "EQ: <profile>", with the profile's crossfeed behind it:
+  "EQ: <profile>, crossfeed medium"), during Compare with off that it is
+  off for a moment }
+function SoundHintText(ACompare, AEqOn, AToneOn: Boolean; const AProfile: string;
+  ACrossfeed: Integer = 0): string;
 { a profile was renamed or deleted (ANew = ''): the choices follow }
 procedure RenameInSoundChoices(var AChoices: TSoundChoices; const AOld, ANew: string);
 { one choice as a line of the settings, and back (False: no choice) }
@@ -540,11 +542,16 @@ begin
   else Result := ACurrent;
 end;
 
-function SoundHintText(ACompare, AEqOn, AToneOn: Boolean; const AProfile: string): string;
+function SoundHintText(ACompare, AEqOn, AToneOn: Boolean; const AProfile: string;
+  ACrossfeed: Integer): string;
 begin
   if ACompare then Result := 'EQ: off to compare (Ctrl+Shift+T)'
-  else if AEqOn and (AProfile <> '') then Result := 'EQ: ' + AProfile
-  else if AEqOn then Result := 'EQ: parametric'
+  else if AEqOn then
+  begin
+    if AProfile <> '' then Result := 'EQ: ' + AProfile else Result := 'EQ: parametric';
+    if (ACrossfeed > EQ_XFEED_OFF) and (ACrossfeed <= EQ_XFEED_STRONG) then
+      Result := Result + ', crossfeed ' + EqCrossfeedName(ACrossfeed);
+  end
   else if AToneOn then Result := 'EQ: 5-band'
   else Result := 'EQ: off';
 end;

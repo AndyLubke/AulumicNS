@@ -72,6 +72,7 @@ type
     procedure AFileOfAnEarlierVersionGetsItsBuildKeyFirst;
     procedure AChangeIsSavedOnceItHasSettled;
     procedure TheSilenceAtANewRateIsStoredAndChecked;
+    procedure TheSecondLanguageIsStoredAndChecked;
     procedure TheSoundChoicesAreStoredAndChecked;
   end;
 
@@ -104,6 +105,22 @@ type
     procedure TheResampleAnswerSurvivesOkOfAnOpenDialog;
   end;
 
+  { The tabs of a page of Preferences: one tab's rows at a time, and the
+    "Related settings" buttons that lead to a tab }
+  TTestPrefsTabs = class(TTestCase)
+  private
+    FKept: TAppSettingsData;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure APageShowsTheRowsOfOneTab;
+    procedure EveryTabHasAnIdOfItsOwn;
+    procedure EveryLinkLeadsToAPageAndATabThatAreThere;
+    procedure ALinkToATabShowsThatTab;
+    procedure TheTabsShownAreRememberedWhileTheProgramRuns;
+    procedure TheDialogCanBeMadeWithATabShown;
+  end;
   TTestWindowFit = class(TTestCase)
   private
     function Fit(const AAreas: array of TRect; L, T, W, H: Integer): string;
@@ -190,6 +207,7 @@ begin
   D.Audio.StartSilenceMs := 500;
   D.Audio.DSDBufferMs := 1000;
   D.CheckUpdatesAtStart := True;
+  D.ArtistInfoLanguage := 'nl';
   D.RemoteEnabled := True;
   D.RemotePort := 9000;
   D.ShowLibComposer := True;
@@ -201,6 +219,11 @@ begin
   AssertEquals('Its silence too', 500, D.Audio.StartSilenceMs);
   AssertEquals('The DSD page', 1000, D.Audio.DSDBufferMs);
   AssertTrue('The Network page', D.CheckUpdatesAtStart);
+  AssertEquals('nl', D.ArtistInfoLanguage);
+  CopyPageDefaults(PREFS_NETWORK, Def, D);
+  AssertEquals('The second language is back on automatic', 'auto', D.ArtistInfoLanguage);
+  AssertFalse(D.CheckUpdatesAtStart);
+  D.CheckUpdatesAtStart := True;
   AssertTrue('The Appearance page', D.ShowLibComposer);
   AssertEquals('The Playlists page', '[%year% • ]%album%', D.DefaultHeaderFormat);
   CopyPageDefaults(PREFS_OUTPUT, Def, D);
@@ -215,9 +238,13 @@ begin
   AssertTrue('Not with the System page either', D.RemoteEnabled);
   CopyPageDefaults(PREFS_NETWORK, Def, D);
   AssertFalse(D.CheckUpdatesAtStart);
+  AssertTrue('Not with the Network page: the remote control has its own', D.RemoteEnabled);
+  CopyPageDefaults(PREFS_REMOTE, Def, D);
   AssertFalse('The remote control', D.RemoteEnabled);
   AssertEquals('Its port', Def.RemotePort, D.RemotePort);
   CopyPageDefaults(PREFS_APPEARANCE, Def, D);
+  AssertTrue('Not with the Appearance page: the main window has its own', D.ShowLibComposer);
+  CopyPageDefaults(PREFS_MAINWINDOW, Def, D);
   AssertFalse(D.ShowLibComposer);
   CopyPageDefaults(PREFS_PLAYLISTS, Def, D);
   AssertEquals(Def.DefaultHeaderFormat, D.DefaultHeaderFormat);
@@ -251,7 +278,7 @@ procedure TTestSettingsDefaults.TheShortcutsPageHasNothingToReset;
 var
   P: Integer;
 begin
-  for P := PREFS_LIBRARY to PREFS_NETWORK do AssertTrue(PageHasSettings(P));
+  for P := PREFS_LIBRARY to PREFS_REMOTE do AssertTrue(PageHasSettings(P));
   AssertFalse(PageHasSettings(PREFS_SHORTCUTS));
   AssertFalse(PageHasSettings(-1));
 end;
@@ -270,7 +297,9 @@ begin
     for P := 0 to PREFS_PAGE_COUNT - 1 do
       AssertTrue('the help has no heading ' + PrefsPageTopic(P), Help.IndexOf('## ' + PrefsPageTopic(P)) >= 0);
     AssertEquals('1. Library page', PrefsPageTopic(PREFS_LIBRARY));
-    AssertEquals('10. Shortcuts page', PrefsPageTopic(PREFS_SHORTCUTS));
+    AssertEquals('3. Main window page', PrefsPageTopic(PREFS_MAINWINDOW));
+    AssertEquals('11. Remote control page', PrefsPageTopic(PREFS_REMOTE));
+    AssertEquals('12. Shortcuts page', PrefsPageTopic(PREFS_SHORTCUTS));
   finally
     Help.Free;
   end;
@@ -748,6 +777,54 @@ begin
   try
     S.Load;
     AssertEquals('Read back after a restart', 1000, S.Data.Audio.StartSilenceMs);
+  finally
+    S.Free;
+  end;
+end;
+
+{ The second language of artist texts: automatic without a file, written,
+  a value that is no choice becomes automatic again, read back after a restart }
+procedure TTestSettingsStore.TheSecondLanguageIsStoredAndChecked;
+var
+  S: TAppSettings;
+  Ini: TMemIniFile;
+  F: string;
+begin
+  F := FDir + 'AulumicNS.ini';
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('Automatic without a file', 'auto', S.Data.ArtistInfoLanguage);
+    S.Data.ArtistInfoLanguage := 'nl';
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  Ini := TMemIniFile.Create(F);
+  try
+    AssertEquals('Written', 'nl', Ini.ReadString('Advanced', 'ArtistInfoLanguage', '?'));
+    Ini.WriteString('Advanced', 'ArtistInfoLanguage', 'evil.example/x');
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('No such choice: automatic', 'auto', S.Data.ArtistInfoLanguage);
+    S.Data.ArtistInfoLanguage := 'none';
+    AssertTrue(S.SaveValues);
+  finally
+    S.Free;
+  end;
+  S := TAppSettings.CreateFor(F);
+  try
+    S.Load;
+    AssertEquals('Read back after a restart', 'none', S.Data.ArtistInfoLanguage);
+    { a value set to nonsense while the program runs is not written }
+    S.Data.ArtistInfoLanguage := 'xx yy';
+    AssertTrue(S.SaveValues);
+    AssertEquals('auto', S.Data.ArtistInfoLanguage);
   finally
     S.Free;
   end;
@@ -1261,6 +1338,172 @@ begin
   AssertEquals('5000,5000 1200x800', Fit([], 5000, 5000, 1200, 800));
 end;
 
+{ TTestPrefsTabs }
+
+procedure TTestPrefsTabs.SetUp;
+begin
+  FKept := AppSettings.Data;
+  AppSettings.Data.PrefsTabs := '';
+end;
+
+procedure TTestPrefsTabs.TearDown;
+begin
+  AppSettings.Data := FKept;
+end;
+
+const
+  FIRST_TABS = TAB_FOLDERS + ',' + TAB_APPEARANCE + ',' + TAB_RESAMPLER + ',' + TAB_SYSTEM;
+
+procedure TTestPrefsTabs.APageShowsTheRowsOfOneTab;
+var
+  Folders: TStringList;
+  F: TAuForm;
+begin
+  Folders := TStringList.Create;
+  F := CreatePrefsForm(nil, Folders, PREFS_APPEARANCE);
+  try
+    AssertEquals('every page shows its first tab', FIRST_TABS, PrefsShownTabs(F));
+    PrefsShowTab(F, TAB_PANETEXT);
+    AssertEquals('the tab clicked takes the place of the one shown, on its page alone',
+      TAB_FOLDERS + ',' + TAB_PANETEXT + ',' + TAB_RESAMPLER + ',' + TAB_SYSTEM,
+      PrefsShownTabs(F));
+    PrefsShowTab(F, TAB_CUE);
+    PrefsShowTab(F, TAB_THREAD);
+    AssertEquals('each page has its own',
+      TAB_CUE + ',' + TAB_PANETEXT + ',' + TAB_RESAMPLER + ',' + TAB_THREAD,
+      PrefsShownTabs(F));
+    PrefsShowTab(F, TAB_FOLDERS);
+    PrefsShowTab(F, TAB_APPEARANCE);
+    PrefsShowTab(F, TAB_SYSTEM);
+    AssertEquals('and back', FIRST_TABS, PrefsShownTabs(F));
+  finally
+    F.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsTabs.EveryTabHasAnIdOfItsOwn;
+var
+  Folders, Ids, One: TStringList;
+  F: TAuForm;
+  P, I: Integer;
+begin
+  Folders := TStringList.Create;
+  Ids := TStringList.Create;
+  One := TStringList.Create;
+  F := CreatePrefsForm(nil, Folders, 0);
+  try
+    for P := 0 to PREFS_PAGE_COUNT - 1 do
+    begin
+      One.CommaText := PrefsTabsOfPage(F, P);
+      AssertTrue(Format('page %d has no tabs or at least two', [P]), One.Count <> 1);
+      for I := 0 to One.Count - 1 do
+      begin
+        AssertTrue(Format('a tab of page %d has no id', [P]), One[I] <> '');
+        AssertEquals('the id ' + One[I] + ' is used once', -1, Ids.IndexOf(One[I]));
+        Ids.Add(One[I]);
+      end;
+    end;
+    AssertTrue('some pages have tabs', Ids.Count > 0);
+  finally
+    F.Free;
+    One.Free;
+    Ids.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsTabs.EveryLinkLeadsToAPageAndATabThatAreThere;
+var
+  Folders, Links: TStringList;
+  F: TAuForm;
+  I, P: Integer;
+  Tab: string;
+begin
+  Folders := TStringList.Create;
+  Links := TStringList.Create;
+  F := CreatePrefsForm(nil, Folders, 0);
+  try
+    Links.Text := PrefsLinks(F);
+    AssertTrue('there are links', Links.Count > 0);
+    for I := 0 to Links.Count - 1 do
+    begin
+      P := StrToIntDef(Copy(Links[I], 1, Pos(':', Links[I]) - 1), -1);
+      Tab := Copy(Links[I], Pos(':', Links[I]) + 1, MaxInt);
+      AssertTrue('the page of link ' + Links[I], (P >= 0) and (P < PREFS_PAGE_COUNT));
+      if Tab <> '' then
+        AssertTrue('the tab of link ' + Links[I] + ' is a tab of that page',
+          Pos(',' + Tab + ',', ',' + PrefsTabsOfPage(F, P) + ',') > 0);
+    end;
+  finally
+    F.Free;
+    Links.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsTabs.ALinkToATabShowsThatTab;
+var
+  Folders, Links: TStringList;
+  F: TAuForm;
+  I, Followed: Integer;
+begin
+  Folders := TStringList.Create;
+  Links := TStringList.Create;
+  F := CreatePrefsForm(nil, Folders, PREFS_OUTPUT);
+  try
+    Links.Text := PrefsLinks(F);
+    Followed := 0;
+    for I := 0 to Links.Count - 1 do
+      if Links[I] = IntToStr(PREFS_SYSTEM) + ':' + TAB_THREAD then
+      begin
+        AssertEquals('the page the link shows', PREFS_SYSTEM, PrefsFollowLink(F, I));
+        AssertTrue('the tab the link shows: ' + PrefsShownTabs(F),
+          Pos(',' + TAB_THREAD + ',', ',' + PrefsShownTabs(F) + ',') > 0);
+        Inc(Followed);
+      end;
+    AssertEquals('the Output page links to the audio thread''s tab', 1, Followed);
+  finally
+    F.Free;
+    Links.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsTabs.TheTabsShownAreRememberedWhileTheProgramRuns;
+var
+  Folders: TStringList;
+  F: TAuForm;
+begin
+  Folders := TStringList.Create;
+  AppSettings.Data.PrefsTabs := TAB_CUE + ',' + TAB_PANETEXT + ',' + TAB_FILTER + ',' + TAB_SYSTEM;
+  F := TAuForm(nil);
+  try
+    F := PrefsFormAsOpened(nil, Folders, 0);
+    AssertEquals(TAB_CUE + ',' + TAB_PANETEXT + ',' + TAB_FILTER + ',' + TAB_SYSTEM, PrefsShownTabs(F));
+  finally
+    F.Free;
+    Folders.Free;
+  end;
+end;
+
+procedure TTestPrefsTabs.TheDialogCanBeMadeWithATabShown;
+var
+  Folders: TStringList;
+  F: TAuForm;
+begin
+  Folders := TStringList.Create;
+  AppSettings.Data.PrefsTabs := TAB_PANETEXT;
+  F := CreatePrefsForm(nil, Folders, PREFS_RESAMPLER, TAB_FILTER);
+  try
+    AssertEquals('the tab asked for, and nothing of what was shown last',
+      TAB_FOLDERS + ',' + TAB_APPEARANCE + ',' + TAB_FILTER + ',' + TAB_SYSTEM,
+      PrefsShownTabs(F));
+  finally
+    F.Free;
+    Folders.Free;
+  end;
+end;
 initialization
   RegisterTest(TTestSettingsDefaults);
   RegisterTest(TTestWindowFit);
@@ -1268,5 +1511,6 @@ initialization
   RegisterTest(TTestSettingsStore);
   RegisterTest(TTestPrefsFolders);
   RegisterTest(TTestPrefsOpen);
+  RegisterTest(TTestPrefsTabs);
 
 end.

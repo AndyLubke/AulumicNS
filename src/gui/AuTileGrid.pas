@@ -17,8 +17,8 @@ unit AuTileGrid;
 
   Features: multi-selection, keyboard, type-ahead, a context menu event,
   dragging the selection to another control (LCL drag and drop: the target
-  receives this grid as Source), Ctrl + mouse wheel for the tile size, the
-  full text as a hint when a line is cut, touch.
+  receives this grid as Source), the full text as a hint when a line is cut,
+  touch. The mouse wheel only scrolls; the tile size is the owner's (TileSize).
   =============================================================================}
 
 {$mode objfpc}{$H+}

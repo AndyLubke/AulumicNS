@@ -22,8 +22,9 @@ unit AuToneForm;
   store (its menu imports, exports, makes, renames, puts back and deletes
   profiles; files dropped on the window are imported), the preamp, the same
   curve and a table of filters for one channel or each. A change is saved to
-  the profile's file and heard at once (OnSoundChange). Off shows the view
-  that was chosen last, greyed.
+  the profile's file and heard at once (OnSoundChange). The top line also
+  holds the profile's crossfeed (off, light, medium, strong). Off
+  shows the view that was chosen last, greyed.
 
   Slider keys: Up / Down 0.5 dB (Ctrl 0.1 dB), Page Up / Down 2 dB,
   Home or a double click = 0 dB; the mouse wheel moves 0.5 dB. The steps
@@ -221,6 +222,8 @@ type
     FProfileBtn: TAuDropButton;
     FProfileMenu: TAuMenu;
     FProfileNames: TStringList;  // the names the menu lists
+    FFeedLabel: TAuLabel;
+    FFeed: TAuCombo;             // the profile's crossfeed: Off, Light, Medium, Strong
     FPreampLabel: TAuLabel;
     FPreamp: TEqField;
     FHeads: array[0..4] of TAuLabel;
@@ -264,6 +267,7 @@ type
     procedure RowDelete(Sender: TObject);
     procedure AddFilterClick(Sender: TObject);
     procedure PreampValue(Sender: TObject);
+    procedure FeedChange(Sender: TObject);
     procedure SplitChange(Sender: TObject);
     procedure SideChange(Sender: TObject);
     procedure ProfileClick(Sender: TObject);
@@ -1066,7 +1070,7 @@ end;
 
 const
   BandNames: array[0..TONE_BANDS - 1] of string = ('Bass', 'Low mid', 'Mid', 'High mid', 'Treble');
-  ColW = 120;                           // a band's column
+  ColW = 128;                           // a band's column
   FW = 2 * 16 + TONE_BANDS * ColW;
   FH = 566;
   ModeY = 14;                           // Off / Tone control / Equalizer and the device
@@ -1076,7 +1080,15 @@ const
   CurveH = 140;
   NoteY = CurveY + CurveH + 6;          // the headroom line
   BandsY = NoteY + 26;                  // the band names; all below follows
-  PresetW = 250;                        // the preset button (and the profile button)
+  PresetW = 250;                        // the preset button
+  { the equalizer's top line: the profile, its crossfeed, its preamp }
+  EqProfileW = PresetW;
+  FeedLabelX = 20 + EqProfileW + 14;
+  FeedLabelW = 74;
+  FeedX = FeedLabelX + FeedLabelW + 6;
+  FeedW = 108;
+  PreampLabelX = FeedX + FeedW + 8;
+  FeedNames: array[EQ_XFEED_OFF..EQ_XFEED_STRONG] of string = ('Off', 'Light', 'Medium', 'Strong');
   { the equalizer's table: its heading, the rows (six show, the rest
     scroll), the columns and the line under it }
   EqHeadY = BandsY;
@@ -1085,8 +1097,8 @@ const
   EqRowsShown = 6;
   EqBottomY = EqTableY + EqRowsShown * EqRowH + 12;
   EqNumW = 20;                          // the number in front of a row
-  EqColX: array[0..5] of Integer = (28, 58, 216, 344, 446, 536);
-  EqColW: array[0..5] of Integer = (24, 152, 122, 96, 84, 30);
+  EqColX: array[0..5] of Integer = (28, 58, 226, 364, 476, 576);
+  EqColW: array[0..5] of Integer = (24, 162, 132, 106, 94, 30);
   EqHeadText: array[0..4] of string = ('On', 'Type', 'Frequency', 'Gain', 'Q');
   EqKindNames: array[TEqKind] of string = ('Peak', 'Low shelf', 'High shelf', 'Low-pass', 'High-pass', 'Notch');
   ModeNames: array[SOUND_OFF..SOUND_EQ] of string = ('Off', '5-band EQ', 'Parametric EQ');
@@ -1188,11 +1200,12 @@ begin
     FSliders[B].TabOrder := 4 + 3 * B;
   end;
   FProfileBtn.TabOrder := 20;
-  FPreamp.TabOrder := 21;
-  FTable.TabOrder := 22;
-  FAddBtn.TabOrder := 23;
-  FSide.TabOrder := 24;
-  FSplit.TabOrder := 25;
+  FFeed.TabOrder := 21;
+  FPreamp.TabOrder := 22;
+  FTable.TabOrder := 23;
+  FAddBtn.TabOrder := 24;
+  FSide.TabOrder := 25;
+  FSplit.TabOrder := 26;
   AllowDropFiles := True;
   OnDropFiles := @FormDrop;
   ActiveControl := FMode;
@@ -1210,7 +1223,7 @@ begin
   FEq := EqFlatProfile;
   FProfileBtn := TAuDropButton.Create(Self);
   FProfileBtn.Parent := Body;
-  FProfileBtn.SetBounds(S(20), S(TopY), S(PresetW), S(32));
+  FProfileBtn.SetBounds(S(20), S(TopY), S(EqProfileW), S(32));
   FProfileBtn.Hint := 'Choose a profile, or import, export, rename or delete one.';
   FProfileBtn.ShowHint := True;
   FProfileBtn.OnClick := @ProfileClick;
@@ -1220,7 +1233,18 @@ begin
   FPreamp.Hint := 'The level before the filters, to make room for a boost.';
   FPreamp.ShowHint := True;
   FPreamp.OnValue := @PreampValue;
-  FPreampLabel := AddLabel(Self, 'Preamp', FW - 20 - 96 - 90, TopY, 82, True);
+  FFeedLabel := AddLabel(Self, 'Crossfeed', FeedLabelX, TopY, FeedLabelW, True);
+  FFeedLabel.Height := S(32);
+  FFeedLabel.HAlign := 2;
+  FFeed := TAuCombo.Create(Self);
+  FFeed.Parent := Body;
+  for I := EQ_XFEED_OFF to EQ_XFEED_STRONG do FFeed.Items.Add(FeedNames[I]);
+  FFeed.ItemIndex := EQ_XFEED_OFF;
+  FFeed.SetBounds(S(FeedX), S(TopY), S(FeedW), S(32));
+  FFeed.Hint := 'Crossfeed for headphones: a little of each channel goes to the other, as from speakers.';
+  FFeed.ShowHint := True;
+  FFeed.OnChange := @FeedChange;
+  FPreampLabel := AddLabel(Self, 'Preamp', PreampLabelX, TopY, FW - 20 - 96 - 8 - PreampLabelX, True);
   FPreampLabel.Height := S(32);
   FPreampLabel.HAlign := 2;
   for C := 0 to 4 do
@@ -1616,6 +1640,8 @@ begin
     FValues[B].Visible := Tone;
   end;
   FProfileBtn.Visible := Eq;
+  FFeedLabel.Visible := Eq;
+  FFeed.Visible := Eq;
   FPreampLabel.Visible := Eq;
   FPreamp.Visible := Eq;
   for C := 0 to High(FHeads) do FHeads[C].Visible := Eq;
@@ -1652,6 +1678,8 @@ begin
     FProfileBtn.Enabled := On;
     FPreamp.Enabled := On;
     FPreamp.SetValueD(FEq.PreampDB);
+    FFeed.Enabled := On;
+    FFeed.ItemIndex := EnsureRange(FEq.Crossfeed, EQ_XFEED_OFF, EQ_XFEED_STRONG);
     for I := 0 to EQ_MAX_FILTERS - 1 do
       if I < Side^.Count then
       begin
@@ -1862,6 +1890,13 @@ begin
     FRows[I].Gain.SetFocus;
     FRows[I].Gain.SelectAll;
   end;
+end;
+
+procedure TAuToneForm.FeedChange(Sender: TObject);
+begin
+  if FUpdating then Exit;
+  FEq.Crossfeed := EnsureRange(FFeed.ItemIndex, EQ_XFEED_OFF, EQ_XFEED_STRONG);
+  EqEdited;
 end;
 
 procedure TAuToneForm.PreampValue(Sender: TObject);

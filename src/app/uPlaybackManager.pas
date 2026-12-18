@@ -321,6 +321,9 @@ type
     property State: TPlaybackState read FState;
     property CurrentIndex: Integer read FCurrentIndex;
     property QueuedNextFilePath: string read FQueuedNextFilePath;
+    // The file that follows the playing track without a stop ('' when none:
+    // the end of the queue, Stop after current track)
+    function FollowingPath: string;
     property StopAfterCurrent: Boolean read FStopAfterCurrent write SetStopAfterCurrent;
     property OnStopAfterChange: TNotifyEvent read FOnStopAfterChange write FOnStopAfterChange;
     property OnStoppedAfter: TStoppedAfterEvent read FOnStoppedAfter write FOnStoppedAfter;
@@ -1454,7 +1457,7 @@ begin
     Exit;
 
   Item := GetCurrentItem;
-  // Only checks that the drive is there, as PlayCurrent does (no
+  // Only checks that the drive is there, as RestartCurrent does (no
   // disk access: after a long pause the drive may be asleep, and FileExists
   // would freeze the window until it woke). The audio thread opens the file and
   // reports a file that is gone.
@@ -1803,6 +1806,13 @@ end;
 
 // The track the queue lets follow the current one by itself, whether or not
 // its file can be opened right now
+function TPlaybackManager.FollowingPath: string;
+var
+  It: PQueueItem;
+begin
+  if NextInQueue(It) and (It <> nil) then Result := It^.FilePath else Result := '';
+end;
+
 function TPlaybackManager.NextInQueue(out ANextItem: PQueueItem): Boolean;
 var
   NextIdx: Integer;
@@ -2466,6 +2476,8 @@ begin
 end;
 
 function TPlaybackManager.GetSignalInfo: TSignalInfo;
+var
+  Ch: Integer;
 begin
   if Assigned(FAudioEngine) then Result := FAudioEngine.GetSignalInfo
   else Result := Default(TSignalInfo);
@@ -2479,6 +2491,14 @@ begin
   if Result.PcmToDsd then Result.EqFilters := EqWorkingFilters(FEqProfile, PCM_TO_DSD_INPUT_RATE)
   else if Result.OutRate > 0 then Result.EqFilters := EqWorkingFilters(FEqProfile, Result.OutRate)
   else Result.EqFilters := EqFilterCount(FEqProfile);
+  { its crossfeed where it changes the sound: two channels of their own (a
+    file of one channel made stereo is one sound), a rate it works at }
+  Ch := Result.Channels;
+  if Result.MonoSource then Ch := 1;
+  if Result.PcmToDsd then
+    Result.EqCrossfeed := EqCrossfeedFor(FEqProfile.Crossfeed, PCM_TO_DSD_INPUT_RATE, Ch)
+  else
+    Result.EqCrossfeed := EqCrossfeedFor(FEqProfile.Crossfeed, Result.OutRate, Ch);
 end;
 
 function TPlaybackManager.GetEngineStats: TAudioStats;

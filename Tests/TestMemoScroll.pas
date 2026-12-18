@@ -118,6 +118,9 @@ var
   end;
 
 begin
+  { (filled by SlowLines) }
+  Want := nil;
+  WantN := 0;
   { 40 paragraphs: words of 1 to 12 letters, some with accents, double
     spaces, a word longer than any line, an empty paragraph, one that begins
     with a space }

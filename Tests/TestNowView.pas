@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, LCLType, fpcunit, testregistry,
-  AuTheme, AuControls, AuNowView, uOSUtils;
+  AuTheme, AuControls, AuNowView, AuGfx, uOSUtils;
 
 type
   TTestNowView = class(TTestCase)
@@ -32,6 +32,7 @@ type
     procedure TheMiniPlayerHasItsControlsInside;
     procedure ButtonsAndKeysReportWhatWasDone;
     procedure APositionIsShownAndASeekReported;
+    procedure TheCoverBackdropKeepsTheTextReadable;
   end;
 
 implementation
@@ -244,6 +245,61 @@ begin
   finally
     M.Free;
   end;
+end;
+
+{ The full screen view's background from the cover: whatever the cover is -
+  white, black, a loud red, halves of two colours - the dim text keeps a
+  contrast of 4.5 against every pixel of it, in the dark and in the light
+  theme; a coloured cover leaves its colour in it, and its two halves stay
+  apart (left is not right) }
+procedure TTestNowView.TheCoverBackdropKeepsTheTextReadable;
+const
+  { background and dim text of the dark and of the light theme }
+  BGS: array[0..1] of TARGB = ($FF14151A, $FFF4F6FA);
+  TXS: array[0..1] of TARGB = ($FF9AA2AD, $FF5A6270);
+  COVERS: array[0..4, 0..1] of TARGB = (($FFFFFFFF, $FFFFFFFF), ($FF000000, $FF000000),
+    ($FFE02020, $FFE02020), ($FF2060E0, $FFF0C020), ($FF808080, $FF20C040));
+var
+  Cover, Back: TGfxBitmap;
+  Th, C, X, Y: Integer;
+  Worst: Double;
+  Coloured: Boolean;
+  Px: TARGB;
+begin
+  for Th := 0 to 1 do
+    for C := 0 to High(COVERS) do
+    begin
+      Cover := TGfxBitmap.Create(200, 200);
+      try
+        for Y := 0 to 199 do
+          for X := 0 to 199 do
+            if X < 100 then Cover.Row(Y)[X] := COVERS[C, 0] else Cover.Row(Y)[X] := COVERS[C, 1];
+        Back := MakeCoverBackdrop(Cover, BGS[Th], TXS[Th]);
+        try
+          Worst := 100;
+          Coloured := False;
+          for Y := 0 to Back.Height - 1 do
+            for X := 0 to Back.Width - 1 do
+            begin
+              Px := Back.Row(Y)[X];
+              AssertEquals('Opaque', $FF, Px shr 24);
+              if ContrastOf(TXS[Th], Px) < Worst then Worst := ContrastOf(TXS[Th], Px);
+              if (Px and $FFFFFF) <> (BGS[Th] and $FFFFFF) then Coloured := True;
+            end;
+          AssertTrue(Format('Theme %d, cover %d: the text keeps 4.5 (worst %.2f)', [Th, C, Worst]), Worst >= 4.5);
+          { the loud red and the two-coloured covers show in it }
+          if C >= 2 then
+            AssertTrue(Format('Theme %d, cover %d: its colour is in the background', [Th, C]), Coloured);
+          if C = 3 then
+            AssertTrue('The left half is not the right half',
+              Back.Row(Back.Height div 2)[1] <> Back.Row(Back.Height div 2)[Back.Width - 2]);
+        finally
+          DisposeBitmap(Back);
+        end;
+      finally
+        DisposeBitmap(Cover);
+      end;
+    end;
 end;
 
 initialization

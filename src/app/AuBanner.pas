@@ -43,6 +43,9 @@ type
   TNowPlayingBanner = class(TAuControl)
   private
     FMeter: TAuPeakMeter;
+    FSpectrum: TAuSpectrumBars;
+    FWantSpectrum: Boolean;     // the spectrum in the meter's place (when there is room)
+    FSqueezed: Boolean;         // it is wanted, but the window is too narrow: the peak meter is there
     FCover: TGfxBitmap;
     FAmbient: TARGB;
     FPlaying: Boolean;
@@ -63,6 +66,8 @@ type
     FOnCover, FOnAlbum, FOnHeart, FOnBooklet: TNotifyEvent;
     FOnArtist: TBannerArtistEvent;
     procedure MeterBack(Sender: TObject; G: TGfx);
+    procedure SpectrumBack(Sender: TObject; G: TGfx);
+    procedure SetWantSpectrum(V: Boolean);
     procedure PaintBackground(G: TGfx; OffX, OffY, W, H: Single);
     function Ratio: Single;
     function InfoColumnW(R: Single; InfoR, TextL: Integer): Integer;
@@ -105,6 +110,9 @@ type
     { the colour at the top of the banner gradient (the title bar above it) }
     function TopColor: TARGB;
     property Meter: TAuPeakMeter read FMeter;
+    { in the meter's place when ShowMeter and ShowSpectrum are on and the
+      banner is wide enough; else the peak meter is there }
+    property Spectrum: TAuSpectrumBars read FSpectrum;
     property Playing: Boolean read FPlaying write FPlaying;
     property Title: string read FTitle write FTitle;
     property Album: string read FAlbum write FAlbum;
@@ -121,6 +129,10 @@ type
     property HasBooklet: Boolean read FHasBooklet write FHasBooklet;
     property AmbientColor: TARGB read FAmbient write FAmbient;
     property ShowMeter: Boolean read FShowMeter write SetShowMeter;
+    property ShowSpectrum: Boolean read FWantSpectrum write SetWantSpectrum;
+    { the spectrum is wanted, but the banner is too narrow for it: the peak
+      meter is in its place (the menus say so) }
+    property SpectrumSqueezed: Boolean read FSqueezed;
     property OnCover: TNotifyEvent read FOnCover write FOnCover;
     property OnAlbum: TNotifyEvent read FOnAlbum write FOnAlbum;
     property OnArtist: TBannerArtistEvent read FOnArtist write FOnArtist;
@@ -197,6 +209,9 @@ const
   InfoW = 180;        // the source information column (at least; wider when its text needs it)
   TextMinW = 160;     // what the title column keeps at the least
   MeterW = 22;        // the width of the peak meter
+  SpectrumW = 124;    // the width of the spectrum in its place: 31 bars of 4 px
+  SpectrumMinW = 93;  // 31 bars of 3 px; narrower than this it gives way to the peak meter
+  SpectrumTextW = 260; // what the title column keeps beside the spectrum
   RolePt = 10.5;      // the roles behind a name (the names are 12 pt)
   RoleGap = 6;        // between a name and its roles
 
@@ -212,6 +227,10 @@ begin
   FMeter := TAuPeakMeter.Create(Self);
   FMeter.Parent := Self;
   FMeter.OnPaintBack := @MeterBack;
+  FSpectrum := TAuSpectrumBars.Create(Self);
+  FSpectrum.Parent := Self;
+  FSpectrum.Visible := False;
+  FSpectrum.OnPaintBack := @SpectrumBack;
   Clear;
 end;
 
@@ -240,6 +259,7 @@ begin
   FAmbient := 0;
   SetCover(nil);
   FMeter.Active := False;
+  FSpectrum.Active := False;
   Changed;
 end;
 
@@ -293,6 +313,17 @@ procedure TNowPlayingBanner.Changed;
 begin
   Layout;
   Invalidate;
+  { the meter and the spectrum paint the banner's background themselves: a
+    new cover's tint reaches them only when they repaint }
+  FMeter.Invalidate;
+  FSpectrum.Invalidate;
+end;
+
+procedure TNowPlayingBanner.SetWantSpectrum(V: Boolean);
+begin
+  if V = FWantSpectrum then Exit;
+  FWantSpectrum := V;
+  Changed;
 end;
 
 procedure TNowPlayingBanner.SetShowMeter(V: Boolean);
@@ -365,6 +396,13 @@ begin
   PaintBackground(G, FMeter.Left, FMeter.Top, FMeter.Width, FMeter.Height);
 end;
 
+{ the banner's gradient behind the bars: they look see-through, and the
+  spectrum repaints on its own without the banner }
+procedure TNowPlayingBanner.SpectrumBack(Sender: TObject; G: TGfx);
+begin
+  PaintBackground(G, FSpectrum.Left, FSpectrum.Top, FSpectrum.Width, FSpectrum.Height);
+end;
+
 { The width of the source column - InfoW, or what its widest row needs at
   the text size in use ("DSD to PCM: 705.6 kHz" at Larger), but the title
   column keeps TextMinW. Layout and DoPaint use it alike. }
@@ -396,7 +434,8 @@ var
   Step, H, TopY, BotY, CoverSz, InfoL, InfoR, TextL, TextR, X, Y, RowH, W, MoreW, DotW: Integer;
   N, LineH: Integer;
   F, FR: TGfxFont;
-  MeterOn: Boolean;
+  MeterOn, SpecOn: Boolean;
+  SpecW: Integer;
   H0: TBannerHot;
 
   { Lays the people out from TextL and returns how many fit; all but the
@@ -438,13 +477,33 @@ begin
   { right part: peak meter and the source column }
   InfoR := Width - S(EdgeW);
   MeterOn := FShowMeter and (H >= MinH + Step div 2);
-  FMeter.Visible := MeterOn;
-  if MeterOn then
+  TextL := FRects[bhCover].Right + S(20);
+  { the spectrum when the title column keeps SpectrumTextW beside it, else
+    the thin peak meter }
+  { SpectrumW wide, or as much less as the title column needs to keep
+    SpectrumTextW, down to SpectrumMinW }
+  SpecW := 0;
+  if MeterOn and FWantSpectrum then
+  begin
+    SpecW := InfoR - S(20) - InfoColumnW(R, InfoR - S(SpectrumMinW) - S(20), TextL) - S(12) - TextL - S(SpectrumTextW);
+    if SpecW > S(SpectrumW) then SpecW := S(SpectrumW);
+    { whole bars, nothing left over }
+    if SpecW > 0 then SpecW := FSpectrum.FitWidth(SpecW);
+  end;
+  SpecOn := MeterOn and FWantSpectrum and (SpecW > 0) and (SpecW >= FSpectrum.FitWidth(S(SpectrumMinW)));
+  FSqueezed := MeterOn and FWantSpectrum and not SpecOn;
+  FSpectrum.Visible := SpecOn;
+  FMeter.Visible := MeterOn and not SpecOn;
+  if SpecOn then
+  begin
+    FSpectrum.SetBounds(InfoR - SpecW, TopY, SpecW, BotY - TopY);
+    InfoR := InfoR - SpecW - S(20);
+  end
+  else if MeterOn then
   begin
     FMeter.SetBounds(InfoR - S(MeterW), TopY, S(MeterW), BotY - TopY);
     InfoR := InfoR - S(MeterW) - S(20);
   end;
-  TextL := FRects[bhCover].Right + S(20);
   InfoL := InfoR - InfoColumnW(R, InfoR, TextL);
   TextR := InfoL - S(12);
   { source column: codec / res / channels / rate rows, then badge, booklet, heart }
@@ -585,7 +644,8 @@ begin
     G.StrokeRound(Rc.Left, Rc.Top, Rc.Right - Rc.Left, Rc.Bottom - Rc.Top, S(8), SF(1.5), WithAlpha(clText, 120));
   { columns }
   InfoR := Width - S(EdgeW);
-  if FMeter.Visible then InfoR := FMeter.Left - S(20);
+  if FSpectrum.Visible then InfoR := FSpectrum.Left - S(20)
+  else if FMeter.Visible then InfoR := FMeter.Left - S(20);
   TextL := FRects[bhCover].Right + S(20);
   InfoL := InfoR - InfoColumnW(R, InfoR, TextL);
   TextR := InfoL - S(12);

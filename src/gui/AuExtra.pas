@@ -15,6 +15,16 @@ unit AuExtra;
                   blocks, a colour per block from green over amber to red,
                   60 dB scale, a quick rise and a slow fall, a red top block
                   after clipping
+  TAuSpectrumBars - a row of bars (a spectrum) with a small mark for each
+                  bar's peak; the owner hands in the heights (SetBands) and
+                  may paint the background (as the peak meter), so the bars
+                  stand on the owner's gradient. A bar has the peak meter's
+                  colours by its height (green, amber towards the top, red
+                  at the very top: the same 60 dB scale); a repaint only
+                  when a bar or a mark moves to another pixel. While there is nothing to show (not
+                  Active: a pause, a stop, DSD sent as DSD) a row of resting
+                  marks keeps the place. Bars and gaps are whole pixels, so
+                  they stay sharp when they are a few pixels wide
   =============================================================================}
 
 {$mode objfpc}{$H+}
@@ -104,7 +114,213 @@ type
     property OnPaintBack: TAuPaintBackEvent read FOnPaintBack write FOnPaintBack;
   end;
 
+  { TAuSpectrumBars }
+
+  TAuSpectrumBars = class(TAuControl)
+  private
+    FLevel, FPeak: array of Single;       // 0 .. 1
+    FShownBar, FShownPeak: array of Integer;   // the pixels the last paint drew (-1: none)
+    FActive: Boolean;
+    FOnPaintBack: TAuPaintBackEvent;
+    FRestBands: Integer;
+    FBarFill: Single;
+    { one bar at its full height in its colours: a paint copies the lower part }
+    FColumn: TGfxBitmap;
+    FColKey: string;
+    procedure SetActive(V: Boolean);
+    function BarPx(V: Single): Integer;
+    procedure Geometry(N: Integer; out APitch, ABarW, AOff: Integer);
+  protected
+    procedure DoPaint(G: TGfx); override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    { the heights of the bars and of their marks, 0 .. 1 each; as many bars
+      as values. Repaints only when something moves a pixel }
+    procedure SetBands(const ALevels, APeaks: array of Single);
+    procedure Reset;
+    function BandCount: Integer;
+    { the widest width up to AWidth that holds RestBands bars of a whole
+      number of pixels each, with nothing left over (an owner sizes it so) }
+    function FitWidth(AWidth: Integer): Integer;
+    property Active: Boolean read FActive write SetActive;
+    // the resting marks while not Active (and before the first SetBands)
+    property RestBands: Integer read FRestBands write FRestBands;
+    // the part of a bar's room the bar fills (0.72; thinner bars look finer)
+    property BarFill: Single read FBarFill write FBarFill;
+    property OnPaintBack: TAuPaintBackEvent read FOnPaintBack write FOnPaintBack;
+  end;
+
 implementation
+
+function MeterColor(Pct: Single): TARGB; forward;
+
+{ ---- TAuSpectrumBars ---- }
+
+constructor TAuSpectrumBars.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FGpuPaint := True;                  // 20 pictures a second while music plays
+  Width := S(180);
+  Height := S(120);
+  FocusOnClick := False;
+  FRestBands := 31;
+  FBarFill := 0.72;
+end;
+
+destructor TAuSpectrumBars.Destroy;
+begin
+  if FColumn <> nil then DisposeBitmap(FColumn);
+  inherited Destroy;
+end;
+
+procedure TAuSpectrumBars.SetActive(V: Boolean);
+begin
+  if V = FActive then Exit;
+  FActive := V;
+  if not V then Reset;
+  Invalidate;
+end;
+
+function TAuSpectrumBars.BandCount: Integer;
+begin
+  Result := Length(FLevel);
+end;
+
+{ the height of a value in whole pixels (the room is the control's height) }
+function TAuSpectrumBars.BarPx(V: Single): Integer;
+begin
+  if V < 0 then V := 0;
+  if V > 1 then V := 1;
+  Result := Round(V * (Height - S(2)));
+end;
+
+procedure TAuSpectrumBars.Reset;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FLevel) do
+  begin
+    FLevel[I] := 0;
+    FPeak[I] := 0;
+  end;
+  Invalidate;
+end;
+
+procedure TAuSpectrumBars.SetBands(const ALevels, APeaks: array of Single);
+var
+  I, N: Integer;
+  Moved: Boolean;
+begin
+  N := Length(ALevels);
+  Moved := N <> Length(FLevel);
+  if Moved then
+  begin
+    SetLength(FLevel, N);
+    SetLength(FPeak, N);
+    SetLength(FShownBar, N);
+    SetLength(FShownPeak, N);
+    for I := 0 to N - 1 do
+    begin
+      FShownBar[I] := -1;
+      FShownPeak[I] := -1;
+    end;
+  end;
+  UseDpiOf(Self);
+  for I := 0 to N - 1 do
+  begin
+    FLevel[I] := ALevels[I];
+    if I <= High(APeaks) then FPeak[I] := APeaks[I] else FPeak[I] := ALevels[I];
+    if (BarPx(FLevel[I]) <> FShownBar[I]) or (BarPx(FPeak[I]) <> FShownPeak[I]) then
+      Moved := True;
+  end;
+  if Moved then Invalidate;
+end;
+
+{ N bars on whole pixels: the room of one bar (APitch), the bar's width (at
+  least 1 px of gap from 2 px of room on) and where the first room begins -
+  what the width leaves over is shared between the two sides }
+procedure TAuSpectrumBars.Geometry(N: Integer; out APitch, ABarW, AOff: Integer);
+begin
+  APitch := 1;
+  ABarW := 1;
+  AOff := 0;
+  if N < 1 then Exit;
+  APitch := Math.Max(1, Width div N);
+  ABarW := Math.Max(1, Round(APitch * FBarFill));
+  if (APitch >= 2) and (ABarW > APitch - 1) then ABarW := APitch - 1;
+  AOff := Math.Max(0, (Width - APitch * N) div 2) + (APitch - ABarW) div 2;
+end;
+
+function TAuSpectrumBars.FitWidth(AWidth: Integer): Integer;
+begin
+  if FRestBands < 1 then Exit(AWidth);
+  Result := (AWidth div FRestBands) * FRestBands;
+end;
+
+procedure TAuSpectrumBars.DoPaint(G: TGfx);
+var
+  I, N, H, Bottom, PH, Pitch, BW, Off, X, ColH, Y: Integer;
+  Mark: TARGB;
+  Key: string;
+  CX: TGfx;
+begin
+  if Assigned(FOnPaintBack) then FOnPaintBack(Self, G)
+  else G.FillRect(0, 0, Width, Height, EffBack);
+  N := Length(FLevel);
+  for I := 0 to N - 1 do
+  begin
+    FShownBar[I] := -1;
+    FShownPeak[I] := -1;
+  end;
+  if (not FActive) or (N = 0) then
+  begin
+    { nothing to show: the bars at rest, short and dim }
+    N := FRestBands;
+    if N < 1 then Exit;
+    Geometry(N, Pitch, BW, Off);
+    for I := 0 to N - 1 do
+      G.FillRect(Off + I * Pitch, Height - S(2), BW, S(2), clThumbHi);
+    Exit;
+  end;
+  Geometry(N, Pitch, BW, Off);
+  Bottom := Height;
+  { one bar at full height, each row in the peak meter's colour for its
+    height; made again when its size or the theme changes }
+  ColH := Math.Max(1, Height - S(2));
+  Key := Format('%d/%d/%s', [BW, ColH, BoolToStr(ThemeIsDark, 'd', 'l')]);
+  if (FColumn = nil) or (Key <> FColKey) then
+  begin
+    { nothing points at the old one while the new one is made, and the key
+      is the new one's only once it is there }
+    if FColumn <> nil then DisposeBitmap(FColumn);
+    FColumn := nil;
+    FColKey := '';
+    CX := TGfx.CreateBitmap(BW, ColH);
+    try
+      for Y := 0 to ColH - 1 do
+        CX.FillRect(0, ColH - 1 - Y, BW, 1, MeterColor(Y / Math.Max(1, ColH - 1)));
+      FColumn := CX.ToBitmap;
+    finally
+      CX.Free;
+    end;
+    FColKey := Key;
+  end;
+  if FColumn = nil then Exit;
+  Mark := WithAlpha(clText, $B0);
+  for I := 0 to N - 1 do
+  begin
+    X := Off + I * Pitch;
+    H := BarPx(FLevel[I]);
+    PH := BarPx(FPeak[I]);
+    FShownBar[I] := H;
+    FShownPeak[I] := PH;
+    if H > ColH then H := ColH;
+    if H > 0 then G.DrawBitmapPart(FColumn, X, Bottom - H, BW, H, 0, ColH - H, BW, H, True);
+    { a mark belongs to a bar: none floats over an empty place }
+    if (H > 0) and (PH > H + S(2)) then G.FillRect(X, Bottom - PH - S(2), BW, S(2), Mark);
+  end;
+end;
 
 { ---- TAuDropButton ---- }
 

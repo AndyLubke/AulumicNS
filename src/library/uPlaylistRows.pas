@@ -18,8 +18,10 @@ unit uPlaylistRows;
     PlaylistGroupKey          which group a track belongs to (also the
                               groups of a date-ordered auto-playlist)
 
-    RatingTags / RowRating-   the album artist / album / title a row's rating
-    Fingerprint               is stored under (the library's rule)
+    SplitWorkTitle /          the work of a title (the text before ': ') and
+    FindWorks                 which rows in a row form one work
+    RatingTags /              the album artist / album a row's rating is
+    RowRatingKeys             stored under, its primary and fallback key
     AverageRating, StarAt-    group rating, which star a click hits, and
     Offset, NextRating        "the same star again clears the rating"
     FitTextWithEllipsis /     a group header's text in one or two lines of a

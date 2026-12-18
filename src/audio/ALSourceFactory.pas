@@ -8,9 +8,11 @@ unit ALSourceFactory;
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   Building the audio source of a track from a snapshot of the play settings
-  (TPlayThreadConfig), without a TPlayThread: the decoder (WAV, FLAC, DSF and
-  DFF / DSD to PCM), the resampler, mono to stereo, the ReplayGain values and
-  factor, the negotiated bit depth, and the key of the chain for the
+  (TPlayThreadConfig), without a TPlayThread: the source of the file's format
+  (CreatePcmFileSource for PCM; DSD as DoP or converted to PCM, mixed when it
+  has more than two channels), one track of a cue sheet, the downmix, the
+  resampler, mono to stereo, PCM to DSD, the ReplayGain values and factor,
+  the negotiated bit depth, and the key of the chain for the
   automatic headroom (HeadroomChainKey). Used by the play thread (the current
   track) and the playback I/O worker (PrepareNextSource: the next track).
   The rules without file

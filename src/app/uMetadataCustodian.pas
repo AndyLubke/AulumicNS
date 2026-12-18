@@ -62,7 +62,8 @@ type
     FPendingRetryJobs  : TList;
     FPendingFailLines  : TStringList;
 
-    // JIT Bouncing Carriers
+    // Handed to the main thread when the player lets go of a file being
+    // saved, and back (SyncPauseAudioForFile / SyncResumeAudioIfNeeded)
     FTargetFile          : string;
     FTrackWasInterrupted : Boolean;
     FNextWasEvicted      : Boolean;
@@ -651,7 +652,7 @@ begin
 end;
 
 // =============================================================================
-// TRACK-LEVEL JIT BOUNCING DELEGATES
+// THE PLAYER LETS GO OF A FILE BEING SAVED, AND TAKES IT BACK
 // FTargetFile is compared against FPlaybackManager's exact current track and
 // queued gapless track paths; IsFileLocked is never probed for this.
 // This guarantees an external lock (Explorer, antivirus, scanner) on another
@@ -1585,7 +1586,7 @@ begin
   if Assigned(FileLockRegistry) then
     FileLockRegistry.AcquireLock(Job^.FilePath);
   try
-    // JIT STEP 1: If THIS file is active or preloaded in the player, step it aside.
+    // If THIS file is playing or prepared as the next track, the player lets it go first.
     Synchronize(@SyncPauseAudioForFile);
     try
       // An earlier save on a drive that cannot replace files may have left

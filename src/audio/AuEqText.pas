@@ -52,6 +52,11 @@ unit AuEqText;
   file that is no text, and a text without any filter or preamp (a list of
   coefficients, a configuration of another kind).
 
+  Crossfeed. A profile that asks for it carries a comment line,
+  "# Aulumic crossfeed: medium" (light, medium or strong), which other
+  programs pass over as any comment. A profile without crossfeed has no
+  such line, and a comment of that form with another word is a comment.
+
   Limits: EQ_TEXT_MAX_BYTES of text and EQ_TEXT_MAX_LINES lines; nothing in
   here raises, whatever the text holds.
   =============================================================================}
@@ -70,6 +75,13 @@ const
   { in a note about something the file asks for and a profile does not do
     (an all-pass filter, a delay): worth telling, not only logging }
   EQ_NOTE_NOT_APPLIED = 'is not applied';
+  { the comment line that carries a profile's crossfeed, without its "#" }
+  EQ_CROSSFEED_NOTE = 'Aulumic crossfeed';
+
+{ a crossfeed strength as its word (off, light, medium, strong), and back
+  (False: no such word; upper or lower case) }
+function EqCrossfeedName(ALevel: Integer): string;
+function EqCrossfeedFromName(const AText: string; out ALevel: Integer): Boolean;
 
 { The profile a text holds. False with the reason in AWhy when the text is
   refused. ANotes (may be nil) gets a line for everything that was passed
@@ -561,6 +573,7 @@ var
   Refused: Boolean;
   Left, Right: TEqSide;
   Found, Off: Boolean;
+  Feed: Integer;
 
   procedure Note(const S: string);
   begin
@@ -624,6 +637,7 @@ begin
   Scope := scBoth;
   Skipped := 0;
   Found := False;
+  Feed := EQ_XFEED_OFF;
   Lines := TStringList.Create;
   try
     Lines.Text := AText;
@@ -636,6 +650,14 @@ begin
     begin
       Line := Lines[I];
       P := Pos('#', Line);
+      { the one comment that says something: the profile's crossfeed }
+      if (P > 0) and (Trim(Copy(Line, 1, P - 1)) = '') then
+      begin
+        Rest := Trim(Copy(Line, P + 1, MaxInt));
+        if AnsiStartsText(EQ_CROSSFEED_NOTE + ':', Rest) and
+           EqCrossfeedFromName(Copy(Rest, Length(EQ_CROSSFEED_NOTE) + 2, MaxInt), K) then
+          Feed := K;
+      end;
       if P > 0 then Line := Copy(Line, 1, P - 1);
       Line := Trim(Line);
       if Line = '' then Continue;
@@ -771,6 +793,7 @@ begin
   if Skipped > 0 then Note(Format('%d lines that are no part of a profile were passed over.', [Skipped]));
 
   AProfile.PreampDB := PreL;
+  AProfile.Crossfeed := Feed;
   AProfile.Left := Left;
   AProfile.Right := Right;
   { the same filters for both channels: one list }
@@ -799,6 +822,31 @@ begin
   Result := Result + ' Q ' + FormatFloat('0.00#', F.Q, FLOAT_FMT);
 end;
 
+const
+  CROSSFEED_NAMES: array[EQ_XFEED_OFF..EQ_XFEED_STRONG] of string = ('off', 'light', 'medium', 'strong');
+
+function EqCrossfeedName(ALevel: Integer): string;
+begin
+  if (ALevel < EQ_XFEED_OFF) or (ALevel > EQ_XFEED_STRONG) then ALevel := EQ_XFEED_OFF;
+  Result := CROSSFEED_NAMES[ALevel];
+end;
+
+function EqCrossfeedFromName(const AText: string; out ALevel: Integer): Boolean;
+var
+  I: Integer;
+  S: string;
+begin
+  ALevel := EQ_XFEED_OFF;
+  S := LowerCase(Trim(AText));
+  for I := EQ_XFEED_OFF to EQ_XFEED_STRONG do
+    if S = CROSSFEED_NAMES[I] then
+    begin
+      ALevel := I;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
 function EqProfileToText(const AProfile: TEqProfile): string;
 var
   P: TEqProfile;
@@ -811,6 +859,8 @@ begin
   try
     SL.LineBreak := #13#10;
     SL.Add('Preamp: ' + FormatFloat('0.0#', P.PreampDB, FLOAT_FMT) + ' dB');
+    if P.Crossfeed <> EQ_XFEED_OFF then
+      SL.Add('# ' + EQ_CROSSFEED_NOTE + ': ' + EqCrossfeedName(P.Crossfeed));
     N := 0;
     if P.Split then SL.Add('Channel: L');
     for I := 0 to P.Left.Count - 1 do

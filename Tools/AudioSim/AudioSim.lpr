@@ -55,6 +55,13 @@ program AudioSim;
     resmeasure [up|cross|down|all]  the resampler measured with test tones (ResMeasure.inc):
                              pass band, images and aliasing, noise; q=0,2 (the qualities)
                              phase=-1 (all three) bw=91.3 aa=100
+    wave <file>              what a waveform of the file costs (WaveMeasure.inc): the
+                             loudness shape in cols=400 columns from every sample,
+                             from a slice=0.1 of every column behind a seek, and for
+                             DSD from counted bits; times and differences
+    specbench <rate>         what a spectrum display costs (SpecMeasure.inc): the play
+                             thread's tap of the samples, and the analysis of one
+                             picture (FFT of n=2048 and twice that, 31 bands)
     dsdmod <64|128|256|512>  PCM to DSD at that DSD rate, measured (DsdMeasure.inc):
                              the noise in and above the audio band, distortion,
                              idle tones on silence, the highest level that stays
@@ -110,7 +117,7 @@ uses
   ALAudioTypes, ALSourceFactory, ALReaders, ALAudioThread, ALAudioEngine, ALOutputRing, ALOutputAsio, ALOutputWasapi,
   AuDemoLibrary, AuLog, SimOutputs, AuResample, uAppConsts, AuLoudness, ALReaderFLAC, ALReaderWAV,
   uAudioUtils, ALMetadata, uMetaUtils, RegExpr, uToneControl, uReplayGainScan, uReplayGainThread,
-  AuDsdModulator, AuParamEq;
+  AuDsdModulator, AuParamEq, ALReaderDSF, AuWaveform;
 
 function Opt(const AName, ADefault: string): string;
 var
@@ -581,7 +588,7 @@ end;
 
 { ---- rgcheck ----
   The stored ReplayGain tags of an album against a fresh measurement, read
-  only. As TReplayGainThread.ScanFile and its album step: the same readers
+  only. As the ReplayGain scan (TRGTrackWorker.Measure) and its album step: the same readers
   (FLAC, WAV, DSD converted at 0 dB), TAuLoudnessMeter per track, the album
   loudness over the blocks of all tracks together, gain = -18 LUFS - loudness
   (silence: 0 dB), the sample peak. The tags through CalcReplayGainForFile
@@ -2107,7 +2114,10 @@ end;
   comes out against the curve the equalizer itself gives (curve_err_db).
   Then silence after music: what is left at the output, and that it takes no
   longer than music. Then the time of ten filters (a headphone profile) and
-  of twenty filters a side in stereo, in ms per second of sound. }
+  of twenty filters a side in stereo, in ms per second of sound. Then the
+  crossfeed in its three strengths: a tone on the left channel only, its
+  level on its own side and on the other against the design (own_err_db,
+  other_err_db), and the time of the headphone profile with crossfeed. }
 procedure EqCheck(ARate: Integer);
 const
   TONES: array[0..7] of Integer = (40, 100, 315, 1000, 3150, 6300, 10000, 15000);
@@ -2183,11 +2193,63 @@ const
     end;
   end;
 
+  { the worst difference between a measured level and the design, in dB }
+  function CrossfeedCheck: Double;
+  const
+    XTONES: array[0..4] of Integer = (50, 200, 700, 3150, 10000);
+    NAMES: array[EQ_XFEED_LIGHT..EQ_XFEED_STRONG] of string = ('light', 'medium', 'strong');
+  var
+    X: TParamEq;
+    P: TEqProfile;
+    Level, T, I, Settle, Window: Integer;
+    L, R, SumL, SumR, Own, Other, WantOwn, WantOther: Double;
+  begin
+    Result := 0.0;
+    Settle := ARate;
+    Window := ARate;
+    for Level := EQ_XFEED_LIGHT to EQ_XFEED_STRONG do
+      for T := 0 to High(XTONES) do
+      begin
+        P := EqFlatProfile;
+        P.Crossfeed := Level;
+        X := TParamEq.Create;
+        try
+          X.SetSampleRate(ARate);
+          X.SetProfile(P, True);
+          SumL := 0.0;
+          SumR := 0.0;
+          for I := 0 to Settle + Window - 1 do
+          begin
+            L := 0.25 * Sin(2.0 * Pi * XTONES[T] * (I mod ARate) / ARate);
+            R := 0.0;
+            X.ProcessStereo(L, R);
+            if I >= Settle then
+            begin
+              SumL := SumL + L * L;
+              SumR := SumR + R * R;
+            end;
+          end;
+        finally
+          X.Free;
+        end;
+        Own := 10.0 * Log10(2.0 * SumL / Window / (0.25 * 0.25));
+        Other := 10.0 * Log10(2.0 * SumR / Window / (0.25 * 0.25));
+        WantOwn := EqCrossfeedDB(Level, ARate, XTONES[T], False);
+        WantOther := EqCrossfeedDB(Level, ARate, XTONES[T], True);
+        Result := Max(Result, Max(Abs(Own - WantOwn), Abs(Other - WantOther)));
+        WriteLn(Format('CROSSFEED strength=%s hz=%d own_db=%s other_db=%s own_err_db=%s other_err_db=%s',
+          [NAMES[Level], XTONES[T], FormatFloat('0.0000', Own, DefaultFormatSettings),
+           FormatFloat('0.0000', Other, DefaultFormatSettings),
+           FormatFloat('0.000000', Own - WantOwn, DefaultFormatSettings),
+           FormatFloat('0.000000', Other - WantOther, DefaultFormatSettings)]));
+      end;
+  end;
+
 var
-  P20, P10: TEqProfile;
+  P20, P10, P10X: TEqProfile;
   Eq: TParamEq;
   T, I, Side, Settle, Window: Integer;
-  L, R, V, SumL, SumR, Got, Want, Err, Worst, Left, Music20, Silent20, Music10: Double;
+  L, R, V, SumL, SumR, Got, Want, Err, Worst, Left, Music20, Silent20, Music10, Music10X, WorstX: Double;
 begin
   if ARate < 8000 then
   begin
@@ -2241,11 +2303,16 @@ begin
     [FormatFloat('0.0e+00', Left, DefaultFormatSettings), FormatFloat('0.00', Music20, DefaultFormatSettings),
      FormatFloat('0.00', Silent20, DefaultFormatSettings)]));
   Music10 := MsPerSecond(P10, False, Left);
+  WorstX := CrossfeedCheck;
+  P10X := P10;
+  P10X.Crossfeed := EQ_XFEED_MEDIUM;
+  Music10X := MsPerSecond(P10X, False, Left);
   WriteLn(Format('RESULT mode=eqcheck loop=' + EqSimdName + ' rate=%d worst_curve_err_db=%s ms_per_s_20_a_side=%s cpu_pct_20=%s ' +
-    'ms_per_s_10_a_side=%s cpu_pct_10=%s',
+    'ms_per_s_10_a_side=%s cpu_pct_10=%s worst_crossfeed_err_db=%s ms_per_s_10_with_crossfeed=%s',
     [ARate, FormatFloat('0.000000', Worst, DefaultFormatSettings), FormatFloat('0.00', Music20, DefaultFormatSettings),
      FormatFloat('0.00', Music20 / 10.0, DefaultFormatSettings), FormatFloat('0.00', Music10, DefaultFormatSettings),
-     FormatFloat('0.00', Music10 / 10.0, DefaultFormatSettings)]));
+     FormatFloat('0.00', Music10 / 10.0, DefaultFormatSettings), FormatFloat('0.000000', WorstX, DefaultFormatSettings),
+     FormatFloat('0.00', Music10X, DefaultFormatSettings)]));
 end;
 
 { tonecheck <rate>: how clean the tone control is at that rate, with all five
@@ -2486,6 +2553,8 @@ end;
 
 {$I DsdMeasure.inc}
 {$I ResMeasure.inc}
+{$I WaveMeasure.inc}
+{$I SpecMeasure.inc}
 
 var
   Mode, F: string;
@@ -2531,6 +2600,8 @@ begin
       else if Mode = 'dsdtones' then MakeDsdTones(F)
       else if Mode = 'dsdfile' then AnalyzeDsfFile(F)
       else if Mode = 'resmeasure' then ResMeasure(F)
+      else if Mode = 'wave' then WaveMeasure(F)
+      else if Mode = 'specbench' then SpecBench(StrToIntDef(F, 44100))
       else WriteLn('unknown mode ', Mode);
     except
       on E: Exception do

@@ -9,8 +9,9 @@ unit ALAudioThread;
 
   The play thread (TPlayThread): the time-critical part of playback. It reads
   the audio source of the track (decoder, the built-in resampler, DSD as DoP
-  or converted to PCM), runs the gain stage (volume, ReplayGain, automatic
-  headroom, tone control; none of it when the output is bit-perfect) and
+  or converted to PCM, PCM converted to DSD), runs the gain stage (volume,
+  ReplayGain, automatic headroom, the tone control or the parametric
+  equalizer with its crossfeed; none of it when the output is bit-perfect) and
   hands whole buffers to the output - WASAPI exclusive mode or ASIO
   (ALAudioOutput). Gapless track changes, seeking, the peak levels for the
   meter and the diagnostics of the output are here too.
@@ -22,7 +23,7 @@ interface
 
 uses
   Classes, SysUtils, Windows, ActiveX, ComObj, Dialogs, ALReaders, ALPcmToDsdSource,
-  Math, ALAudioTypes, AuLog, uToneControl, AuParamEq,
+  Math, ALAudioTypes, AuLog, uToneControl, AuParamEq, AuSpectrum,
   ALSourceFactory,  // TPlayThreadConfig, source building
   ALAudioOutput,    // TAudioOutputFactory
   uAudioUtils;      // TSignalInfo
@@ -202,6 +203,8 @@ type
     FMeterRing       : array[0..METER_RING_SIZE - 1] of TMeterSlice;
     FMeterWriteCount : LongInt;
     FMeterReadCount  : LongInt;
+    // The samples of a spectrum display, stored beside the meter's pass
+    FSpecTap         : TSpectrumTap;
     FSliceRate       : Cardinal;   // audio thread only
     FSliceFrames     : Integer;
     FSliceFill       : Integer;
@@ -244,6 +247,9 @@ type
                       AFrames, AChannels, ABits, ARate: Integer; ARoom: Double; out AClipped: Boolean);
     procedure HeadroomForTrack(const AKey: string);
     procedure SyncToneSettings;
+    { the channels the equalizer gets, as sounds: a file of one channel made
+      stereo is two equal channels, one sound (nothing for a crossfeed) }
+    function EqChannelsOf(AChannels: Integer): Integer;
     function  ToneLevelsOf(AKind: TGainKind; ABuffer: Pointer; AFrames, AChannels, ABits: Integer): Double;
 
     procedure FadeOutLastBlock(Buffer: Pointer; BytesRead: integer; BitDepth: integer);
@@ -353,6 +359,9 @@ type
     // Copies the meter slices measured since the previous call
     // (oldest first, at most Length(Dest)). UI thread only.
     procedure ReadMeterSlices(var Dest: array of TMeterSlice; out Count: Integer);
+    // The ACount samples of the spectrum's tap that end at AEnd (a slice's
+    // TapPos), and their rate. False when they are not there
+    function ReadSpectrum(AEnd: LongInt; ACount: Integer; ADest: PSingle; out ARate: Double): Boolean;
 
     function GetAppliedReplayGain: double;
     function GetBitDepth: integer;
@@ -475,6 +484,7 @@ constructor TPlayThread.Create(const Config: TPlayThreadConfig);
 begin
   inherited Create(True);
   Priority := tpTimeCritical;
+  FSpecTap := TSpectrumTap.Create;
 
   InitializeCriticalSection(FLock);
 
@@ -613,6 +623,7 @@ begin
 
   FToneControl.Free;
   FParamEq.Free;
+  FSpecTap.Free;
 
   if Assigned(FSource) then
     FreeAndNil(FSource);
@@ -834,6 +845,14 @@ begin
   R    := Max(RawR - 1, 0) / 1000000.0;
   cL   := InterlockedExchange(FVolatileClipL, 0) = 1;
   cR   := InterlockedExchange(FVolatileClipR, 0) = 1;
+end;
+
+// UI thread. The window of the spectrum's samples that ends at AEnd, and the
+// rate of those samples (the tap does the wrapping arithmetic itself)
+function TPlayThread.ReadSpectrum(AEnd: LongInt; ACount: Integer; ADest: PSingle; out ARate: Double): Boolean;
+begin
+  ARate := FSpecTap.Rate;
+  Result := (ARate > 0) and FSpecTap.Read(AEnd, ACount, ADest);
 end;
 
 // UI thread. Copies the slices written since the previous call.
@@ -1428,6 +1447,13 @@ end;
 // The tone settings and the equalizer's profile the UI has set since the
 // last block (as the block routines do for the tone control at their start;
 // they find nothing left to do after this)
+function TPlayThread.EqChannelsOf(AChannels: Integer): Integer;
+begin
+  Result := AChannels;
+  if (AChannels = 2) and Assigned(FSource) and (FSource.FindLayer(TMonoToStereoSource) <> nil) then
+    Result := 1;
+end;
+
 procedure TPlayThread.SyncToneSettings;
 var
   LocalTone: TToneState;
@@ -1688,6 +1714,7 @@ begin
   ToneOn      := False;
   ToneChanged := FToneDirty or FToneGlided or FEqDirty or FEqMoved;
   SyncToneSettings;
+  if Assigned(FParamEq) then FParamEq.SetChannels(EqChannelsOf(AChannels));
   FToneGlided := Assigned(FToneControl) and FToneControl.Gliding;
   FEqMoved    := Assigned(FParamEq) and FParamEq.Moving;
   if FConfig.AutoHeadroom then
@@ -2013,6 +2040,7 @@ begin
     FToneControl.SetBandGains(ToneGainsOf(LocalTone));
   end;
 
+  if Assigned(FParamEq) then FParamEq.SetChannels(EqChannelsOf(FSource.GetChannels));
   IsEqActive  := Assigned(FParamEq) and FParamEq.IsActive;
   IsDSPActive := (Assigned(FToneControl) and FToneControl.IsActive) or IsEqActive;
 
@@ -2526,9 +2554,10 @@ var
   Bits, Channels, BPS, FrameBytes, Frames, I, Idx: Integer;
   Rate: Cardinal;
   P: PByte;
-  VL, VR: Int64;
+  VL, VR, SL, SR: Int64;
   V24: Integer;
-  InvScale: Double;
+  InvScale, HalfScale: Double;
+  Tap: Boolean;
 begin
   if (BytesRead <= 0) or (Buffer = nil) or (FSource = nil) or FSource.IsDoP then
     Exit;
@@ -2560,43 +2589,52 @@ begin
   FrameBytes := BPS * Channels;
   Frames     := BytesRead div FrameBytes;
   P          := PByte(Buffer);
+  // a spectrum display wants the samples themselves
+  Tap       := SpectrumTapOn;
+  HalfScale := InvScale * 0.5;
+  if Tap then
+    FSpecTap.SetStreamRate(Rate);
 
   for I := 0 to Frames - 1 do
   begin
     case BPS of
       2:
         begin
-          VL := Abs(Int64(PSmallInt(P)^));
+          SL := PSmallInt(P)^;
           if Channels > 1 then
-            VR := Abs(Int64(PSmallInt(P + 2)^))
+            SR := PSmallInt(P + 2)^
           else
-            VR := VL;
+            SR := SL;
         end;
       3:
         begin
           V24 := P[0] or (P[1] shl 8) or (P[2] shl 16);
           if (V24 and $800000) <> 0 then
             V24 := V24 - $1000000;
-          VL := Abs(Int64(V24));
+          SL := V24;
           if Channels > 1 then
           begin
             V24 := P[3] or (P[4] shl 8) or (P[5] shl 16);
             if (V24 and $800000) <> 0 then
               V24 := V24 - $1000000;
-            VR := Abs(Int64(V24));
+            SR := V24;
           end
           else
-            VR := VL;
+            SR := SL;
         end;
     else
       begin
-        VL := Abs(Int64(PInteger(P)^));
+        SL := PInteger(P)^;
         if Channels > 1 then
-          VR := Abs(Int64(PInteger(P + 4)^))
+          SR := PInteger(P + 4)^
         else
-          VR := VL;
+          SR := SL;
       end;
     end;
+    if Tap then
+      FSpecTap.Add((SL + SR) * HalfScale);
+    VL := Abs(SL);
+    VR := Abs(SR);
 
     if VL > FSliceMaxL then
       FSliceMaxL := VL;
@@ -2610,6 +2648,7 @@ begin
       Idx := FMeterWriteCount and (METER_RING_SIZE - 1);
       FMeterRing[Idx].PeakL := Min(1.0, FSliceMaxL * InvScale);
       FMeterRing[Idx].PeakR := Min(1.0, FSliceMaxR * InvScale);
+      FMeterRing[Idx].TapPos := FSpecTap.WritePos;
       // Publish after the slice is written (locked increment = full barrier)
       InterlockedIncrement(FMeterWriteCount);
       FSliceFill := 0;
@@ -2628,6 +2667,7 @@ const
 var
   I, Idx: Integer;
   VL, VR: Int64;
+  Tap: Boolean;
 begin
   if (ASamples = nil) or (AFrames <= 0) then Exit;
   if FSliceRate <> PCM_TO_DSD_INPUT_RATE then
@@ -2638,8 +2678,13 @@ begin
     FSliceMaxL   := 0;
     FSliceMaxR   := 0;
   end;
+  Tap := SpectrumTapOn;
+  if Tap then
+    FSpecTap.SetStreamRate(PCM_TO_DSD_INPUT_RATE);
   for I := 0 to AFrames - 1 do
   begin
+    if Tap then
+      FSpecTap.Add((ASamples[I * 2] + ASamples[I * 2 + 1]) * 0.5);
     { above full scale is shown as full scale (the slice is limited to 1) }
     VL := Round(Min(1.0, Abs(ASamples[I * 2])) * FULL);
     VR := Round(Min(1.0, Abs(ASamples[I * 2 + 1])) * FULL);
@@ -2651,6 +2696,7 @@ begin
       Idx := FMeterWriteCount and (METER_RING_SIZE - 1);
       FMeterRing[Idx].PeakL := Min(1.0, FSliceMaxL / FULL);
       FMeterRing[Idx].PeakR := Min(1.0, FSliceMaxR / FULL);
+      FMeterRing[Idx].TapPos := FSpecTap.WritePos;
       InterlockedIncrement(FMeterWriteCount);
       FSliceFill := 0;
       FSliceMaxL := 0;
@@ -2906,6 +2952,7 @@ begin
     FToneControl.SetBandGains(ToneGainsOf(LocalTone));
   end;
 
+  if Assigned(FParamEq) then FParamEq.SetChannels(EqChannelsOf(Channels));
   IsEqActive  := Assigned(FParamEq) and FParamEq.IsActive;
   IsDSPActive := (Assigned(FToneControl) and FToneControl.IsActive) or IsEqActive;
 
@@ -4454,6 +4501,7 @@ begin
     if Assigned(Conv) and (TResamplerSource(Conv).GetSourceBitsPerSample > 0) then
       Result.SourceBits := TResamplerSource(Conv).GetSourceBitsPerSample;
     Result.Channels := FSource.GetChannels;
+    Result.MonoSource := FSource.FindLayer(TMonoToStereoSource) <> nil;
     Result.DownmixFrom := DownmixOf(FSource, Result.DownmixBits, Makeup);
     // What the mix is played at before volume and headroom: its safe level,
     // or that given back

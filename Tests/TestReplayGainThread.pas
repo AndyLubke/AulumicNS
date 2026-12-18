@@ -342,6 +342,10 @@ var
   end;
 
 begin
+  { (filled by PutFixture) }
+  Pcm := nil;
+  Channels := 0;
+  Rate := 0;
   FLooseTracks := True;
   ForceDirectories(FDir + 'Ogg');
   PutFixture('Ogg\01 - Two.ogg', VORBIS_A_B64);
@@ -419,6 +423,9 @@ var
   end;
 
 begin
+  { (filled by PutFixture) }
+  Pcm := nil;
+  Channels := 0;
   FLooseTracks := True;
   ForceDirectories(FDir + 'Opus');
   // a second and a half in one channel: long enough for a loudness

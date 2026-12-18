@@ -101,6 +101,7 @@ var
   P: Pointer;
 begin
   Result := nil;
+  Frame := nil;
   CoInitializeEx(nil, COINIT_MULTITHREADED);
   if CoCreateInstance(CLSID_WICImagingFactory, nil, CLSCTX_INPROC_SERVER, IID_Factory, F) <> S_OK then Exit;
   if CreateStreamOnHGlobal(0, True, Mem) <> S_OK then Exit;

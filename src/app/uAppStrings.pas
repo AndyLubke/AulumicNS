@@ -35,7 +35,6 @@ const
   TITLE_FILE_IN_USE           = 'File in use';
   TITLE_PLAYBACK_ERROR        = 'Playback error';
   TITLE_CONFIRM_DELETE        = 'Confirm deletion';
-  //TITLE_FILE_EXISTS           = 'File Already Exists';
   TITLE_JUST_A_MOMENT         = 'Just a moment...';
   TITLE_NEW_PLAYLIST          = 'New playlist';
   TITLE_EDIT_PLAYLIST         = 'Edit playlist';
@@ -213,6 +212,7 @@ const
   SAVE_WHAT_PLAYLISTS         = 'The playlists';
   SAVE_WHAT_SETTINGS          = 'The settings';
   FMT_STATUS_NOT_SAVED        = '%s could not be saved';
+  STATUS_BACKUP_NOT_MADE      = 'The daily backup of the data could not be made (see the log)';
   TITLE_NOT_SAVED             = 'Not saved';
   FMT_MSG_NOT_SAVED           = 'These changes could not be saved:' + sLineBreak + sLineBreak +
                                 '%s' + sLineBreak +
@@ -413,8 +413,14 @@ const
   LBL_FETCHING_INFO             = 'Fetching information...';
   LBL_BIO_UNAVAILABLE           = 'Biography not available.';
   LBL_BIO_SOURCE_WIKIPEDIA      = 'Source: Wikipedia (CC BY-SA 4.0)';
+  FMT_BIO_SOURCE_WIKIPEDIA_IN   = 'Source: Wikipedia in %s (CC BY-SA 4.0)';
   LBL_BIO_SOURCE_LASTFM         = 'Source: Last.fm';
+  LBL_BIO_SOURCE_WIKIDATA       = 'Source: Wikidata (CC0)';
   HINT_BIO_SOURCE               = 'Open the page this text comes from in the browser.';
+  FMT_PIC_CREDIT                = 'Picture: %s (%s)';
+  FMT_PIC_CREDIT_ONE            = 'Picture: %s';
+  LBL_PIC_CREDIT_WIKIMEDIA      = 'Wikimedia Commons';
+  HINT_PIC_SOURCE               = 'Open the page of this picture in the browser.';
   FMT_ARTIST_LIB_STATS          = 'Library: %d albums, %d tracks';
 
   DLG_SELECT_ARTIST_PIC_TITLE   = 'Select artist picture';
@@ -842,10 +848,49 @@ const
     (DisplayName: 'Minimum phase'; DataStr: '2')
   );
 
+  { the meter of the banner and the full screen view (ShowPeakmeter, MeterSpectrum) }
+  { the Spectrum entry while the window is too narrow for it (the peak meter shows) }
+  LBL_SPECTRUM_SQUEEZED = 'Spectrum (window too narrow)';
+  METER_OPTIONS: array[0..2] of TFormatDef = (
+    (DisplayName: 'Off'; DataStr: '0'),
+    (DisplayName: 'Peak meter'; DataStr: '1'),
+    (DisplayName: 'Spectrum'; DataStr: '2')
+  );
+
+  // The language of an artist's text when there is no English article. The
+  // values are stored: 'auto' is the language of Windows, 'none' English
+  // alone, else the language's code as Wikipedia has it.
+  ARTIST_LANG_AUTO = 'auto';
+  ARTIST_LANG_NONE = 'none';
+  ARTIST_LANG_OPTIONS: array[0..21] of TFormatDef = (
+    (DisplayName: 'Automatic (from Windows)'; DataStr: 'auto'),
+    (DisplayName: 'None (English only)'; DataStr: 'none'),
+    (DisplayName: 'Chinese'; DataStr: 'zh'),
+    (DisplayName: 'Czech'; DataStr: 'cs'),
+    (DisplayName: 'Danish'; DataStr: 'da'),
+    (DisplayName: 'Dutch'; DataStr: 'nl'),
+    (DisplayName: 'Finnish'; DataStr: 'fi'),
+    (DisplayName: 'French'; DataStr: 'fr'),
+    (DisplayName: 'German'; DataStr: 'de'),
+    (DisplayName: 'Greek'; DataStr: 'el'),
+    (DisplayName: 'Hungarian'; DataStr: 'hu'),
+    (DisplayName: 'Italian'; DataStr: 'it'),
+    (DisplayName: 'Japanese'; DataStr: 'ja'),
+    (DisplayName: 'Korean'; DataStr: 'ko'),
+    (DisplayName: 'Norwegian'; DataStr: 'no'),
+    (DisplayName: 'Polish'; DataStr: 'pl'),
+    (DisplayName: 'Portuguese'; DataStr: 'pt'),
+    (DisplayName: 'Russian'; DataStr: 'ru'),
+    (DisplayName: 'Spanish'; DataStr: 'es'),
+    (DisplayName: 'Swedish'; DataStr: 'sv'),
+    (DisplayName: 'Turkish'; DataStr: 'tr'),
+    (DisplayName: 'Ukrainian'; DataStr: 'uk')
+  );
+
   BANDWIDTH_OPTIONS: array[0..2] of TFormatDef = (
-    (DisplayName: 'Slow roll-off (default)'; DataStr: '0'),
-    (DisplayName: 'Medium roll-off'; DataStr: '1'),
-    (DisplayName: 'Fast roll-off'; DataStr: '2')
+    (DisplayName: 'Slow roll-off, 91.3% (default)'; DataStr: '0'),
+    (DisplayName: 'Medium roll-off, 95%'; DataStr: '1'),
+    (DisplayName: 'Fast roll-off, 99%'; DataStr: '2')
   );
 
   ANTI_ALIAS_OPTIONS: array[0..2] of TFormatDef = (

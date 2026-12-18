@@ -6,7 +6,8 @@ unit AuArtistInfo;
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
   Artist Info (a click on an artist in the banner): the biography and picture from Last.fm / Wikipedia /
-  TheAudioDB (uLastFmScraper, one worker thread; the biography is Last.fm's
+  Wikimedia Commons (uLastFmScraper, one worker thread; a line under a downloaded picture names its author
+  and licence and opens its page; the biography is Last.fm's
   with the user's own API key from Preferences, else Wikipedia's introduction;
   a line under it names the source and opens its page), saved in Data\MusicInfo,
   and how much of the artist the library holds. The biography can be edited
@@ -30,11 +31,16 @@ procedure CloseArtistInfo;
 { the window with a given text and no lookup (screenshot mode) }
 function CreateArtistInfoDemo(AOwner: TComponent; const AArtist, ABio, AStats: string;
   AEditing: Boolean): TAuForm;
+{ the line under a downloaded picture, '' without anything to say }
+function PictureCreditLine(const AAuthor, ALicence: string): string;
+{ the line under a biography from Wikipedia: it names the language of an
+  article that is not English }
+function BioSourceLine(const AArticleUrl: string): string;
 
 implementation
 
 uses
-  uLastFmScraper, uLibraryTypes, uAppConsts, uAppStrings, uOSUtils, AuLog, uSettingsManager;
+  uLastFmScraper, uArtistFinder, uLibraryTypes, uAppConsts, uAppStrings, uOSUtils, AuLog, uSettingsManager;
 
 var
   { the rejected Last.fm key is logged once per session }
@@ -67,7 +73,8 @@ type
     FLibrary: TLibraryManager;
     FScraper: TLastFmWorker;
     FLoadTimer: TTimer;
-    FArtistLbl, FStatsLbl, FEditHint, FSourceLbl: TAuLabel;
+    FArtistLbl, FStatsLbl, FEditHint, FSourceLbl, FPicSourceLbl: TAuLabel;
+    FPicSourceUrl: string;
     FSourceUrl: string;          // the page the biography comes from ('' = none)
     FBtnWeb, FBtnPic, FBtnClear, FBtnEdit, FBtnRefresh: TAuIconButton;
     FPicView: TArtistPicture;
@@ -109,7 +116,9 @@ type
     procedure BioChange(Sender: TObject);
     procedure WebClick(Sender: TObject);
     procedure SourceClick(Sender: TObject);
+    procedure PicSourceClick(Sender: TObject);
     procedure UpdateSource;
+    procedure UpdatePicSource;
     procedure PicClick(Sender: TObject);
     procedure ClearClick(Sender: TObject);
     procedure EditClick(Sender: TObject);
@@ -255,6 +264,13 @@ begin
   FSourceLbl.Hint := HINT_BIO_SOURCE;
   FSourceLbl.OnClick := @SourceClick;
   FSourceLbl.Visible := False;
+  FPicSourceLbl := AddLabel(Self, '', 20, 0, 400, True);
+  FPicSourceLbl.FontSize := 12;
+  FPicSourceLbl.Hint := HINT_PIC_SOURCE;
+  FPicSourceLbl.OnClick := @PicSourceClick;
+  FPicSourceLbl.Visible := False;
+  { read from the top: the picture's line comes before the text }
+  FPicSourceLbl.TabOrder := FBioMemo.TabOrder;
   FLoadTimer := TAuTimer.Create(Self);
   FLoadTimer.Enabled := False;
   FLoadTimer.Interval := PANEL_LOAD_DELAY_MS;
@@ -302,6 +318,7 @@ begin
   if FPicView.Bitmap <> nil then DisposeBitmap(FPicView.Bitmap);
   FPicView.Bitmap := B;
   FPicView.Invalidate;
+  UpdatePicSource;
 end;
 
 procedure TArtistInfoForm.LayoutControls;
@@ -328,13 +345,25 @@ begin
     if not HasPicture then PicH := S(120)
     else if BioVisible then PicH := Math.Min(W - S(40), S(300))
     else PicH := H - Y - S(30) - Bottom;
+    { the credit line takes its room from a picture that fills the window }
+    if FPicSourceLbl.Visible and (not BioVisible) then Dec(PicH, S(22));
     PicH := Math.Max(S(40), PicH);
     FPicView.SetBounds(S(20), Y, W - S(40), PicH);
     FPicView.Visible := True;
-    Inc(Y, PicH + S(10));
+    Inc(Y, PicH);
+    if FPicSourceLbl.Visible then
+    begin
+      { as wide as its text: only the text is the link }
+      FPicSourceLbl.SetBounds(S(20), Y + S(4), Math.Min(FPicSourceLbl.Width, W - S(40)), S(20));
+      Inc(Y, S(22));
+    end;
+    Inc(Y, S(10));
   end
   else
+  begin
     FPicView.Visible := False;
+    FPicSourceLbl.Visible := False;
+  end;
   FPicView.Editing := FIsEditing;
   if FIsEditing then FPicView.Cursor := crHandPoint else FPicView.Cursor := crDefault;
   FStatsLbl.SetBounds(S(20), Y, W - S(40), S(22));
@@ -514,6 +543,7 @@ begin
     if CommitAtomicFile(Tmp, ImgFile, False) then
     begin
       WriteUserMarker(ExtractFilePath(ImgFile) + FILE_ARTIST_IMAGE_USER);
+      SysUtils.DeleteFile(ExtractFilePath(ImgFile) + FILE_ARTIST_IMAGE_SOURCE);
       SetPicture(B);
       B := nil;
       Result := True;
@@ -619,7 +649,12 @@ begin
     case ArtistBioSource(ResolveArtistCacheDir(FCurrentArtist), Url) of
       bsWikipedia:
         begin
-          Line := LBL_BIO_SOURCE_WIKIPEDIA;
+          Line := BioSourceLine(Url);
+          FSourceUrl := Url;
+        end;
+      bsWikidata:
+        begin
+          Line := LBL_BIO_SOURCE_WIKIDATA;
           FSourceUrl := Url;
         end;
       bsLastFm:
@@ -634,6 +669,53 @@ begin
   FSourceLbl.ShowHint := FSourceUrl <> '';
   { with an address to open it is a link, for the mouse and for the keyboard }
   FSourceLbl.Link := FSourceUrl <> '';
+  UpdatePicSource;
+end;
+
+function BioSourceLine(const AArticleUrl: string): string;
+var
+  Lang: string;
+begin
+  Lang := WikipediaLanguageOfUrl(AArticleUrl);
+  if (Lang = '') or (Lang = 'en') then Result := LBL_BIO_SOURCE_WIKIPEDIA
+  else Result := SafeFormat(FMT_BIO_SOURCE_WIKIPEDIA_IN, [LanguageEnglishName(Lang)]);
+end;
+
+function PictureCreditLine(const AAuthor, ALicence: string): string;
+begin
+  if (AAuthor <> '') and (ALicence <> '') then Result := SafeFormat(FMT_PIC_CREDIT, [AAuthor, ALicence])
+  else if AAuthor <> '' then Result := SafeFormat(FMT_PIC_CREDIT_ONE, [AAuthor])
+  else if ALicence <> '' then Result := SafeFormat(FMT_PIC_CREDIT, [LBL_PIC_CREDIT_WIKIMEDIA, ALicence])
+  else Result := '';
+end;
+
+procedure TArtistInfoForm.PicSourceClick(Sender: TObject);
+begin
+  if FPicSourceUrl <> '' then OpenURL(FPicSourceUrl);
+end;
+
+{ the line under a downloaded picture that names who made it and its licence;
+  none while editing, for the user's own picture and for one without a credit }
+procedure TArtistInfoForm.UpdatePicSource;
+var
+  Url, Author, Licence, Line: string;
+begin
+  if FPicSourceLbl = nil then Exit;
+  if FDemo then Exit;
+  Line := '';
+  FPicSourceUrl := '';
+  if (not FIsEditing) and HasPicture and (Trim(FCurrentArtist) <> '') and
+     ArtistPictureCredit(ResolveArtistCacheDir(FCurrentArtist), Url, Author, Licence) then
+  begin
+    Line := PictureCreditLine(Author, Licence);
+    if Line = '' then Line := SafeFormat(FMT_PIC_CREDIT_ONE, [LBL_PIC_CREDIT_WIKIMEDIA]);
+    FPicSourceUrl := Url;
+  end;
+  FPicSourceLbl.Caption := Line;
+  FPicSourceLbl.FitWidth;
+  FPicSourceLbl.Visible := Line <> '';
+  FPicSourceLbl.ShowHint := FPicSourceUrl <> '';
+  FPicSourceLbl.Link := FPicSourceUrl <> '';
 end;
 
 procedure TArtistInfoForm.PicClick(Sender: TObject);
@@ -676,6 +758,7 @@ begin
     if FileExists(ImgFile) then SysUtils.DeleteFile(ImgFile);
     { without a picture, Refresh may download one again }
     SysUtils.DeleteFile(ExtractFilePath(ImgFile) + FILE_ARTIST_IMAGE_USER);
+    SysUtils.DeleteFile(ExtractFilePath(ImgFile) + FILE_ARTIST_IMAGE_SOURCE);
   end;
   SetPicture(nil);
   if (not FIsEditing) and (not FBioIsPlaceholder) and (Trim(FBioText) = '') then
@@ -927,7 +1010,9 @@ var
   I: Integer;
   P: PTrackInfo;
   Cached: string;
+  Some: TStringArray;
 begin
+  Some := nil;
   FLoadTimer.Enabled := False;
   if FQueuedArtist <> FCurrentArtist then Exit;
   Cached := ResolveArtistCacheDir(FQueuedArtist) + FILE_ARTIST_IMAGE;
@@ -948,6 +1033,10 @@ begin
         if (P <> nil) and (P^.Album <> '') then Albums.Add(P^.Album);
       end;
       FStatsLbl.Caption := SafeFormat(FMT_ARTIST_LIB_STATS, [Albums.Count, Tracks.Count]);
+      { some of the albums tell artists of one name apart }
+      SetLength(Some, Albums.Count);
+      for I := 0 to Albums.Count - 1 do Some[I] := Albums[I];
+      if Length(Some) > FINDER_MAX_ALBUMS then SetLength(Some, FINDER_MAX_ALBUMS);
     finally
       Albums.Free;
       Tracks.Free;
@@ -960,7 +1049,7 @@ begin
   FFetching := True;
   FAskedStored := (not FQueuedForce) and FileExists(BioFilePath);
   FAskedAt := GetTickCount64;
-  FScraper.RequestArtist(FQueuedArtist, FQueuedForce);
+  FScraper.RequestArtist(FQueuedArtist, FQueuedForce, Some);
 end;
 
 procedure TArtistInfoForm.BioReceived(const AArtistName, ABioText, AImagePath: string);
@@ -1019,6 +1108,19 @@ begin
     FSourceLbl.Caption := LBL_BIO_SOURCE_WIKIPEDIA;
     FSourceLbl.FitWidth;
     FSourceLbl.Visible := True;
+    {$IFDEF DEBUG}
+    { --shot-artist-pic=<picture file>: that picture with a made-up credit }
+    if Application.HasOption('shot-artist-pic') then
+    begin
+      SetPicture(ImageFromFile(Application.GetOptionValue('shot-artist-pic'), 1600));
+      if HasPicture then
+      begin
+        FPicSourceLbl.Caption := PictureCreditLine('A. Photographer', 'CC BY-SA 4.0');
+        FPicSourceLbl.FitWidth;
+        FPicSourceLbl.Visible := True;
+      end;
+    end;
+    {$ENDIF}
   end;
   LayoutControls;
   UpdateButtons;

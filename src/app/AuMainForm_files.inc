@@ -367,14 +367,76 @@ begin
   if Length(Sel) > 0 then RevealPath(FPl.Entry(Sel[0]).FilePath);
 end;
 
-{ a right-click on the Now Playing banner: the folder of the playing track }
+{ the banner's right-click menu (also of its meter and spectrum): Open folder
+  while a track plays, and the meter's three choices }
 procedure TMainForm.BannerContext(Sender: TObject; ScreenPt: TPoint);
 begin
-  if FPlayingPath = '' then Exit;
   FCtxMenu.Free;
   FCtxMenu := TAuMenu.Create;
-  FCtxMenu.Add('Open folder...', @MnBannerOpenFolder, icFolder);
+  if FPlayingPath <> '' then
+  begin
+    FCtxMenu.Add('Open folder...', @MnBannerOpenFolder, icFolder);
+    FCtxMenu.AddSeparator;
+  end;
+  AddMeterChoices(FCtxMenu);
   FCtxMenu.Popup(ScreenPt.X, ScreenPt.Y);
+end;
+
+{ Off, Peak meter, Spectrum with the tick on the one chosen (MnViewMeter) }
+procedure TMainForm.AddMeterChoices(AMenu: TAuMenu);
+var
+  It: TAuMenuItem;
+begin
+  It := AMenu.Add('Meter: off', @MnViewMeter, icNone, '', 0);
+  It.Tag := 0;
+  It.Checked := not AppSettings.Data.ShowPeakmeter;
+  It := AMenu.Add('Peak meter', @MnViewMeter, icNone, '', 1);
+  It.Tag := 1;
+  It.Checked := AppSettings.Data.ShowPeakmeter and not AppSettings.Data.MeterSpectrum;
+  It := AMenu.Add(SpectrumMenuCaption(FBanner.SpectrumSqueezed), @MnViewMeter, icNone, '', 2);
+  It.Tag := 2;
+  It.Checked := AppSettings.Data.ShowPeakmeter and AppSettings.Data.MeterSpectrum;
+end;
+
+procedure TMainForm.MeterContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled := True;
+  BannerContext(Sender, Mouse.CursorPos);
+end;
+
+procedure TMainForm.MnFullCoverColours(Sender: TObject);
+begin
+  AppSettings.Data.FullScreenCoverColours := not AppSettings.Data.FullScreenCoverColours;
+  if FFull <> nil then FFull.CoverBackdrop := AppSettings.Data.FullScreenCoverColours;
+end;
+
+{ the full screen view's one right-click menu, wherever it is clicked: the
+  seek bar's entries and the meter's three choices (where the view shows a
+  meter it has room for the spectrum, so it is plain Spectrum there) }
+procedure TMainForm.FullContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var
+  It: TAuMenuItem;
+begin
+  Handled := True;
+  FCtxMenu.Free;
+  FCtxMenu := TAuMenu.Create;
+  It := FCtxMenu.Add('Stop after current track', @MnStopAfter, icNone, 'Ctrl+E');
+  It.Checked := (FPlayback <> nil) and FPlayback.StopAfterCurrent;
+  FCtxMenu.AddSeparator;
+  It := FCtxMenu.Add('Waveform in the seek bar', @MnViewWaveform);
+  It.Checked := AppSettings.Data.WaveformSeekBar;
+  It := FCtxMenu.Add('Show remaining time', @MnSeekRemaining);
+  It.Checked := AppSettings.Data.ShowRemainingTime;
+  It := FCtxMenu.Add('Cover colours in the background', @MnFullCoverColours);
+  It.Checked := AppSettings.Data.FullScreenCoverColours;
+  FCtxMenu.AddSeparator;
+  AddMeterChoices(FCtxMenu);
+  FCtxMenu.Item(FCtxMenu.Count - 1).Caption := 'Spectrum';
+  { the menu key or Shift+F10: below the control that has the focus }
+  if (MousePos.X < 0) and (MousePos.Y < 0) and (Sender is TControl) then
+    FCtxMenu.PopupBelow(TControl(Sender))
+  else
+    FCtxMenu.PopupAtCursor;
 end;
 
 procedure TMainForm.MnBannerOpenFolder(Sender: TObject);

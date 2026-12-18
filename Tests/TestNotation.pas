@@ -205,6 +205,7 @@ var
   Why: string;
   Pass: Integer;
 begin
+  Why := '';
   for Pass := 0 to 1 do
   begin
     Notation(Pass = 1);

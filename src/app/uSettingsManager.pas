@@ -59,6 +59,9 @@ function ReadLastFmKeyFile(const AFile: string): string;
 // is good. A file that only cannot be opened - another program holds it - is
 // not damaged: it is given a second to become free and is never replaced.
 function IniNeedsItsBackup(const AIniPath, ABackupPath: string): Boolean;
+// Whether a settings file is whole: it reads as an ini file and, when it
+// names the build that wrote it, ends with its end marker.
+function IniFileLooksValid(const APath: string): Boolean;
 
 // Writes AIni to AIniPath through a temporary file that takes the place of
 // the settings file in one step; the file there before is first copied to
@@ -131,10 +134,17 @@ type
     WorkHeadings        : Boolean;   // the playlist: the tracks of a work under a heading of their own
     // Lower rows in the playlist and the library tree
     CompactRows         : Boolean;
-    ShowPeakmeter       : boolean;
+    ShowPeakmeter       : boolean;   // a meter in the banner (and the full screen view)
+    MeterSpectrum       : boolean;   // that meter is the spectrum, not the peak meter
+    WaveformSeekBar     : boolean;   // the seek bar shows the track's loudness shape
+    ShowRemainingTime   : boolean;   // the time right of the seek bar counts down
+    FullScreenCoverColours : boolean; // the full screen view's background takes the cover's colours
     LastFMApiKey        : string;
+    // Artist Info: the language of a text without an English article (ARTIST_LANG_OPTIONS)
+    ArtistInfoLanguage  : string;
     // Ask once after the start whether a newer version is available
     CheckUpdatesAtStart : Boolean;
+    BackupData          : Boolean;   // a dated copy of the data that cannot be made again, once a day
     // The version the user chose not to be told about at start ('' = none)
     SkippedVersion      : string;
     // The remote control (a web page served on the home network): the switch,
@@ -167,14 +177,13 @@ type
     // Where Preferences was left, until the program closes (not stored): the
     // page, and the cards that are open (ids, comma separated)
     PrefsPage           : integer;
-    PrefsCards          : string;
+    PrefsTabs           : string;
     TonePresets         : TTonePresets;  // the saved settings of the tone control
     // What plays through each output device somebody chose for: nothing,
     // the tone control, or the equalizer with a profile
     SoundChoices        : TSoundChoices;
     LastAddDir          : string;    // the folder of the last "Add Files / Folder"
     RGScanThreads       : integer;   // ReplayGain scan: tracks measured at once (1 .. RG_MAX_THREADS)
-    AlwaysSaveLog       : boolean;   // AulumicNSLog.txt at every exit (else only after errors)
     DetailedLog         : boolean;   // the log's measurements too (AuLog.LogDetailed)
 
     // =========================================================================
@@ -363,9 +372,15 @@ const
   KEY_AUTO_RESCAN         = 'AutoRescanLibrary';
 
   KEY_SHOWPEAKMETER       = 'ShowPeakMeter';
+  KEY_METERSPECTRUM       = 'MeterSpectrum';
+  KEY_WAVEFORMSEEKBAR     = 'WaveformSeekBar';
+  KEY_SHOWREMAININGTIME   = 'ShowRemainingTime';
+  KEY_FULLSCREENCOVERCOLOURS = 'FullScreenCoverColours';
 
   KEY_LASTFM_API_KEY      = 'LastFmAPIKey';
   KEY_CHECK_UPDATES       = 'CheckUpdatesAtStart';
+  KEY_ARTIST_LANGUAGE     = 'ArtistInfoLanguage';
+  KEY_BACKUP_DATA         = 'BackupData';
   KEY_SKIPPED_VERSION     = 'SkippedVersion';
   KEY_REMOTE_ENABLED      = 'Enabled';
   KEY_REMOTE_PORT         = 'Port';
@@ -1085,6 +1100,10 @@ begin
   Data.CompactRows   := FIniFile.ReadBool(SEC_UI, KEY_COMPACT_ROWS, False);
 
   Data.ShowPeakMeter := FIniFile.ReadBool(SEC_UI, KEY_SHOWPEAKMETER, True);
+  Data.MeterSpectrum := FIniFile.ReadBool(SEC_UI, KEY_METERSPECTRUM, False);
+  Data.WaveformSeekBar := FIniFile.ReadBool(SEC_UI, KEY_WAVEFORMSEEKBAR, True);
+  Data.ShowRemainingTime := FIniFile.ReadBool(SEC_UI, KEY_SHOWREMAININGTIME, False);
+  Data.FullScreenCoverColours := FIniFile.ReadBool(SEC_UI, KEY_FULLSCREENCOVERCOLOURS, True);
   // No key is built in (the source is public): the user's own
   // key, entered in Preferences > Network. While none is
   // set, a key file next to the program file is taken over; Save then keeps
@@ -1093,6 +1112,8 @@ begin
   if Data.LastFmApiKey = '' then
     Data.LastFmApiKey := ReadLastFmKeyFile(ExtractFilePath(ParamStr(0)) + FILE_LASTFM_KEY);
   Data.CheckUpdatesAtStart := FIniFile.ReadBool(SEC_ADVANCED, KEY_CHECK_UPDATES, False);
+  Data.ArtistInfoLanguage := Trim(FIniFile.ReadString(SEC_ADVANCED, KEY_ARTIST_LANGUAGE, ARTIST_LANG_AUTO));
+  Data.BackupData := FIniFile.ReadBool(SEC_ADVANCED, KEY_BACKUP_DATA, True);
   Data.SkippedVersion := Trim(FIniFile.ReadString(SEC_ADVANCED, KEY_SKIPPED_VERSION, ''));
   Data.RemoteEnabled := FIniFile.ReadBool(SEC_REMOTE, KEY_REMOTE_ENABLED, False);
   Data.RemotePort := FIniFile.ReadInteger(SEC_REMOTE, KEY_REMOTE_PORT, REMOTE_PORT_DEFAULT);
@@ -1128,11 +1149,10 @@ begin
   Data.CueCodePage := FIniFile.ReadInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, 0);
   Data.CueCodePagesChecked := FIniFile.ReadBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, False);
   Data.RGScanThreads := FIniFile.ReadInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, 1);
-  Data.AlwaysSaveLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, False);
   Data.DetailedLog := FIniFile.ReadBool(SEC_ADVANCED, KEY_DETAILED_LOG, False);
   { Preferences opens on its first page with every card closed }
   Data.PrefsPage    := 0;
-  Data.PrefsCards   := '';
+  Data.PrefsTabs    := '';
   LoadTonePresets;
   Data.LastAddDir   := FIniFile.ReadString(SEC_UI, KEY_LAST_ADD_DIR, '');
   SyncOutputDevice;
@@ -1203,7 +1223,7 @@ procedure TAppSettings.SanitizeValues;
 const
   MIN_TOOL_SIZE = 200;          // a tool window is never remembered smaller ...
   MAX_STORED_PIXELS = 20000;    // ... and no stored size is larger than this
-  PREFS_PAGE_LAST = 8;          // the last page of Preferences (the dialog checks the number again)
+  PREFS_PAGE_LAST = 11;         // the last page of Preferences (the dialog checks the number again)
 
   { a preset's frequencies are choices of their bands, and the low mid stays
     above the bass - as the tone control's own }
@@ -1232,6 +1252,9 @@ var
   end;
 
 begin
+  { one of the choices, else the automatic one }
+  if FormatOptionByData(ARTIST_LANG_OPTIONS, Data.ArtistInfoLanguage) < 0 then
+    Data.ArtistInfoLanguage := ARTIST_LANG_AUTO;
   if (Ord(Data.WinState) < Ord(Low(TWindowState))) or
      (Ord(Data.WinState) > Ord(High(TWindowState))) then
     Data.WinState := TWindowState(VAL_DEF_WIN_STATE)
@@ -1554,9 +1577,15 @@ begin
   AIni.WriteBool(SEC_UI, KEY_COMPACT_ROWS,         Data.CompactRows);
 
   AIni.WriteBool(SEC_UI, KEY_SHOWPEAKMETER,        Data.ShowPeakMeter);
+  AIni.WriteBool(SEC_UI, KEY_METERSPECTRUM,        Data.MeterSpectrum);
+  AIni.WriteBool(SEC_UI, KEY_WAVEFORMSEEKBAR,      Data.WaveformSeekBar);
+  AIni.WriteBool(SEC_UI, KEY_SHOWREMAININGTIME,    Data.ShowRemainingTime);
+  AIni.WriteBool(SEC_UI, KEY_FULLSCREENCOVERCOLOURS, Data.FullScreenCoverColours);
   // The key the user entered (empty = none, see Load)
   AIni.WriteString(SEC_ADVANCED, KEY_LASTFM_API_KEY, Data.LastFmApiKey);
   AIni.WriteBool(SEC_ADVANCED, KEY_CHECK_UPDATES, Data.CheckUpdatesAtStart);
+  AIni.WriteString(SEC_ADVANCED, KEY_ARTIST_LANGUAGE, Data.ArtistInfoLanguage);
+  AIni.WriteBool(SEC_ADVANCED, KEY_BACKUP_DATA, Data.BackupData);
   AIni.WriteString(SEC_ADVANCED, KEY_SKIPPED_VERSION, Data.SkippedVersion);
   AIni.WriteBool(SEC_REMOTE, KEY_REMOTE_ENABLED, Data.RemoteEnabled);
   AIni.WriteInteger(SEC_REMOTE, KEY_REMOTE_PORT, Data.RemotePort);
@@ -1594,11 +1623,11 @@ begin
   AIni.WriteInteger(SEC_LIBRARY, KEY_CUE_CODE_PAGE, Data.CueCodePage);
   AIni.WriteBool(SEC_LIBRARY, KEY_CUE_CODE_PAGES_CHECKED, Data.CueCodePagesChecked);
   AIni.WriteInteger(SEC_ADVANCED, KEY_RG_SCAN_THREADS, Data.RGScanThreads);
-  AIni.WriteBool(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG, Data.AlwaysSaveLog);
   AIni.WriteBool(SEC_ADVANCED, KEY_DETAILED_LOG, Data.DetailedLog);
   { no longer stored: the keys of a settings file that has them are taken out }
   AIni.DeleteKey(SEC_UI, KEY_PREFS_PAGE);
   AIni.DeleteKey(SEC_UI, KEY_PREFS_CARDS);
+  AIni.DeleteKey(SEC_ADVANCED, KEY_ALWAYS_SAVE_LOG);   // the log is saved at every exit
   AIni.WriteString(SEC_UI, KEY_LAST_ADD_DIR,    Data.LastAddDir);
 end;
 

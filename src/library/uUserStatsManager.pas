@@ -23,6 +23,10 @@ interface
 uses
   Classes, SysUtils, SyncObjs, DateUtils, uDbStore;
 
+const
+  { the kind of the snapshot file, as its first bytes say (also for a backup's check) }
+  STATS_SNAPSHOT_MAGIC = 'AUNSSTAT';
+
 type
   PUserTrackStats = ^TUserTrackStats;
   TUserTrackStats = record
@@ -131,7 +135,7 @@ implementation
 uses uMetaUtils, uOSUtils, AuLog, uAppStrings;
 
 const
-  STATS_MAGIC                  = 'AUNSSTAT';
+  STATS_MAGIC                  = STATS_SNAPSHOT_MAGIC;
   STATS_JOURNAL_MAGIC          = 'AUNSSJNL';
   STATS_JOURNAL_COMPACT_BYTES  = 1024 * 1024;  // a new snapshot when the journal is larger
   JR_STATS_ENTRY               = 1;            // journal record: the state of one entry

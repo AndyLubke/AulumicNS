@@ -5,7 +5,7 @@ unit AuDecFlac;
   Copyright (C) 2026 Andy
   Licensed under the GNU General Public License, version 3 (see LICENSE).
 
-  Native FLAC decoder (no libFLAC). Implements the complete format:
+  The FLAC decoder, in Pascal. Implements the complete format:
   STREAMINFO, SEEKTABLE, VORBIS_COMMENT (ReplayGain); frames with fixed or
   variable block size; subframes CONSTANT, VERBATIM, FIXED (order 0 - 4) and
   LPC (order 1 - 32); Rice coding with 4 / 5 bit parameters and escaped

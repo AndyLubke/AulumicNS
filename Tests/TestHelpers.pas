@@ -133,14 +133,26 @@ var
   DirCounter: Integer = 0;
 
 function CreateTestDir: string;
+var
+  Base: string;
+  Extra: Integer;
 begin
   Inc(DirCounter);
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'AulumicTests' + PathDelim +
-            Format('%d_%d', [GetProcessID, DirCounter]) + PathDelim;
+  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'AulumicTests' + PathDelim +
+          Format('%d_%d', [GetProcessID, DirCounter]);
+  Result := Base + PathDelim;
   // a folder of that name left by an earlier run (the process number comes
-  // round again): gone with everything in it, sub folders too
-  if DirectoryExists(Result) then
+  // round again): gone with everything in it, sub folders too. When it cannot
+  // be emptied (a file of it held for a moment, by a virus scanner say), a
+  // fresh name is taken: a test must never find what an earlier one left
+  Extra := 0;
+  while DirectoryExists(Result) do
+  begin
     RemoveTestTree(Result);
+    if not DirectoryExists(Result) then Break;
+    Inc(Extra);
+    Result := Base + '_' + IntToStr(Extra) + PathDelim;
+  end;
   if not ForceDirectories(Result) then
     raise Exception.CreateFmt('Cannot create the test folder %s', [Result]);
 end;

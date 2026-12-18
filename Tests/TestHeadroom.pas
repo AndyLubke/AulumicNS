@@ -96,6 +96,8 @@ type
     procedure TheEqualizerWorksOnEachChannelAtEveryBitDepth;
     procedure BothEqualizerLoopsPlayTheSameBytes;
     procedure TheRightChannelGoesThroughBothInARowAtEveryBitDepth;
+    procedure CrossfeedPlaysAtEveryBitDepth;
+    procedure AProfileAtTheLimitWithCrossfeedDoesNotClip;
     procedure AMonoFileThatIsResampledGetsBothSidesFilters;
     procedure AnAbsurdProfileClipsButRaisesNothing;
     procedure ASeekEmptiesTheFiltersMemory;
@@ -1352,6 +1354,110 @@ begin
     AssertTrue(Format('Round %d: both raise the left (%.4f from %.4f)', [Pass, L, PlainL]), L > PlainL * 2.5);
     AssertEquals(Format('Round %d: the right is half the left', [Pass]), L / 2, R, L * 0.01);
   end;
+end;
+
+{ A tone on the left channel only, a profile with crossfeed and nothing
+  else: the right channel gets the crossed part and the left keeps the
+  rest, at the levels of the design, whatever the device's bit depth and
+  with a resampler in front. Without the crossfeed the right stays silent;
+  a file of one channel comes out with both channels as they went in. }
+procedure TTestHeadroomPlayback.CrossfeedPlaysAtEveryBitDepth;
+const
+  BITS: array[0..3] of Integer = (16, 24, 32, 32);
+  HZ = 441;
+  AMP = 0.4;
+var
+  Raw, D: TBytes;
+  Pass, N, V, Rate: Integer;
+  L, R, WantL, WantR: Double;
+begin
+  Raw := nil;
+  SetLength(Raw, SECOND * 4);
+  for N := 0 to SECOND - 1 do
+  begin
+    V := Round(AMP * Sin(2.0 * Pi * HZ * N / 44100) * 32767.0 * Min(1.0, Min(N, SECOND - 1 - N) / 4410));
+    Raw[N * 4]     := Byte(V and $FF);
+    Raw[N * 4 + 1] := Byte((V shr 8) and $FF);
+    Raw[N * 4 + 2] := 0;
+    Raw[N * 4 + 3] := 0;
+  end;
+  WriteWavData(FDir + 'left.wav', 44100, 16, 2, Raw);
+  for Pass := 0 to 3 do
+  begin
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    Rate := 44100;
+    if Pass = 3 then
+    begin
+      FResample44To := 88200;
+      Rate := 88200;
+    end;
+    FEqOn := True;
+    FEqProfile := EqFlatProfile;
+    Play(FDir + 'left.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    AssertEquals(Format('Round %d, no crossfeed: the left as it is', [Pass]), AMP,
+      ChannelPeak(D, BITS[Pass], 2, 0, 15000, 30000), AMP * 0.01);
+    AssertEquals(Format('Round %d, no crossfeed: the right is silent', [Pass]), 0.0,
+      ChannelPeak(D, BITS[Pass], 2, 1, 15000, 30000), 0.0001);
+
+    Restart;
+    FRecorder.SetDeviceBits(BITS[Pass], BITS[Pass]);
+    if Pass = 3 then FResample44To := 88200;
+    FEqOn := True;
+    FEqProfile := EqFlatProfile;
+    FEqProfile.Crossfeed := EQ_XFEED_STRONG;
+    Play(FDir + 'left.wav');
+    AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+    CheckNoError;
+    D := FRecorder.Data;
+    L := ChannelPeak(D, BITS[Pass], 2, 0, 15000, 30000);
+    R := ChannelPeak(D, BITS[Pass], 2, 1, 15000, 30000);
+    WantL := AMP * Power(10.0, EqCrossfeedDB(EQ_XFEED_STRONG, Rate, HZ, False) / 20.0);
+    WantR := AMP * Power(10.0, EqCrossfeedDB(EQ_XFEED_STRONG, Rate, HZ, True) / 20.0);
+    AssertEquals(Format('Round %d: what crosses to the right', [Pass]), WantR, R, WantR * 0.02);
+    AssertEquals(Format('Round %d: what the left keeps', [Pass]), WantL, L, WantL * 0.02);
+    AssertTrue('Something crosses', R > AMP * 0.2);
+  end;
+end;
+
+{ A profile at the boost limit with Strong crossfeed, made ready as the
+  playback manager does (EqSanitize): +24 dB for everything below a few kHz
+  (a low shelf high up). The left channel jumps between the rails at 25 Hz
+  while the right one stays at the top - the case where the crossfeed adds
+  the most to a peak. With the automatic headroom nothing clips. }
+procedure TTestHeadroomPlayback.AProfileAtTheLimitWithCrossfeedDoesNotClip;
+var
+  Raw, D: TBytes;
+  N, V, Half: Integer;
+begin
+  Raw := nil;
+  SetLength(Raw, SECOND * 4);
+  Half := 44100 div 50;
+  for N := 0 to SECOND - 1 do
+  begin
+    if (N div Half) mod 2 = 0 then V := 30000 else V := -30000;
+    Raw[N * 4] := Byte(V and $FF);
+    Raw[N * 4 + 1] := Byte((V shr 8) and $FF);
+    Raw[N * 4 + 2] := Byte(30000 and $FF);
+    Raw[N * 4 + 3] := Byte((30000 shr 8) and $FF);
+  end;
+  WriteWavData(FDir + 'jump.wav', 44100, 16, 2, Raw);
+  HeadroomBook := THeadroomBook.Create('');
+  FHeadroom := True;
+  FEqOn := True;
+  FEqProfile := EqFlatProfile;
+  EqAdd(FEqProfile.Left, EqFilter(ekLowShelf, 15000, 24.0, 0.5));
+  FEqProfile.Crossfeed := EQ_XFEED_STRONG;
+  EqSanitize(FEqProfile);
+  Play(FDir + 'jump.wav');
+  AssertTrue('Ends', WaitForEnd(END_WAIT_MS));
+  CheckNoError;
+  D := FRecorder.Data;
+  AssertFalse('Not clipped', FThread.WasClipped);
+  AssertEquals('No sample at the end of the scale', 0, RailCount(D));
 end;
 
 { one channel, resampled, with left and right apart: each speaker gets its

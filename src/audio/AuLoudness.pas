@@ -13,7 +13,7 @@ unit AuLoudness;
     the peak is the sample peak over all channels.
   IntegratedLoudness over the blocks of one track is its loudness, over the
   blocks of all tracks of an album the album loudness (the gates applied to
-  all blocks together, as ebur128_loudness_global_multiple).
+  all blocks together, not the mean of the tracks' loudness).
   =============================================================================}
 
 {$mode objfpc}{$H+}

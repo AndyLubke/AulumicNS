@@ -9,41 +9,46 @@ unit AuPrefs;
   title bar): the pages on the left, every setting with a description
   line under its name (no hint bar).
 
-  Nine pages, grouped by
-  subject, with CARDS for the settings that are set once and then left
-  alone. A card is one row (title, a line that sums up its settings, a
-  chevron); a click opens it in place. With all cards closed every page fits
-  the dialog without scrolling at 1920 x 1080 / 150 % (the screenshot run
-  writes prefs-fit.txt); a page scrolls when open cards make it longer, and
-  on smaller screens. The open cards stay open until the program closes (PrefsCards). "Related
-  settings" buttons lead to the page or card where a neighbouring subject
-  lives.
+  Twelve pages, grouped by subject. A page may have a row of TABS under its
+  heading: the first tab holds what is changed now and then, the others what
+  is set once and then left alone. Only the rows of the tab shown are on the
+  page, so nothing opens, moves or scrolls: every tab of every page fits the
+  dialog at 1920 x 1080 / 150 % (the screenshot run writes prefs-fit.txt,
+  one line per page and per tab). The tabs shown are remembered until the
+  program closes (PrefsTabs). "Related settings" buttons lead to the page or
+  tab where a neighbouring subject lives.
 
-    Library      the library folders (with Scan and Repair), watching the
-                 folders, the scan at start
-    Appearance   theme and accent (shown at once; Cancel puts them back),
-                 the text size. Cards: Main window (the library tree's
-                 double click and accordion; the groups and the peak meter
-                 shown or not), Text size of the panes
+    Library      Folders: the library folders (with Scan and Repair),
+                 watching the folders, the scan at start. Cue files: reading
+                 them, their code page
+    Appearance   General: theme and accent (shown at once; Cancel puts them
+                 back), the text size, compact rows. Pane sizes: the text
+                 and tile sizes of the panes
+    Main window  the library tree's double click and accordion; the groups
+                 and the peak meter shown or not
     Playlists    the default grouping and formats of the playlists, cursor
                  follows playback
     Output       WASAPI exclusive / ASIO, the device, the PCM buffer.
-                 Related: DSD, Audio thread
+                 Related: DSD, Performance
     DSD          native DSD, low-pass, gain, the DSD buffer. Related:
                  Output, Resampler
-    Resampler    on / off, the target rates, exclusions, DSD. Card: Quality
-                 and filter (quality, the phases, bandwidth, anti-aliasing)
-    Volume       lock to 100 %, ReplayGain, headroom, soft clipping. Card:
+    Resampler    General: on / off, the target rates, exclusions, DSD.
+                 Quality and filter: quality, the phases, bandwidth,
+                 anti-aliasing
+    Volume       lock to 100 %, ReplayGain, headroom, soft clipping; the
                  ReplayGain scan (tracks at the same time)
-    System       keeping the drives awake; animations, the graphics card.
-                 Cards: Audio thread (CPU affinity, MMCSS, the timer), Log,
-                 Internet (the check for a newer version at start, the Last.fm API key)
+    System       General: keeping the drives awake; animations, the graphics
+                 card; the daily backup of the data. Performance: the audio
+                 thread's CPU affinity, MMCSS, the timer
+    Network      the check for a newer version at start, the Last.fm API key
+    Remote control  its switch, the address and the code, the devices that
+                 were let in, the port
     Shortcuts    the keyboard shortcuts
 
-  A new setting goes where its subject is: visible when people change it
-  now and then, into a card when it is set once. A page that would scroll
-  with its cards closed gets a card more, not a page more.
-  The dialog edits a copy of the settings and of the folder list; the main
+  A new setting goes where its subject is: on the first tab when people
+  change it now and then, on a further tab when it is set once. A page calls
+  BeginTab before its first row and before each further tab; a page that
+  never calls it has no row of tabs.  The dialog edits a copy of the settings and of the folder list; the main
   window applies them after OK (TMainForm.ShowPrefsPage). Scan
   and Repair hand the folder list to the main window at once and start the
   scan; the progress shows in the dialog.
@@ -68,23 +73,29 @@ type
 const
   PREFS_LIBRARY = 0;
   PREFS_APPEARANCE = 1;
-  PREFS_PLAYLISTS = 2;
-  PREFS_OUTPUT = 3;
-  PREFS_DSD = 4;
-  PREFS_RESAMPLER = 5;
-  PREFS_VOLUME = 6;
-  PREFS_SYSTEM = 7;
-  PREFS_NETWORK = 8;
-  PREFS_SHORTCUTS = 9;
-  PREFS_PAGE_COUNT = 10;
+  PREFS_MAINWINDOW = 2;
+  PREFS_PLAYLISTS = 3;
+  PREFS_OUTPUT = 4;
+  PREFS_DSD = 5;
+  PREFS_RESAMPLER = 6;
+  PREFS_VOLUME = 7;
+  PREFS_SYSTEM = 8;
+  PREFS_NETWORK = 9;
+  PREFS_REMOTE = 10;
+  PREFS_SHORTCUTS = 11;
+  PREFS_PAGE_COUNT = 12;
 
-  { the cards (PrefsCards lists the ids of the open ones) }
-  CARD_MAINWINDOW = 'mainwindow';
-  CARD_PANETEXT = 'panetext';
-  CARD_FILTER = 'filter';
-  CARD_THREAD = 'thread';
-  CARD_CUE = 'cue';
-  CARD_REMOTE = 'remote';
+  { the tabs of the pages that have a row of them (AppSettings.Data.PrefsTabs
+    lists the ids of the shown ones while the program runs). The first tab of
+    a page holds what is changed now and then, the others what is set once. }
+  TAB_FOLDERS = 'folders';
+  TAB_CUE = 'cue';
+  TAB_APPEARANCE = 'appearance';
+  TAB_PANETEXT = 'panetext';
+  TAB_RESAMPLER = 'resampler';
+  TAB_FILTER = 'filter';
+  TAB_SYSTEM = 'system';
+  TAB_THREAD = 'thread';
 
 { shows AppSettings.Data; with OK (True) its own settings are written back
   into AppSettings.Data and AFolders holds the new library folders. APage < 0
@@ -103,12 +114,12 @@ function PrefsPageTopic(APage: Integer): string;
 { the open dialog shows the scan's progress; '' = the scan has ended }
 procedure PrefsScanStatus(const AText: string);
 function PrefsOpen: Boolean;
-{ the dialog, not shown (screenshot mode). AOpenCard: this card of the page
-  open and in view, all others closed ('': all closed) }
+{ the dialog, not shown (screenshot mode). ATab: this tab of the page shown
+  ('': every page shows its first tab) }
 function CreatePrefsForm(AOwner: TComponent; AFolders: TStrings; APage: Integer;
-  const AOpenCard: string = ''): TAuForm;
-{ the height every page needs and has, one line per page (logical pixels;
-  the screenshot run writes it next to the pictures) }
+  const ATab: string = ''): TAuForm;
+{ the height every page needs and has, one line per page and one per tab of
+  a page with tabs (the screenshot run writes it next to the pictures) }
 function PrefsPageFit(AForm: TAuForm): string;
 { The stored library folders that an edited list no longer holds - neither
   themselves nor as part of a folder in it -, one per line ('': none) }
@@ -124,7 +135,22 @@ procedure PrefsClickScan(AForm: TAuForm; ALibrary: TLibraryManager; AOnScan: TPr
 procedure ChooseResampleRate(ARate: Integer; AForm: TAuForm = nil);
 { What OK does with the settings of the dialog AForm (tests) }
 procedure PrefsStoreValues(AForm: TAuForm);
-
+{ The dialog as ShowPreferences makes it, not shown: with the tabs that were
+  shown last time (tests) }
+function PrefsFormAsOpened(AOwner: TComponent; AFolders: TStrings; APage: Integer): TAuForm;
+{ A click on the tab AId of the dialog AForm (tests) }
+procedure PrefsShowTab(AForm: TAuForm; const AId: string);
+{ The ids of the tabs whose rows are shown, of every page with a row of tabs,
+  in the order of the pages, with commas (tests) }
+function PrefsShownTabs(AForm: TAuForm): string;
+{ The ids of the tabs of page APage, with commas; '' for a page without (tests) }
+function PrefsTabsOfPage(AForm: TAuForm; APage: Integer): string;
+{ Where every "Related settings" button of the dialog AForm leads, one per
+  line as "<page>:<tab id>" (tests) }
+function PrefsLinks(AForm: TAuForm): string;
+{ A click on the "Related settings" button number AIndex of the dialog AForm,
+  and the page then shown (tests) }
+function PrefsFollowLink(AForm: TAuForm; AIndex: Integer): Integer;
 var
   { screenshot mode: the device list shows a made-up device instead of the
     devices of this computer (the help screenshots) }
@@ -140,7 +166,7 @@ implementation
 
 uses
   Dialogs, uAppStrings, uOSUtils, uLibraryWatcher, uAudioUtils, uSettingsLog, AuDialogs,
-  ALAudioEngine, uPlaylistFormat, AuFormatBoxes, AuMenus, AuTagLoader, Clipbrd, AuRemoteServer;
+  ALAudioEngine, uPlaylistFormat, AuFormatBoxes, AuMenus, AuTagLoader, Clipbrd, AuRemoteServer, uDataBackup, AuSettings;
 
 function PlaybackRestartNeeded(const A, B: TManagerConfig): Boolean;
 begin
@@ -177,33 +203,6 @@ type
     Cap, Desc: TAuLabel;
   end;
 
-  { the line under a card's title: what its settings are at the moment }
-  TCardSummary = function: string of object;
-
-  { the head of a card: its title, the summary, a chevron. A click or the
-    space bar opens and closes it. }
-  TPrefsCardHead = class(TAuControl)
-  private
-    FTitle: string;
-    FIcon: TAuIcon;
-    FOpen: Boolean;
-    FOpenA: TAuAnim;                 // 0 = closed, 1 = open: the body on its way
-    FSummary: TCardSummary;
-    FOnToggle: TNotifyEvent;
-  protected
-    procedure DoPaint(G: TGfx); override;
-    procedure Click; override;
-    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
-  public
-    constructor Create(AOwner: TComponent); override;
-  end;
-
-  { the body of a card: its rows, on the card's colour, round at the bottom }
-  TPrefsCardBody = class(TAuControl)
-  protected
-    procedure DoPaint(G: TGfx); override;
-  end;
-
   { the remote control's address as a QR code: dark on white in both themes,
     whole pixels per module, a light edge around it }
   TPrefsQr = class(TAuControl)
@@ -217,28 +216,18 @@ type
     property Text: string read FText write SetText;
   end;
 
-  { what a page consists of, from the top: segments (rows outside cards) and
-    the heads and bodies of cards. LayoutPage stacks them. }
-  TPrefsBlockKind = (pbSegment, pbHead, pbBody);
-  TPrefsBlock = record
+  { A part of a page: the rows of one tab. A page without a row of tabs has
+    one such part. The parts of a page follow each other in FTabs. }
+  TPrefsTab = record
+    Id: string;                      // '' on a page without tabs
     Page: Integer;
-    Kind: TPrefsBlockKind;
-    Ctrl: TControl;
-    H: Integer;                      // unscaled
-    Card: Integer;
+    Panel: TAuPanel;                 // its rows
+    H: Integer;                      // their height, unscaled
   end;
-
-  TPrefsCard = record
-    Id: string;
-    Page: Integer;
-    Head: TPrefsCardHead;
-    Body: TPrefsCardBody;
-  end;
-
   TPrefsLink = record
     Btn: TAuButton;
     Page: Integer;
-    Card: string;
+    Tab: string;                     // '' = the page as it is shown
   end;
 
   { TPrefsForm }
@@ -261,9 +250,11 @@ type
     { the page being built }
     FCur: TWinControl;
     FPageContent: TWinControl;
-    FX, FY: Integer;                  // FX: the left edge of the rows (X0; inside a card CARD_PAD)
-    FBlocks: array of TPrefsBlock;
-    FCards: array of TPrefsCard;
+    FX, FY: Integer;                  // where the next row goes in the part being built
+    FHeads: array of TAuPanel;        // per page: the strip with its heading
+    FTabRows: array of TAuTabs;       // per page: its row of tabs (nil = none)
+    FShown: array of Integer;         // per page: the part shown (an index of FTabs)
+    FTabs: array of TPrefsTab;
     FLinks: array of TPrefsLink;
     FFirstRow, FFirstSection: Boolean;
     FLastCap, FLastDesc: TAuLabel;
@@ -297,11 +288,15 @@ type
     FTextSize: TAuSegmented;
     FLibFont, FPlFont: TAuEdit;
     FLastFmKey: TAuEdit;
+    FArtistLang: TAuCombo;
     FGrouping, FTileSize: TAuCombo;
     FHeaderFmt, FTrackFmt: TFormatBoxes;
-    FShowArtist, FShowComposer, FShowAlbum, FShowGenre, FPeakMeter: TAuSwitch;
+    FShowArtist, FShowComposer, FShowAlbum, FShowGenre, FWaveSeek: TAuSwitch;
+    FMeterKind: TAuCombo;
     { system }
-    FAffinity, FMMCSS, FKeepAwake, FHighRes, FAlwaysLog, FCheckUpdates: TAuSwitch;
+    FAffinity, FMMCSS, FKeepAwake, FHighRes, FCheckUpdates: TAuSwitch;
+    FBackupData: TAuSwitch;           // the daily backup of the data
+    FBtnBackups: TAuButton;           // Explorer at Data\Backups
     FRgThreads: TAuCombo;
     FShortcuts: TAuListView;
     { remote control }
@@ -317,29 +312,21 @@ type
     { building }
     procedure NewPage(const ACaption: string; AIcon: TAuIcon);
     procedure EndPage;
-    procedure StartSegment(AFirstY: Integer);
-    procedure CloseSegment;
-    procedure AddBlock(AKind: TPrefsBlockKind; ACtrl: TControl; AH, ACard: Integer);
-    procedure BeginCard(const AId, ATitle: string; AIcon: TAuIcon; ASummary: TCardSummary);
-    procedure EndCard;
+    procedure StartPanel(const AId: string);
+    procedure ClosePanel;
+    procedure BeginTab(const AId, ATitle: string);
     procedure LinkRow(const ATitles: array of string; const APages: array of Integer;
-      const ACards: array of string);
+      const ATabs: array of string);
     procedure LayoutPage(APage: Integer);
-    function PageHeight(APage: Integer; AAllClosed: Boolean): Integer;
-    function CardIndex(const AId: string): Integer;
-    procedure SetCardOpen(AIndex: Integer; AOpen, AAnimate: Boolean);
-    procedure CardToggle(Sender: TObject);
-    procedure CardStep(Sender: TObject; ADone: Boolean);
-    procedure LinkClick(Sender: TObject);
-    procedure GoToPage(APage: Integer; const ACard: string; AFocus: Boolean);
-    function OpenCardIds: string;
+    function FirstTabOf(APage: Integer): Integer;
+    function TabIndexOf(const AId: string): Integer;
+    function TabNeed(ATab: Integer): Integer;
+    procedure ShowTab(ATab: Integer; AByHand: Boolean);
+    procedure TabRowChange(Sender: TObject);
+    function ShownTabIds: string;    procedure LinkClick(Sender: TObject);
+    procedure GoToPage(APage: Integer; const ATab: string; AFocus: Boolean);
     procedure RestoreScrolls(Data: PtrInt);
     procedure KeepScrolls;
-    function SumMainWindow: string;
-    function SumPaneText: string;
-    function SumFilter: string;
-    function SumCue: string;
-    function SumThread: string;
     procedure Section(const ATitle: string);
     procedure RowGap;
     function TextBlock(const ACaption, ADesc: string; AW: Integer): Integer;
@@ -358,8 +345,10 @@ type
     procedure BuildResampler;
     procedure BuildVolume;
     procedure BuildAppearance;
+    procedure BuildMainWindow;
     procedure BuildSystem;
     procedure BuildNetwork;
+    procedure BuildRemote;
     procedure BuildShortcuts;
     { values }
     procedure LoadValues;
@@ -386,7 +375,6 @@ type
     procedure FolderSel(Sender: TObject);
     procedure FolderKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ShortcutCell(Sender: TObject; Row, Col: Integer; var AText: string);
-    function SumRemote: string;
     procedure RemoteRefresh(AForce: Boolean);
     procedure RemoteTick(Sender: TObject);
     procedure RemoteCell(Sender: TObject; Row, Col: Integer; var AText: string);
@@ -399,6 +387,7 @@ type
     procedure ResetPageClick(Sender: TObject);
     procedure ApplyClick(Sender: TObject);
     procedure OpenFolderClick(Sender: TObject);
+    procedure OpenBackupsClick(Sender: TObject);
     procedure FolderContext(Sender: TObject; Row: Integer; ScreenPt: TPoint);
     function MayApplyFolders: Boolean;
     procedure ScanClick(Sender: TObject);
@@ -428,9 +417,10 @@ const
   CTRL_W = 270;              // the control on the right of a row
   FOLDER_LIST_H = 150;       // the list of library folders
   RESET_BTN_W = 170;         // Reset this page, at the left of the bottom row
-  CARD_PAD = 14;             // a card reaches this far left and right of the rows
-  CARD_H = 58;               // the head of a card
-  CARD_GAP = 8;              // between two cards
+  HEAD_H = 62;               // the strip with a page's heading
+  TABROW_H = 38;             // a page's row of tabs
+  TABROW_GAP = 14;           // between the row of tabs and the rows of the tab
+  TABROW_INSET = 14;         // a tab's text begins this far inside the row
   PAGE_W = DLG_W - SIDE_W;
   TEXT_SIZES: array[0..3] of Integer = (90, 100, 110, 120);
   { under the two target rate boxes of the Resampler page (the warning takes
@@ -485,7 +475,7 @@ const
 var
   GPrefs: TPrefsForm = nil;
   { how far each page was scrolled when the window was closed (pixels); as
-    the page shown and the open cards, kept only while the program runs }
+    the page and the tabs shown, kept only while the program runs }
   GPrefsScroll: array[0..PREFS_PAGE_COUNT - 1] of Integer;
 
 procedure FillOptions(C: TAuCombo; const AOpts: array of TFormatDef);
@@ -523,22 +513,22 @@ end;
 { ---- the calls ---- }
 
 function CreatePrefsForm(AOwner: TComponent; AFolders: TStrings; APage: Integer;
-  const AOpenCard: string): TAuForm;
+  const ATab: string): TAuForm;
 var
   F: TPrefsForm;
   I: Integer;
 begin
   F := TPrefsForm.CreatePrefs(AOwner, AFolders, APage);
-  { whatever the settings say: the pictures show what was asked for }
-  for I := 0 to High(F.FCards) do F.SetCardOpen(I, F.FCards[I].Id = AOpenCard, False);
-  if AOpenCard <> '' then F.GoToPage(APage, AOpenCard, False);
+  { whatever was shown last: the pictures show what was asked for }
+  for I := 0 to High(F.FPages) do F.ShowTab(F.FirstTabOf(I), False);
+  if ATab <> '' then F.GoToPage(APage, ATab, False);
   Result := F;
 end;
 
 function PrefsPageFit(AForm: TAuForm): string;
 var
   F: TPrefsForm;
-  I, Avail: Integer;
+  I, T, Avail: Integer;
   Note: string;
 begin
   Result := '';
@@ -549,9 +539,18 @@ begin
   Avail := F.FPages[F.CurrentPage].ClientHeight;
   for I := 0 to High(F.FPages) do
   begin
-    if F.FPages[I].ContentHeight > Avail then Note := '  SCROLLS' else Note := '';
+    { a page needs what its highest tab needs }
+    if S(F.FNeed[I]) > Avail then Note := '  SCROLLS' else Note := '';
     Result := Result + Format('%-18s needs %4d of %4d px (%d logical)%s', [F.FNavCaptions[I],
-      F.FPages[I].ContentHeight, Avail, F.FNeed[I], Note]) + LineEnding;
+      S(F.FNeed[I]), Avail, F.FNeed[I], Note]) + LineEnding;
+    if F.FTabRows[I] <> nil then
+      for T := 0 to High(F.FTabs) do
+        if F.FTabs[T].Page = I then
+        begin
+          if S(F.TabNeed(T)) > Avail then Note := '  SCROLLS' else Note := '';
+          Result := Result + Format('  tab %-12s needs %4d of %4d px (%d logical)%s', [F.FTabs[T].Id,
+            S(F.TabNeed(T)), Avail, F.TabNeed(T), Note]) + LineEnding;
+        end;
   end;
 end;
 
@@ -563,8 +562,8 @@ end;
 function PrefsPageTopic(APage: Integer): string;
 const
   { in the order of the PREFS_* constants, as the pages are named }
-  NAMES: array[0..PREFS_PAGE_COUNT - 1] of string = ('Library', 'Appearance',
-    'Playlists', 'Output', 'DSD', 'Resampler', 'Volume', 'System', 'Network', 'Shortcuts');
+  NAMES: array[0..PREFS_PAGE_COUNT - 1] of string = ('Library', 'Appearance', 'Main window',
+    'Playlists', 'Output', 'DSD', 'Resampler', 'Volume', 'System', 'Network', 'Remote control', 'Shortcuts');
 begin
   if (APage < 0) or (APage >= PREFS_PAGE_COUNT) then Exit('Preferences');
   Result := Format('%d. %s page', [APage + 1, NAMES[APage]]);
@@ -586,6 +585,12 @@ begin
         D.Accent := ADef.Accent;
         D.UIFontSize := ADef.UIFontSize;
         D.CompactRows := ADef.CompactRows;
+        D.LibraryFontSize := ADef.LibraryFontSize;
+        D.PlaylistFontSize := ADef.PlaylistFontSize;
+        D.LibraryTileSize := ADef.LibraryTileSize;
+      end;
+    PREFS_MAINWINDOW:
+      begin
         D.DoubleClickAction := ADef.DoubleClickAction;
         D.AccordionEnabled := ADef.AccordionEnabled;
         D.ShowLibArtist := ADef.ShowLibArtist;
@@ -593,9 +598,8 @@ begin
         D.ShowLibAlbum := ADef.ShowLibAlbum;
         D.ShowLibGenre := ADef.ShowLibGenre;
         D.ShowPeakmeter := ADef.ShowPeakmeter;
-        D.LibraryFontSize := ADef.LibraryFontSize;
-        D.PlaylistFontSize := ADef.PlaylistFontSize;
-        D.LibraryTileSize := ADef.LibraryTileSize;
+        D.MeterSpectrum := ADef.MeterSpectrum;
+        D.WaveformSeekBar := ADef.WaveformSeekBar;
       end;
     PREFS_PLAYLISTS:
       begin
@@ -646,11 +650,15 @@ begin
         D.Audio.OptimizeAffinity := ADef.Audio.OptimizeAffinity;
         D.Audio.EnableMMCSS := ADef.Audio.EnableMMCSS;
         D.Audio.UseHighResTimer := ADef.Audio.UseHighResTimer;
-        D.AlwaysSaveLog := ADef.AlwaysSaveLog;
+        D.BackupData := ADef.BackupData;
       end;
     PREFS_NETWORK:
       begin
         D.CheckUpdatesAtStart := ADef.CheckUpdatesAtStart;
+        D.ArtistInfoLanguage := ADef.ArtistInfoLanguage;
+      end;
+    PREFS_REMOTE:
+      begin
         { the switch and the port; the code and the devices that were let in stay }
         D.RemoteEnabled := ADef.RemoteEnabled;
         D.RemotePort := ADef.RemotePort;
@@ -679,7 +687,7 @@ begin
     Result := F.ShowModal = mrOK;
     F.KeepScrolls;
     AppSettings.Data.PrefsPage := F.CurrentPage;
-    AppSettings.Data.PrefsCards := F.OpenCardIds;        // kept with OK and with Cancel, as the page
+    AppSettings.Data.PrefsTabs := F.ShownTabIds;         // kept with OK and with Cancel, as the page
     if Result then
     begin
       F.StoreValues(AppSettings.Data);
@@ -757,6 +765,7 @@ begin
   { in the order of the PREFS_* constants }
   BuildLibrary;
   BuildAppearance;
+  BuildMainWindow;
   BuildPlaylists;
   BuildOutput;
   BuildDsd;
@@ -764,11 +773,13 @@ begin
   BuildVolume;
   BuildSystem;
   BuildNetwork;
+  BuildRemote;
   BuildShortcuts;
   Assert(Length(FPages) = PREFS_PAGE_COUNT);
-  { the cards that were open last time }
-  for I := 0 to High(FCards) do
-    SetCardOpen(I, Pos(',' + FCards[I].Id + ',', ',' + AppSettings.Data.PrefsCards + ',') > 0, False);
+  { the tabs that were shown last time }
+  for I := 0 to High(FTabs) do
+    if (FTabs[I].Id <> '') and (Pos(',' + FTabs[I].Id + ',', ',' + AppSettings.Data.PrefsTabs + ',') > 0) then
+      ShowTab(I, False);
   FNav.RowCount := Length(FPages);
 
   { the bottom: Reset this page and the scan's progress left; Apply, Cancel, OK right }
@@ -866,251 +877,190 @@ begin
   SetLength(FPages, N + 1);
   SetLength(FNavCaptions, N + 1);
   SetLength(FNavIcons, N + 1);
+  SetLength(FHeads, N + 1);
+  SetLength(FTabRows, N + 1);
+  SetLength(FShown, N + 1);
   FPages[N] := Box;
   FNavCaptions[N] := ACaption;
   FNavIcons[N] := AIcon;
+  FTabRows[N] := nil;
+  FShown[N] := Length(FTabs);
   FPageContent := Box.Content;
-  FX := X0;
-  StartSegment(0);
-  L := AddHeading(FCur, ACaption, X0, 20, RW);
+  FHeads[N] := TAuPanel.Create(Self);
+  FHeads[N].Parent := FPageContent;
+  FHeads[N].BorderSides := 0;
+  L := AddHeading(FHeads[N], ACaption, X0, 20, RW);
   L.FontSize := 20;
   L.Height := S(34);
-  FY := 62;
-  FFirstRow := True;
-  FFirstSection := True;
+  StartPanel('');
 end;
 
 procedure TPrefsForm.EndPage;
 var
-  P: Integer;
+  P, T: Integer;
 begin
-  CloseSegment;
+  ClosePanel;
   P := High(FPages);
   LayoutPage(P);
+  { a page needs what its highest tab needs }
   SetLength(FNeed, Length(FPages));
-  FNeed[P] := PageHeight(P, True);
+  FNeed[P] := 0;
+  for T := 0 to High(FTabs) do
+    if FTabs[T].Page = P then FNeed[P] := Math.Max(FNeed[P], TabNeed(T));
 end;
 
-{ ---- segments and cards ---- }
+{ ---- the parts of a page ---- }
 
-procedure TPrefsForm.AddBlock(AKind: TPrefsBlockKind; ACtrl: TControl; AH, ACard: Integer);
+{ the rows that follow go into a new part of the page being built }
+procedure TPrefsForm.StartPanel(const AId: string);
 var
   N: Integer;
-begin
-  N := Length(FBlocks);
-  SetLength(FBlocks, N + 1);
-  FBlocks[N].Page := High(FPages);
-  FBlocks[N].Kind := AKind;
-  FBlocks[N].Ctrl := ACtrl;
-  FBlocks[N].H := AH;
-  FBlocks[N].Card := ACard;
-end;
-
-{ the rows that follow go into a new strip of the page (they move as one
-  when a card above them opens) }
-procedure TPrefsForm.StartSegment(AFirstY: Integer);
-var
   P: TAuPanel;
 begin
   P := TAuPanel.Create(Self);
   P.Parent := FPageContent;
   P.BorderSides := 0;
+  N := Length(FTabs);
+  SetLength(FTabs, N + 1);
+  FTabs[N].Id := AId;
+  FTabs[N].Page := High(FPages);
+  FTabs[N].Panel := P;
+  FTabs[N].H := 0;
   FCur := P;
   FX := X0;
-  FY := AFirstY;
-  FFirstRow := True;
-end;
-
-procedure TPrefsForm.CloseSegment;
-begin
-  if FCur = nil then Exit;
-  if FCur.ControlCount = 0 then FCur.Free
-  else AddBlock(pbSegment, FCur, FY, -1);
-  FCur := nil;
-end;
-
-{ the rows up to EndCard are the content of a card }
-procedure TPrefsForm.BeginCard(const AId, ATitle: string; AIcon: TAuIcon; ASummary: TCardSummary);
-var
-  N: Integer;
-begin
-  CloseSegment;
-  N := Length(FCards);
-  SetLength(FCards, N + 1);
-  FCards[N].Id := AId;
-  FCards[N].Page := High(FPages);
-  FCards[N].Head := TPrefsCardHead.Create(Self);
-  FCards[N].Head.Parent := FPageContent;
-  FCards[N].Head.FTitle := ATitle;
-  FCards[N].Head.FIcon := AIcon;
-  FCards[N].Head.FSummary := ASummary;
-  FCards[N].Head.FOnToggle := @CardToggle;
-  FCards[N].Body := TPrefsCardBody.Create(Self);
-  FCards[N].Body.Parent := FPageContent;
-  FCards[N].Body.BackRole := crCard;
-  FCards[N].Body.Visible := False;
-  AddBlock(pbHead, FCards[N].Head, CARD_H, N);
-  FCur := FCards[N].Body;
-  FX := CARD_PAD;
-  FY := 16;
+  FY := 0;
   FFirstRow := True;
   FFirstSection := True;
 end;
 
-procedure TPrefsForm.EndCard;
+procedure TPrefsForm.ClosePanel;
 begin
-  AddBlock(pbBody, FCur, FY + 16, High(FCards));
-  { what follows the card on the page }
-  StartSegment(12);
-  FFirstSection := False;
+  if FCur = nil then Exit;
+  FTabs[High(FTabs)].H := FY;
+  FCur := nil;
 end;
 
-function TPrefsForm.CardIndex(const AId: string): Integer;
+{ The rows up to the next BeginTab (or EndPage) are the tab ATitle of the
+  page. A page with tabs calls it before its first row: the first call makes
+  the page's row of tabs. Without a call the page has no such row. }
+procedure TPrefsForm.BeginTab(const AId, ATitle: string);
+var
+  P: Integer;
+begin
+  P := High(FPages);
+  if FTabRows[P] = nil then
+  begin
+    { the part NewPage began is the first tab }
+    Assert((FCur <> nil) and (FCur.ControlCount = 0), 'BeginTab comes before the first row of its page');
+    FTabRows[P] := TAuTabs.Create(Self);
+    FTabRows[P].Parent := FPageContent;
+    FTabRows[P].OnChange := @TabRowChange;
+    { the Tab key: the row of tabs, then the rows of the tab shown }
+    FTabRows[P].TabOrder := 0;
+    FTabs[High(FTabs)].Id := AId;
+  end
+  else
+  begin
+    ClosePanel;
+    StartPanel(AId);
+  end;
+  FTabRows[P].AddTab(ATitle);
+end;
+
+function TPrefsForm.FirstTabOf(APage: Integer): Integer;
 var
   I: Integer;
 begin
-  for I := 0 to High(FCards) do
-    if FCards[I].Id = AId then Exit(I);
+  for I := 0 to High(FTabs) do
+    if FTabs[I].Page = APage then Exit(I);
   Result := -1;
 end;
 
-{ the height of a page (unscaled); AAllClosed: as if every card were closed }
-function TPrefsForm.PageHeight(APage: Integer; AAllClosed: Boolean): Integer;
+function TPrefsForm.TabIndexOf(const AId: string): Integer;
 var
   I: Integer;
-  Prev: TPrefsBlockKind;
-  First: Boolean;
 begin
-  Result := 0;
-  Prev := pbSegment;
-  First := True;
-  for I := 0 to High(FBlocks) do
-    if FBlocks[I].Page = APage then
-    begin
-      case FBlocks[I].Kind of
-        pbSegment: Inc(Result, FBlocks[I].H);
-        pbHead:
-          begin
-            if not First then
-            begin
-              if Prev = pbSegment then Inc(Result, 18) else Inc(Result, CARD_GAP);
-            end;
-            Inc(Result, CARD_H);
-          end;
-        pbBody:
-          if not AAllClosed then
-            Inc(Result, Round(FBlocks[I].H * FCards[FBlocks[I].Card].Head.FOpenA.Value));
-      end;
-      Prev := FBlocks[I].Kind;
-      First := False;
-    end;
-  Inc(Result, 28);
+  if AId <> '' then
+    for I := 0 to High(FTabs) do
+      if FTabs[I].Id = AId then Exit(I);
+  Result := -1;
 end;
 
-{ stacks the page's segments and cards from the top; a body shows as much of
-  itself as its card is open }
+{ the height the page of part ATab needs when that part is shown (unscaled) }
+function TPrefsForm.TabNeed(ATab: Integer): Integer;
+begin
+  Result := HEAD_H + FTabs[ATab].H + 28;
+  if FTabRows[FTabs[ATab].Page] <> nil then Inc(Result, TABROW_H + TABROW_GAP);
+end;
+
+{ the heading, the row of tabs when the page has one, and the rows of the
+  part shown; the other parts are hidden and take no room }
 procedure TPrefsForm.LayoutPage(APage: Integer);
 var
-  I, Y, H: Integer;
-  Prev: TPrefsBlockKind;
-  First: Boolean;
+  I, Y: Integer;
 begin
   if (APage < 0) or (APage > High(FPages)) then Exit;
-  Y := 0;
-  Prev := pbSegment;
-  First := True;
-  for I := 0 to High(FBlocks) do
-    if FBlocks[I].Page = APage then
-    begin
-      case FBlocks[I].Kind of
-        pbSegment:
-          begin
-            FBlocks[I].Ctrl.SetBounds(0, S(Y), S(PAGE_W - 12), S(FBlocks[I].H));
-            Inc(Y, FBlocks[I].H);
-          end;
-        pbHead:
-          begin
-            if not First then
-            begin
-              if Prev = pbSegment then Inc(Y, 18) else Inc(Y, CARD_GAP);
-            end;
-            FBlocks[I].Ctrl.SetBounds(S(X0 - CARD_PAD), S(Y), S(RW + 2 * CARD_PAD), S(CARD_H));
-            Inc(Y, CARD_H);
-          end;
-        pbBody:
-          begin
-            H := Round(FBlocks[I].H * FCards[FBlocks[I].Card].Head.FOpenA.Value);
-            FBlocks[I].Ctrl.Visible := H > 0;
-            if H > 0 then
-              FBlocks[I].Ctrl.SetBounds(S(X0 - CARD_PAD), S(Y), S(RW + 2 * CARD_PAD), S(H));
-            Inc(Y, H);
-          end;
-      end;
-      Prev := FBlocks[I].Kind;
-      First := False;
-    end;
-  FPages[APage].ContentHeight := S(Y + 28);
-end;
-
-procedure TPrefsForm.SetCardOpen(AIndex: Integer; AOpen, AAnimate: Boolean);
-var
-  Head: TPrefsCardHead;
-begin
-  if (AIndex < 0) or (AIndex > High(FCards)) then Exit;
-  Head := FCards[AIndex].Head;
-  Head.FOpen := AOpen;
-  Head.Invalidate;
-  if AAnimate then AnimTo(Head.FOpenA, Ord(AOpen), ANIM_NORMAL, Head, @CardStep)
-  else
+  FHeads[APage].SetBounds(0, 0, S(PAGE_W - 12), S(HEAD_H));
+  Y := HEAD_H;
+  if FTabRows[APage] <> nil then
   begin
-    AnimSet(Head.FOpenA, Ord(AOpen));
-    LayoutPage(FCards[AIndex].Page);
+    FTabRows[APage].SetBounds(S(X0 - TABROW_INSET), S(Y), S(RW + TABROW_INSET), S(TABROW_H));
+    Inc(Y, TABROW_H + TABROW_GAP);
   end;
-end;
-
-procedure TPrefsForm.CardToggle(Sender: TObject);
-var
-  I: Integer;
-begin
-  for I := 0 to High(FCards) do
-    if FCards[I].Head = Sender then SetCardOpen(I, not FCards[I].Head.FOpen, True);
-end;
-
-{ a card on its way open or closed: the page is stacked anew at every step;
-  an opened card is brought into view }
-procedure TPrefsForm.CardStep(Sender: TObject; ADone: Boolean);
-var
-  I: Integer;
-begin
-  for I := 0 to High(FCards) do
-    if FCards[I].Head = Sender then
+  for I := 0 to High(FTabs) do
+    if FTabs[I].Page = APage then
     begin
-      LayoutPage(FCards[I].Page);
-      FCards[I].Head.Invalidate;
-      if ADone and FCards[I].Head.FOpen then
-      begin
-        FPages[FCards[I].Page].ScrollIntoView(FCards[I].Body);
-        FPages[FCards[I].Page].ScrollIntoView(FCards[I].Head);
-      end;
+      FTabs[I].Panel.Visible := I = FShown[APage];
+      if I = FShown[APage] then FTabs[I].Panel.SetBounds(0, S(Y), S(PAGE_W - 12), S(FTabs[I].H));
+    end;
+  FPages[APage].ContentHeight := S(TabNeed(FShown[APage]));
+end;
+
+{ Shows the part ATab of its page, from the top. AByHand: the person chose it
+  (its rows fade in). }
+procedure TPrefsForm.ShowTab(ATab: Integer; AByHand: Boolean);
+var
+  P: Integer;
+begin
+  if (ATab < 0) or (ATab > High(FTabs)) then Exit;
+  P := FTabs[ATab].Page;
+  FShown[P] := ATab;
+  { (the row's own change comes back here through TabRowChange, which finds
+    the part shown already) }
+  if FTabRows[P] <> nil then FTabRows[P].TabIndex := ATab - FirstTabOf(P);
+  LayoutPage(P);
+  FPages[P].ScrollTo(0);
+  if AByHand then EntranceFade(FTabs[ATab].Panel, S(8));
+end;
+
+procedure TPrefsForm.TabRowChange(Sender: TObject);
+var
+  P, T: Integer;
+begin
+  for P := 0 to High(FTabRows) do
+    if FTabRows[P] = Sender then
+    begin
+      T := FirstTabOf(P) + FTabRows[P].TabIndex;
+      if (T <> FShown[P]) and (T <= High(FTabs)) and (FTabs[T].Page = P) then ShowTab(T, True);
     end;
 end;
 
-function TPrefsForm.OpenCardIds: string;
+{ the ids of the tabs shown, of the pages with a row of tabs }
+function TPrefsForm.ShownTabIds: string;
 var
-  I: Integer;
+  P: Integer;
 begin
   Result := '';
-  for I := 0 to High(FCards) do
-    if FCards[I].Head.FOpen then
+  for P := 0 to High(FPages) do
+    if FTabRows[P] <> nil then
     begin
       if Result <> '' then Result := Result + ',';
-      Result := Result + FCards[I].Id;
+      Result := Result + FTabs[FShown[P]].Id;
     end;
 end;
-
-{ "Related settings": buttons that lead to another page (and a card there) }
+{ "Related settings": buttons that lead to another page (and a tab of it) }
 procedure TPrefsForm.LinkRow(const ATitles: array of string; const APages: array of Integer;
-  const ACards: array of string);
+  const ATabs: array of string);
 var
   I, N, X, W: Integer;
   B: TAuButton;
@@ -1126,7 +1076,7 @@ begin
     SetLength(FLinks, N + 1);
     FLinks[N].Btn := B;
     FLinks[N].Page := APages[I];
-    FLinks[N].Card := ACards[I];
+    FLinks[N].Tab := ATabs[I];
     Inc(X, W + 10);
   end;
   Inc(FY, 32);
@@ -1139,15 +1089,15 @@ begin
   for I := 0 to High(FLinks) do
     if FLinks[I].Btn = Sender then
     begin
-      GoToPage(FLinks[I].Page, FLinks[I].Card, True);
+      GoToPage(FLinks[I].Page, FLinks[I].Tab, True);
       Exit;
     end;
 end;
 
-{ shows a page; ACard <> '': that card open and in view }
-procedure TPrefsForm.GoToPage(APage: Integer; const ACard: string; AFocus: Boolean);
+{ shows a page; ATab <> '': with that tab of it }
+procedure TPrefsForm.GoToPage(APage: Integer; const ATab: string; AFocus: Boolean);
 var
-  I, C: Integer;
+  I, T: Integer;
 begin
   if (APage < 0) or (APage > High(FPages)) then Exit;
   FNav.SelectOnly(APage);
@@ -1156,14 +1106,11 @@ begin
     for I := 0 to High(FPages) do FPages[I].Visible := I = APage;
     if AFocus then EntranceFade(FPages[APage], S(12));
   end;
-  C := CardIndex(ACard);
-  if C < 0 then Exit;
-  SetCardOpen(C, True, False);
-  FPages[APage].ScrollIntoView(FCards[C].Body);
-  FPages[APage].ScrollIntoView(FCards[C].Head);
-  if AFocus and FCards[C].Head.CanFocus then FCards[C].Head.SetFocus;
+  T := TabIndexOf(ATab);
+  if (T < 0) or (FTabs[T].Page <> APage) then Exit;
+  ShowTab(T, False);
+  if AFocus and FTabRows[APage].CanSetFocus then FTabRows[APage].SetFocus;
 end;
-
 procedure TPrefsForm.DpiUpdated;
 var
   I: Integer;
@@ -1172,157 +1119,6 @@ begin
   for I := 0 to High(FPages) do LayoutPage(I);
 end;
 
-{ ---- the cards' summaries ---- }
-
-function ComboText(C: TAuCombo): string;
-begin
-  if (C <> nil) and (C.ItemIndex >= 0) and (C.ItemIndex < C.Items.Count) then Result := C.Items[C.ItemIndex]
-  else Result := '';
-end;
-
-{ an option's name without what follows in brackets: 'High (24-bit Precision)' -> 'High' }
-function ShortText(C: TAuCombo): string;
-var
-  P: Integer;
-begin
-  Result := ComboText(C);
-  P := Pos(' (', Result);
-  if P > 1 then Result := Copy(Result, 1, P - 1);
-end;
-
-function TPrefsForm.SumMainWindow: string;
-var
-  S1: string;
-  procedure Add(AOn: Boolean; const AName: string);
-  begin
-    if not AOn then Exit;
-    if S1 <> '' then S1 := S1 + ', ';
-    S1 := S1 + AName;
-  end;
-begin
-  S1 := '';
-  Add(FShowArtist.Checked, 'Artists');
-  Add(FShowComposer.Checked, 'Composers');
-  Add(FShowAlbum.Checked, 'Albums');
-  Add(FShowGenre.Checked, 'Genres');
-  Add(FPeakMeter.Checked, 'peak meter');
-  if S1 = '' then S1 := 'only the folders';
-  Result := 'Shown: ' + S1 + '. Double click: ' + ComboText(FDblClick);
-end;
-
-function TPrefsForm.SumPaneText: string;
-begin
-  Result := Format('Library %s, playlist %s, tiles %s', [FLibFont.Text, FPlFont.Text,
-    LowerCase(TILE_SIZE_OPTIONS[EnsureRange(OptionInt(FTileSize, TILE_SIZE_OPTIONS, 2), 0, High(TILE_SIZE_OPTIONS))].DisplayName)]);
-end;
-
-function TPrefsForm.SumFilter: string;
-begin
-  if not FResample.Checked then Exit('Not used: PCM resampling is off');
-  Result := Format('Quality %s; %s up, %s down; %s', [ShortText(FQuality),
-    StringReplace(ShortText(FUpPhase), ' Phase', '', []), StringReplace(ShortText(FDownPhase), ' Phase', '', []),
-    ShortText(FBandwidth)]);
-end;
-
-function TPrefsForm.SumCue: string;
-begin
-  if FCueFiles.Checked then Result := 'Cue files are read  •  Code page: ' + ComboText(FCuePage)
-  else Result := 'Cue files are not read';
-end;
-
-function TPrefsForm.SumThread: string;
-var
-  S1: string;
-  procedure Add(AOn: Boolean; const AName: string);
-  begin
-    if not AOn then Exit;
-    if S1 <> '' then S1 := S1 + ', ';
-    S1 := S1 + AName;
-  end;
-begin
-  S1 := '';
-  Add(FAffinity.Checked, 'core affinity');
-  Add(FMMCSS.Checked, 'MMCSS');
-  Add(FHighRes.Checked, '1 ms timer');
-  if S1 = '' then Result := 'All off' else Result := 'On: ' + S1;
-end;
-
-{ ---- TPrefsCardHead / TPrefsCardBody ---- }
-
-constructor TPrefsCardHead.Create(AOwner: TComponent);
-begin
-  inherited Create(AOwner);
-  TabStop := True;
-  Cursor := crHandPoint;
-end;
-
-procedure TPrefsCardHead.DoPaint(G: TGfx);
-var
-  Bg: TARGB;
-  R, T: Single;
-  Sum: string;
-begin
-  G.FillRect(0, 0, Width, Height, ParentBack);
-  Bg := HoverMix(clCard, clHover);
-  R := S(8);
-  T := FOpenA.Value;
-  G.FillRound(0, 0, Width, Height, R, Bg);
-  G.StrokeRound(0, 0, Width, Height, R, 1, clBorder);
-  if T > 0 then
-  begin
-    { open: square below, where the body joins }
-    G.FillRect(0, Height - R, Width, R, Bg);
-    G.FillRect(0, Height - R, 1, R, clBorder);
-    G.FillRect(Width - 1, Height - R, 1, R, clBorder);
-    G.FillRect(1, Height - 1, Width - 2, 1, Blend(Bg, clBorder, T));
-  end;
-  if FIcon <> icNone then DrawIcon(G, FIcon, S(26), Height / 2, S(17), clTextDim);
-  Sum := '';
-  if Assigned(FSummary) then Sum := FSummary();
-  if Sum <> '' then
-  begin
-    G.Text(FTitle, S(50), S(9), Width - S(100), S(22), UIFont(13.5), clText, 0, 1);
-    G.Text(Sum, S(50), S(30), Width - S(100), S(19), UIFont(12), clTextDim, 0, 1);
-  end
-  else
-    G.Text(FTitle, S(50), 0, Width - S(100), Height, UIFont(13.5), clText, 0, 1);
-  if FOpen then DrawIcon(G, icChevronUp, Width - S(26), Height / 2, S(15), clTextDim)
-  else DrawIcon(G, icChevronDown, Width - S(26), Height / 2, S(15), clTextDim);
-  DrawFocusRing(G, 0, 0, Width, Height, R);
-end;
-
-procedure TPrefsCardHead.Click;
-begin
-  inherited Click;
-  if Assigned(FOnToggle) then FOnToggle(Self);
-end;
-
-procedure TPrefsCardHead.KeyDown(var Key: Word; Shift: TShiftState);
-begin
-  inherited KeyDown(Key, Shift);
-  if Key = VK_SPACE then
-  begin
-    Key := 0;
-    if Assigned(FOnToggle) then FOnToggle(Self);
-  end;
-end;
-
-procedure TPrefsCardBody.DoPaint(G: TGfx);
-var
-  R: Single;
-begin
-  { the card's colour, round at the bottom; the corners show the page }
-  R := S(8);
-  G.FillRect(0, 0, Width, Height, ParentBack);
-  G.FillRound(0, 0, Width, Height, R, clCard);
-  G.StrokeRound(0, 0, Width, Height, R, 1, clBorder);
-  if Height > 2 * R then
-  begin
-    G.FillRect(0, 0, Width, R, clCard);
-    G.FillRect(0, 0, 1, R, clBorder);
-    G.FillRect(Width - 1, 0, 1, R, clBorder);
-  end;
-end;
 procedure TPrefsForm.Section(const ATitle: string);
 var
   L: TAuLabel;
@@ -1497,6 +1293,7 @@ var
   H: Integer;
 begin
   NewPage('Library', icLibrary);
+  BeginTab(TAB_FOLDERS, 'Folders');
   Section('Library folders');
   H := TextBlock('Folders',
     'The folders that hold the music, sub folders included.', RW);
@@ -1549,12 +1346,11 @@ begin
     'New and changed files show up by themselves. Network folders need Rescan (Ctrl+F5).');
   FRescan := SwitchRow('Auto-scan on startup',
     'Check the library for changes every time Aulumic starts.');
-  BeginCard(CARD_CUE, 'Cue files', icDocument, @SumCue);
+  BeginTab(TAB_CUE, 'Cue files');
   FCueFiles := SwitchRow('Read cue files',
     'An album in one file with a cue file beside it shows as the tracks of the cue file.');
   FCuePage := ComboRow('Code page of cue files',
     'For cue files that are not Unicode. Choose one when titles show wrong letters.', CUE_CODE_PAGE_OPTIONS);
-  EndCard;
   EndPage;
 end;
 
@@ -1590,7 +1386,7 @@ begin
     'Stutters or dropouts? Make it larger. Default: 250 ms.', BUFFER_SIZE_OPTIONS);
   FStartSilence := ComboRow(LBL_SET_START_SILENCE,
     'For a DAC that misses the first note after a change.', START_SILENCE_OPTIONS);
-  LinkRow(['DSD', 'Audio thread'], [PREFS_DSD, PREFS_SYSTEM], ['', CARD_THREAD]);
+  LinkRow(['DSD', 'Performance'], [PREFS_DSD, PREFS_SYSTEM], ['', TAB_THREAD]);
   EndPage;
 end;
 
@@ -1613,6 +1409,7 @@ end;
 procedure TPrefsForm.BuildResampler;
 begin
   NewPage('Resampler', icWave);
+  BeginTab(TAB_RESAMPLER, 'General');
   FResample := SwitchRow('Enable PCM resampling',
     'Resamples PCM audio. Turn it off for bit-perfect playback.');
   FTarget44 := ComboRow('Target rate for 44.1 kHz', TARGET_NOTE_44, TARGET_RATE_44_OPTIONS);
@@ -1622,7 +1419,7 @@ begin
   FNoDsdResample := SwitchRow('Exclude DSD from resampling',
     'DSD converted to PCM is not resampled afterwards.');
   { set once: the quality and the filter's shape }
-  BeginCard(CARD_FILTER, 'Quality and filter', icFilter, @SumFilter);
+  BeginTab(TAB_FILTER, 'Quality and filter');
   FQuality := ComboRow('Resample quality',
     'Higher is more precise but uses more CPU.', RESAMPLE_QUAL_OPTIONS);
   FUpPhase := ComboRow('Upsampling phase',
@@ -1630,11 +1427,10 @@ begin
   FDownPhase := ComboRow('Downsampling phase',
     'Default: Minimum. See Help > Audio concepts.', PHASE_OPTIONS);
   FBandwidth := ComboRow('Bandwidth',
-    'Where the treble filter starts. 91.3% (default) is smoothest; 99% keeps the most treble.',
+    'Where the treble filter starts. Slow is smoothest; Fast keeps the most treble.',
     BANDWIDTH_OPTIONS);
   FAntiAlias := ComboRow('Anti-aliasing',
     'Maximum blocks all ultrasonic noise; Standard keeps transients sharper.', ANTI_ALIAS_OPTIONS);
-  EndCard;
   EndPage;
 end;
 
@@ -1667,13 +1463,14 @@ begin
   Inc(FY, 40);
   Section('ReplayGain scan');
   FRgThreads := ComboRow('Tracks at the same time',
-    'More is faster but warmer. The results are the same.', RG_THREADS_OPTIONS);
+    'Higher is faster but uses more CPU. Same results.', RG_THREADS_OPTIONS);
   EndPage;
 end;
 
 procedure TPrefsForm.BuildAppearance;
 begin
   NewPage('Appearance', icSun);
+  BeginTab(TAB_APPEARANCE, 'General');
   Section('Theme');
   FTheme := TAuSegmented.Create(Self);
   FTheme.SetItems(['Dark', 'Light', 'Follow Windows']);
@@ -1690,34 +1487,41 @@ begin
     FTextSize, CTRL_W + 30, 36);
   FCompactRows := SwitchRow('Compact rows',
     'Lower rows in the playlist and the library tree.');
-  BeginCard(CARD_MAINWINDOW, 'Main window', icHome, @SumMainWindow);
-  Section('Library tree');
-  FDblClick := ComboRow('Double click',
-    'On a library folder: play it, or only open or close it.', DBLCLICK_OPTIONS);
-  FAccordion := SwitchRow('Auto-collapse other nodes (accordion)',
-    'Closes the other open folders when one is opened.');
-  Section('Show');
-  FShowArtist := SwitchRow('Show Artists in library', 'Show the Artists group in the library pane.');
-  FShowComposer := SwitchRow('Show Composers in library',
-    'Show the Composers group in the library pane.');
-  FShowAlbum := SwitchRow('Show Albums in library', 'Show the Albums group in the library pane.');
-  FShowGenre := SwitchRow('Show Genres in library', 'Show the Genres group in the library pane.');
-  FPeakMeter := SwitchRow('Show peak meter', 'Show the peak meter in the top banner.');
-  EndCard;
-  BeginCard(CARD_PANETEXT, 'Text and tile size of the panes', icLibrary, @SumPaneText);
+  BeginTab(TAB_PANETEXT, 'Pane sizes');
   FLibFont := SpinRow('Library text size',
     'Also Ctrl+Plus / Ctrl+Minus in the library.', FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FPlFont := SpinRow('Playlist text size',
     'Also Ctrl+Plus / Ctrl+Minus in the playlist.', FONT_MAIN_MINSIZE, FONT_MAIN_MAXSIZE);
   FTileSize := ComboRow('Album tile size',
-    'List shows a small cover with the text beside it. Also Ctrl+Plus / Ctrl+Minus.', TILE_SIZE_OPTIONS);
-  EndCard;
+    'Also Ctrl+Plus / Ctrl+Minus in the album tiles.', TILE_SIZE_OPTIONS);
+  EndPage;
+end;
+
+{ what the main window shows and how its library tree answers }
+procedure TPrefsForm.BuildMainWindow;
+begin
+  NewPage('Main window', icHome);
+  Section('Library tree');
+  FDblClick := ComboRow('Double click',
+    'On a library folder: play it, or only open or close it.', DBLCLICK_OPTIONS);
+  FAccordion := SwitchRow('Auto-collapse other nodes (accordion)',
+    'Closes the other open folders when one is opened.');
+  { the switches of Show need no description: their names say it all, and
+    without one the page fits a smaller window too }
+  Section('Show');
+  FShowArtist := SwitchRow('Artists in the library', '');
+  FShowComposer := SwitchRow('Composers in the library', '');
+  FShowAlbum := SwitchRow('Albums in the library', '');
+  FShowGenre := SwitchRow('Genres in the library', '');
+  FMeterKind := ComboRow('Meter', '', METER_OPTIONS);
+  FWaveSeek := SwitchRow('Waveform in the seek bar', '');
   EndPage;
 end;
 
 procedure TPrefsForm.BuildSystem;
 begin
   NewPage('System', icCpu);
+  BeginTab(TAB_SYSTEM, 'General');
   Section('Drives');
   FKeepAwake := SwitchRow('Keep music drives awake during playback',
     'Stops external drives and NAS from falling asleep mid-album.');
@@ -1726,26 +1530,29 @@ begin
     'Short fades and gliding movements. Needs "Animation effects" on in the Windows settings.');
   FGpuPaint := SwitchRow('Use the graphics card',
     'Keeps scrolling smooth. Switch it off when areas turn black or flicker.');
-  Section('Log');
-  FAlwaysLog := SwitchRow('Always save the log',
-    'Writes AulumicNSLog.txt into the Data folder at every exit, not only after an error.');
+  Section('Backup');
+  FBackupData := SwitchRow('Back up Aulumic''s data daily',
+    'Keeps the last 7 versions of ratings, playlists, EQ profiles and settings in the Backups folder.');
+  RowGap;
+  FBtnBackups := AddButton(FCur, 'Open backup folder', FX, FY, 190, bkNormal, @OpenBackupsClick);
+  FBtnBackups.Icon := icFolder;
+  FBtnBackups.Hint := 'Show the backups in Explorer.';
+  FBtnBackups.ShowHint := True;
+  AddRow(FBtnBackups);
+  Inc(FY, 32);
   { set once per PC }
-  BeginCard(CARD_THREAD, 'Audio thread', icCpu, @SumThread);
+  BeginTab(TAB_THREAD, 'Performance');
   FAffinity := SwitchRow('Optimize CPU core affinity',
     'Keeps the audio thread off CPU core 0. Turn it off when a tool manages the cores.');
   FMMCSS := SwitchRow('Enable MMCSS (''Pro Audio'' mode)',
     'Gives the audio thread priority in Windows. Turn it off if a DAC driver stutters.');
   FHighRes := SwitchRow('Enable high-resolution kernel timer (1 ms)',
     'Lower latency while playing. Turn it off to save battery on a laptop.');
-  EndCard;
   EndPage;
 end;
 
 { what goes over the network: the check for a newer version and Artist Info's key }
 procedure TPrefsForm.BuildNetwork;
-var
-  L: TAuLabel;
-  H: Integer;
 begin
   NewPage('Network', icGlobe);
   Section('Internet');
@@ -1756,9 +1563,20 @@ begin
   SideRow('Last.fm API key',
     'Of a Last.fm Pro account (last.fm/api). Artist Info then uses Last.fm instead of Wikipedia.',
     FLastFmKey, 300, 32);
+  FArtistLang := ComboRow('Second language for artist texts',
+    'Artist Info uses it when Wikipedia has no English article.', ARTIST_LANG_OPTIONS);
+  EndPage;
+end;
 
-  Section('Remote control');
-  FRemoteOn := SwitchRow('Remote control',
+{ the remote control: its switch, the address and the code for a phone or
+  tablet, the devices that were let in and the port }
+procedure TPrefsForm.BuildRemote;
+var
+  L: TAuLabel;
+  H: Integer;
+begin
+  NewPage('Remote control', icLink);
+  FRemoteOn := SwitchRow('Enable remote control',
     'Control Aulumic from a phone or tablet on the home network, in its browser.');
   { the address and the code on the left, the QR code of the address beside them }
   RowGap;
@@ -1785,9 +1603,9 @@ begin
   FRemoteQr.SetBounds(S(FX + RW - REMOTE_QR), S(FY), S(REMOTE_QR), S(REMOTE_QR));
   Inc(FY, REMOTE_QR);
 
-  BeginCard(CARD_REMOTE, 'Devices and port', icGlobe, @SumRemote);
-  H := TextBlock('Devices', 'Remove ends a device''s access at once.', RW - 2 * CARD_PAD - 130);
-  FBtnRemoveDev := AddButton(FCur, 'Remove', FX + RW - 2 * CARD_PAD - 110, FY + 4, 110, bkNormal, @RemoteRemoveClick);
+  Section('Devices and port');
+  H := TextBlock('Devices', 'Remove ends a device''s access at once.', RW - 130);
+  FBtnRemoveDev := AddButton(FCur, 'Remove', FX + RW - 110, FY + 4, 110, bkNormal, @RemoteRemoveClick);
   FBtnRemoveDev.Icon := icTrash;
   Inc(FY, Math.Max(H, 40) + 6);
   FRemoteDevs := TAuListView.Create(Self);
@@ -1799,7 +1617,7 @@ begin
   FRemoteDevs.AddColumn('Device', 260, 0, True);
   FRemoteDevs.AddColumn('State', 230);
   { the size comes last: the columns are fitted when the list is sized }
-  FRemoteDevs.SetBounds(S(FX), S(FY), S(RW - 2 * CARD_PAD), S(REMOTE_LIST_H));
+  FRemoteDevs.SetBounds(S(FX), S(FY), S(RW), S(REMOTE_LIST_H));
   FRemoteDevs.EmptyText := 'No device yet.';
   FRemoteDevs.BackRole := crPanel;
   FRemoteDevs.OnGetCell := @RemoteCell;
@@ -1809,7 +1627,6 @@ begin
   FRemotePort := SpinRow('Port', 'Only changed when another program uses this one.',
     REMOTE_MIN_PORT, REMOTE_MAX_PORT);
   FRemotePort.OnChange := @AnyChange;
-  EndCard;
   EndPage;
 
   FRemoteSeen := -1;
@@ -1847,23 +1664,12 @@ begin
         G.FillRect(Off + X * Px, Off + Y * Px, Px, Px, TARGB($FF000000));
 end;
 
-function TPrefsForm.SumRemote: string;
-var
-  N: Integer;
-begin
-  N := Length(FRemoteList);
-  if N = 0 then Result := 'No device yet'
-  else if N = 1 then Result := '1 device'
-  else Result := IntToStr(N) + ' devices';
-  Result := Result + '  •  Port ' + IntToStr(FRemotePort.Value);
-end;
-
 { the address, the code, the state and the devices as they are now. The
   screenshots show made-up ones. }
 procedure TPrefsForm.RemoteRefresh(AForce: Boolean);
 var
   Addr, Code, Status: string;
-  Port, Ver, I: Integer;
+  Port, Ver: Integer;
   State: TRemoteState;
 begin
   if PrefsDemoDevices then
@@ -1919,7 +1725,6 @@ begin
     FRemoteSeen := Ver;
     FRemoteDevs.RowCount := Length(FRemoteList);
     FRemoteDevs.Invalidate;
-    for I := 0 to High(FCards) do FCards[I].Head.Invalidate;
   end;
   FBtnRemoveDev.Enabled := (FRemoteDevs.FocusedRow >= 0) and (FRemoteDevs.FocusedRow <= High(FRemoteList))
     and FRemoteDevs.Selected[FRemoteDevs.FocusedRow];
@@ -1976,7 +1781,8 @@ begin
   NewPage('Shortcuts', icKey);
   FShortcuts := TAuListView.Create(Self);
   FShortcuts.Parent := FCur;
-  FShortcuts.SetBounds(S(X0), S(FY + 4), S(RW), S(DLG_H - BOTTOM_H - FY - 28));
+  { the list fills what the heading leaves of the page }
+  FShortcuts.SetBounds(S(X0), S(FY + 4), S(RW), S(DLG_H - BOTTOM_H - HEAD_H - FY - 28));
   FShortcuts.AddColumn('Keys', 230);
   FShortcuts.AddColumn('Action', 300, 0, True);
   FShortcuts.AutoFit := True;
@@ -1985,7 +1791,7 @@ begin
   FShortcuts.BackRole := crCard;
   FShortcuts.OnGetCell := @ShortcutCell;
   FShortcuts.RowCount := Length(SHORTCUTS);
-  Inc(FY, DLG_H - BOTTOM_H - FY - 24);
+  Inc(FY, DLG_H - BOTTOM_H - HEAD_H - FY - 24);
   EndPage;
 end;
 
@@ -2056,16 +1862,20 @@ begin
   FShowComposer.Checked := D.ShowLibComposer;
   FShowAlbum.Checked := D.ShowLibAlbum;
   FShowGenre.Checked := D.ShowLibGenre;
-  FPeakMeter.Checked := D.ShowPeakmeter;
+  if not D.ShowPeakmeter then SelectOption(FMeterKind, METER_OPTIONS, '0')
+  else if D.MeterSpectrum then SelectOption(FMeterKind, METER_OPTIONS, '2')
+  else SelectOption(FMeterKind, METER_OPTIONS, '1');
+  FWaveSeek.Checked := D.WaveformSeekBar;
   { system }
   FAffinity.Checked := D.Audio.OptimizeAffinity;
   FMMCSS.Checked := D.Audio.EnableMMCSS;
   FHighRes.Checked := D.Audio.UseHighResTimer;
   FKeepAwake.Checked := D.Audio.KeepDrivesAwake;
   SelectOption(FRgThreads, RG_THREADS_OPTIONS, IntToStr(D.RGScanThreads));
-  FAlwaysLog.Checked := D.AlwaysSaveLog;
+  FBackupData.Checked := D.BackupData;
   FCheckUpdates.Checked := D.CheckUpdatesAtStart;
   FLastFmKey.Text := D.LastFmApiKey;
+  SelectOption(FArtistLang, ARTIST_LANG_OPTIONS, D.ArtistInfoLanguage);
   FRemoteOn.Checked := D.RemoteEnabled or PrefsDemoDevices;
   FRemotePort.Value := EnsureRange(D.RemotePort, REMOTE_MIN_PORT, REMOTE_MAX_PORT);
   RemoteRefresh(True);
@@ -2137,16 +1947,19 @@ begin
   D.ShowLibComposer := FShowComposer.Checked;
   D.ShowLibAlbum := FShowAlbum.Checked;
   D.ShowLibGenre := FShowGenre.Checked;
-  D.ShowPeakmeter := FPeakMeter.Checked;
+  D.ShowPeakmeter := OptionInt(FMeterKind, METER_OPTIONS, 1) > 0;
+  D.MeterSpectrum := OptionInt(FMeterKind, METER_OPTIONS, 1) = 2;
+  D.WaveformSeekBar := FWaveSeek.Checked;
   { system }
   D.Audio.OptimizeAffinity := FAffinity.Checked;
   D.Audio.EnableMMCSS := FMMCSS.Checked;
   D.Audio.UseHighResTimer := FHighRes.Checked;
   D.Audio.KeepDrivesAwake := FKeepAwake.Checked;
   D.RGScanThreads := OptionInt(FRgThreads, RG_THREADS_OPTIONS, 1);
-  D.AlwaysSaveLog := FAlwaysLog.Checked;
+  D.BackupData := FBackupData.Checked;
   D.CheckUpdatesAtStart := FCheckUpdates.Checked;
   D.LastFmApiKey := Trim(FLastFmKey.Text);
+  D.ArtistInfoLanguage := OptionValue(FArtistLang, ARTIST_LANG_OPTIONS, ARTIST_LANG_AUTO);
   D.RemoteEnabled := FRemoteOn.Checked;
   D.RemotePort := EnsureRange(FRemotePort.Value, REMOTE_MIN_PORT, REMOTE_MAX_PORT);
 end;
@@ -2360,13 +2173,9 @@ begin
 end;
 
 procedure TPrefsForm.AnyChange(Sender: TObject);
-var
-  I: Integer;
 begin
   if (Sender = FResample) or (Sender = FLockVolume) or (Sender = FDoP) or (Sender = FTarget44) or
      (Sender = FTarget48) then EnableControls;
-  { the cards' summary lines show the settings }
-  for I := 0 to High(FCards) do FCards[I].Head.Invalidate;
 end;
 
 procedure TPrefsForm.ApiChange(Sender: TObject);
@@ -2422,6 +2231,16 @@ end;
 procedure TPrefsForm.FolderSel(Sender: TObject);
 begin
   UpdateLibraryButtons;
+end;
+
+{ the backups' folder in Explorer; made first when no backup is there yet }
+procedure TPrefsForm.OpenBackupsClick(Sender: TObject);
+var
+  Dir: string;
+begin
+  Dir := BackupRootOf(AppDataDir);
+  if not DirectoryExists(Dir) then ForceDirectories(Dir);
+  OpenFolderWithWindow(Self, Dir);
 end;
 
 { Explorer at the first selected library folder }
@@ -2587,6 +2406,81 @@ begin
   if AForm is TPrefsForm then TPrefsForm(AForm).StoreValues(AppSettings.Data);
 end;
 
+function PrefsFormAsOpened(AOwner: TComponent; AFolders: TStrings; APage: Integer): TAuForm;
+begin
+  Result := TPrefsForm.CreatePrefs(AOwner, AFolders, APage);
+end;
+
+procedure PrefsShowTab(AForm: TAuForm; const AId: string);
+var
+  F: TPrefsForm;
+  T, P: Integer;
+begin
+  if not (AForm is TPrefsForm) then Exit;
+  F := TPrefsForm(AForm);
+  T := F.TabIndexOf(AId);
+  if T < 0 then Exit;
+  P := F.FTabs[T].Page;
+  if F.FTabRows[P] <> nil then F.FTabRows[P].TabIndex := T - F.FirstTabOf(P);
+end;
+
+function PrefsShownTabs(AForm: TAuForm): string;
+var
+  F: TPrefsForm;
+  T: Integer;
+begin
+  Result := '';
+  if not (AForm is TPrefsForm) then Exit;
+  F := TPrefsForm(AForm);
+  { by what is on the page, not by what the dialog believes it shows }
+  for T := 0 to High(F.FTabs) do
+    if (F.FTabRows[F.FTabs[T].Page] <> nil) and F.FTabs[T].Panel.Visible then
+    begin
+      if Result <> '' then Result := Result + ',';
+      Result := Result + F.FTabs[T].Id;
+    end;
+end;
+
+function PrefsTabsOfPage(AForm: TAuForm; APage: Integer): string;
+var
+  F: TPrefsForm;
+  T: Integer;
+begin
+  Result := '';
+  if not (AForm is TPrefsForm) then Exit;
+  F := TPrefsForm(AForm);
+  if (APage < 0) or (APage > High(F.FPages)) or (F.FTabRows[APage] = nil) then Exit;
+  for T := 0 to High(F.FTabs) do
+    if F.FTabs[T].Page = APage then
+    begin
+      if Result <> '' then Result := Result + ',';
+      Result := Result + F.FTabs[T].Id;
+    end;
+end;
+
+function PrefsLinks(AForm: TAuForm): string;
+var
+  F: TPrefsForm;
+  I: Integer;
+begin
+  Result := '';
+  if not (AForm is TPrefsForm) then Exit;
+  F := TPrefsForm(AForm);
+  for I := 0 to High(F.FLinks) do
+    Result := Result + IntToStr(F.FLinks[I].Page) + ':' + F.FLinks[I].Tab + LineEnding;
+end;
+
+function PrefsFollowLink(AForm: TAuForm; AIndex: Integer): Integer;
+var
+  F: TPrefsForm;
+begin
+  Result := -1;
+  if not (AForm is TPrefsForm) then Exit;
+  F := TPrefsForm(AForm);
+  if (AIndex < 0) or (AIndex > High(F.FLinks)) then Exit;
+  F.LinkClick(F.FLinks[AIndex].Btn);
+  Result := F.ShownPage;
+end;
 { Scan now and Repair apply the folder list at once, and Cancel does not
   undo that. Adding a folder that way is what the buttons are for; a folder
   that leaves the library takes its tracks with it, so that is asked first. }

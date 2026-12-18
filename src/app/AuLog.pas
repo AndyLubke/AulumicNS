@@ -8,8 +8,8 @@ unit AuLog;
   The application log of AulumicNS, without a
   window: the lines ("hh:nn:ss - [INFO]  ..."), the separate error
   history, the purge of old lines (the startup block stays), the engine's
-  log events (WM_AUDIO_ENGINE_LOG) and the saved log: AulumicNSLog.txt when
-  errors were logged, or at every exit when "Always save the log" is on, and
+  log events (WM_AUDIO_ENGINE_LOG) and the saved log: AulumicNSLog.txt at
+  every exit (SaveLog(False); SaveLog(True) writes only after errors), and
   beside it AulumicNSLog_errors_<date>_<time>.txt for each session that
   logged an error (a later session writes over the first file, never over
   these; the newest few are kept). The Log window (AuLogForm) shows Lines
